@@ -88,7 +88,7 @@ def test_image_dimensions_fall_back_to_sprite_frame():
 
 
 @pytest.mark.parametrize('hidden_type', ['Handle', 'WndWindow'])
-def test_page_switch_preserves_descendant_visibility_and_nested_selection(hidden_type):
+def test_page_callbacks_only_change_own_root_and_preserve_nested_state(hidden_type):
     sections = OrderedDict({
         "Root": {"._WndType": "WndFrame", "Page_0": "PageA", "CheckBox_0": "TabA",
                  "Page_1": "PageB", "CheckBox_1": "TabB"},
@@ -116,24 +116,31 @@ def test_page_switch_preserves_descendant_visibility_and_nested_selection(hidden
     nodes = {o["_name"]: o for o in objects if o.get("__type__") == "cc.Node"}
     bindings = {objects[o["node"]["__id__"]]["_name"]: o for o in objects
                 if o.get("__type__") == "cc.ToggleObject"}
-    for tab, shown, hidden in [("TabA", "PageA", "PageB"), ("TabB", "PageB", "PageA"),
-                               ("InnerTabA", "InnerA", "InnerB"), ("InnerTabB", "InnerB", "InnerA")]:
+    for tab, shown in [("TabA", "PageA"), ("TabB", "PageB"),
+                       ("InnerTabA", "InnerA"), ("InnerTabB", "InnerB")]:
         binding = bindings[tab]
         assert [objects[r["__id__"]]["_name"] for r in binding["activateList"]] == [shown]
-        assert [objects[r["__id__"]]["_name"] for r in binding["deactivateList"]] == [hidden]
+        assert binding["deactivateList"] == []
     groups = {tab: objects[b["_toggle"]["__id__"]]["toggleGroup"] for tab, b in bindings.items()}
     assert groups["TabA"] == groups["TabB"]
     assert groups["InnerTabA"] == groups["InnerTabB"]
     assert groups["TabA"] != groups["InnerTabA"]
 
-    def switch(tab):
-        for attr, active in [("activateList", True), ("deactivateList", False)]:
+    def callback(tab, checked):
+        objects[bindings[tab]['_toggle']['__id__']]['_N$isChecked'] = checked
+        before = {name: node['_active'] for name, node in nodes.items()}
+        own_page = objects[bindings[tab]['activateList'][0]['__id__']]['_name']
+        for attr, active in [("activateList", checked), ("deactivateList", not checked)]:
             for ref in bindings[tab][attr]:
                 objects[ref["__id__"]]["_active"] = active
+        assert all(node['_active'] == before[name] for name, node in nodes.items() if name != own_page)
 
-    switch("InnerTabB")
-    switch("TabB")
-    switch("TabA")
+    callback("InnerTabA", False)
+    callback("InnerTabB", True)
+    callback("TabA", False)
+    callback("TabB", True)
+    callback("TabB", False)
+    callback("TabA", True)
     assert nodes["PageA"]["_active"] is True
     assert nodes["PageB"]["_active"] is False
     assert nodes["HiddenChild"]["_active"] is False

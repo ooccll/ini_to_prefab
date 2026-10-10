@@ -923,7 +923,6 @@ class PrefabBuilder:
                                     "node": {"__id__": owner_id}, "_enabled": True,
                                     "allowSwitchOff": False, "_id": ""})
         self.objects[owner_id]["_components"].append({"__id__": toggle_group_id})
-        all_page_names = [page for _, page in page_pairs if page in self.sections]
         for toggle_name, page_name in page_pairs:
             toggle_id = self.node_ids.get(toggle_name)
             page_id = self.node_ids.get(page_name)
@@ -931,10 +930,10 @@ class PrefabBuilder:
                 self.report["warnings"].append({"code": "page_mapping_unresolved",
                                                  "toggle": toggle_name, "page": page_name})
                 continue
+            # ToggleObject runs in the editor and reverses deactivateList when unchecked.
+            # Bind only this page so initialization cannot reactivate its sibling pages.
             # Descendants inherit visibility and retain their own active state.
             activate = [{"__id__": page_id}]
-            deactivate = [{"__id__": self.node_ids[other]} for other in all_page_names
-                          if other != page_name and other in self.node_ids]
             toggle_component = next((cid for cid in self.objects[toggle_id].get("_components", [])
                                      if self.objects[cid["__id__"]].get("__type__") == "cc.Toggle"), None)
             if toggle_component is None:
@@ -942,7 +941,7 @@ class PrefabBuilder:
             obj = {"__type__": "cc.ToggleObject", "_name": "", "_objFlags": 0,
                    "node": {"__id__": toggle_id}, "_enabled": True,
                    "_toggle": {"__id__": toggle_component["__id__"]},
-                   "activateList": activate, "deactivateList": deactivate, "_id": ""}
+                   "activateList": activate, "deactivateList": [], "_id": ""}
             object_id = self.add(obj)
             self.objects[toggle_id]["_components"].append({"__id__": object_id})
             toggle_obj = self.objects[toggle_component["__id__"]]

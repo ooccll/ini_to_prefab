@@ -1,5 +1,6 @@
 from collections import OrderedDict
 from copy import deepcopy
+from itertools import permutations
 
 from ini_to_prefab.core import PrefabBuilder
 from ini_to_prefab.planning import symbolic_plan
@@ -85,6 +86,34 @@ def test_page_defaults_run_after_source_visibility_restore():
     before_active = {o['_name']: o['_active'] for o in before if o.get('__type__')=='cc.Node'}
     bound = {'First','Later','InnerFirst','InnerLater'}
     assert all(n['_active']==before_active[name] for name,n in nodes.items() if name not in bound)
+
+
+def test_editor_initialization_preserves_defaults_in_every_callback_order():
+    s = sections()
+    s['Main'].update(Page_2='Third', CheckBox_2='TabThird')
+    s['Third'] = {'._WndType': 'WndPage', '._Parent': 'Main'}
+    s['TabThird'] = {'._WndType': 'WndCheckBox', '._Parent': 'Main'}
+    s['HiddenWindow'] = {'._WndType': 'WndWindow', '._Parent': 'InnerFirst', 'LockShowAndHide': '1'}
+    _, objects, nodes, toggles, _ = build(s)
+    bindings = [o for o in objects if o.get('__type__') == 'cc.ToggleObject']
+    expected = {name: node['_active'] for name, node in nodes.items()}
+    assert nodes['First']['_active'] and nodes['InnerFirst']['_active']
+    assert not any(nodes[name]['_active'] for name in ['Later', 'Third', 'InnerLater'])
+    assert all(toggle['checkEvents'] == [] for toggle in toggles.values())
+    for binding in bindings:
+        assert len(binding['activateList']) == 1
+        assert binding['deactivateList'] == []
+
+    for order in permutations(bindings):
+        for name, active in expected.items():
+            nodes[name]['_active'] = active
+        for binding in order:
+            checked = objects[binding['_toggle']['__id__']]['_N$isChecked']
+            # Match CCToggleObject.toggleCallback, including the unchecked branch.
+            for field, active in [('activateList', checked), ('deactivateList', not checked)]:
+                for ref in binding[field]:
+                    objects[ref['__id__']]['_active'] = active
+            assert {name: node['_active'] for name, node in nodes.items()} == expected
 
 
 def test_missing_and_non_pageset_bindings_do_not_change_unrelated_nodes():

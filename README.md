@@ -95,3 +95,5 @@ python -m ini_to_prefab.cli repair-references --prefab '<Screen.prefab>' --repor
 分页默认选择是下述显式例外，仅调整已绑定的 Page 根节点，不改变页内控件自身的隐藏状态。
 
 每个 WndPageSet（包括内层组）默认只激活生成节点树中最靠上的已绑定 Page，其余绑定 Page 默认隐藏；普通子控件自身 active 不递归修改。对应页签选中状态及初始图片同步更新，规则统一适用于 GUI、一键 CLI 和分阶段生成。CharacterPanel 默认主组 Equipment、装备内组 StrengthenPage、阵营内组 Zhanjie；阵营父页隐藏时，其内层组仍保持自身默认状态。报告 pageDefaults 记录这些选择，截图比较中单独说明与源默认页不同的预期状态差异。
+
+分页的 `ToggleObject.activateList` 仅绑定自己的 Page，`deactivateList` 留空，避免 Creator 编辑器初始化未选中页签时反向显示其他页面。不生成 `checkEvents` 或额外切页同步逻辑；本规则保证初始显隐，现有 `ToggleGroup` 静默取消选中时旧页面可能仍显示，后续切页互斥需由业务逻辑处理。
