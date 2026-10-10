@@ -231,12 +231,9 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             raise ValueError('Creator assets/UIAtlas2/dx must point to the selected atlas output directory')
         fonts = assets / 'Fonts'
         publication = Publication(task, PROJECT_ROOT / 'state/publications',
-                                  [final_prefab, Path(str(final_prefab)+'.meta'), atlas_output_root, fonts,
-                                   assets / 'Scripts/IniToPrefab'])
+                                  [final_prefab, Path(str(final_prefab)+'.meta'), atlas_output_root, fonts])
         publication.watch(final_prefab)
         publication.watch(Path(str(final_prefab)+'.meta'))
-        from .runtime_assets import watch_runtime_assets, preserve_runtime_asset
-        watch_runtime_assets(publication, assets)
         if final_prefab.exists() and not Path(str(final_prefab)+'.meta').is_file():
             raise ValueError('Existing prefab is missing its metadata; identity cannot be preserved')
         kwargs.update(imported_font_root=fonts, atlas_destination=atlas_output_root,
@@ -265,16 +262,13 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             if record.get('publish') is False and record.get('stagedPath')
         }
         skipped_font_files.update(Path(str(path) + '.meta') for path in tuple(skipped_font_files))
-        for sub, target_root in [('UIAtlas2/dx', atlas_output_root), ('Fonts', fonts),
-                                 ('Scripts/IniToPrefab', assets / 'Scripts/IniToPrefab')]:
+        for sub, target_root in [('UIAtlas2/dx', atlas_output_root), ('Fonts', fonts)]:
             source_root = staged_assets / sub
             if source_root.exists():
                 for source in source_root.rglob('*'):
                     if source.is_file():
                         if sub == 'Fonts' and source.resolve() in skipped_font_files:
                             continue
-                        if sub == 'Scripts/IniToPrefab':
-                            preserve_runtime_asset(source, target_root / source.relative_to(source_root))
                         publication.add(source, target_root / source.relative_to(source_root))
         from .asset_identity import verify_project_identities, verify_published_identities
         identities = verify_project_identities(publication.files, assets)

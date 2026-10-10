@@ -10,6 +10,16 @@ from .toolkit import call_json, sha256, verify_tools
 from .report_io import ReportStore, write_report
 
 
+# Only components already present in the target Cocos project may be generated.
+# Extend this set only after checking the target engine, never by shipping a script.
+EXISTING_COMPONENT_TYPES = {
+    'cc.Sprite', 'cc.Label', 'cc.LabelOutline', 'cc.LabelShadow', 'cc.Button',
+    'cc.Toggle', 'cc.ToggleGroupIndex', 'cc.ToggleGroup', 'cc.ToggleObject',
+    'cc.EditBox', 'cc.ScrollView', 'cc.Layout', 'cc.Widget', 'cc.Mask',
+    'cc.SFX', 'cc.MiniScene', 'cc.VideoPlayer', 'cc.WebView',
+}
+
+
 def _walk_refs(value):
     if isinstance(value, dict):
         if '__id__' in value: yield value['__id__']
@@ -204,6 +214,12 @@ def check_snapshot(snapshot: list[dict]) -> None:
 def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
                  report_store: ReportStore | None = None) -> dict:
     if plan.get('kind') != 'ini-migration-plan': raise ValueError('invalid migration plan kind')
+    if plan.get('runtimeAssets'):
+        raise ValueError('Custom runtime components are disabled; regenerate this legacy script-bearing plan')
+    unknown = sorted({str(c.get('type', '')) for c in plan.get('graphPlan', {}).get('components', [])
+                      if c.get('type') not in EXISTING_COMPONENT_TYPES})
+    if unknown:
+        raise ValueError('Only existing target components are allowed; regenerate plan: ' + ', '.join(unknown))
     check_snapshot(plan['inputs'])
     check_snapshot(plan.get('resources', []))
     checked_tools = verify_tools()
@@ -215,8 +231,6 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
     protected = {Path(r['path']).resolve() for r in plan['inputs'] + plan.get('resources', [])}
     if report_path.resolve() in protected | {output, output.with_suffix('.prefab.meta')}: raise ValueError('report path conflicts with output or source')
     if report_path.suffix.lower() != '.json': raise ValueError('report must use .json')
-    from .runtime_assets import materialize_runtime_assets
-    runtime_files = materialize_runtime_assets(plan.get('runtimeAssets', []), output, dry_run=dry_run)
     if not dry_run: output.parent.mkdir(parents=True, exist_ok=True)
     args = ['create', str(output), '--plan', '-', '--force', '--allow-unknown']
     if dry_run: args.append('--dry-run')
@@ -245,7 +259,7 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
                 'count': len(refresh['customComponentsNotExecuted']),
                 'reason': 'prefab_render does not execute generated JavaScript components; Creator runtime verification is required'})
     report = {'ok': validation_error is None and refresh_error is None, 'kind': 'ini-migration-result', 'output': str(output), 'dryRun': dry_run,
-        'layoutRefresh': refresh, 'runtimeAssets': runtime_files,
+        'layoutRefresh': refresh,
         'generation': result, 'validation': validation, 'simplifications': plan['simplifications'],
         'pageDefaults': plan.get('pageDefaults', []), 'bindings': plan['bindings'], 'layoutContract':plan.get('layoutContract'), 'visualBindings':plan.get('visualBindings',{}), 'controlProperties': plan.get('controlProperties', {}), 'warnings': warnings, 'adapterContract': plan['adapterContract'],
         'stages': {'generation': 'checked' if dry_run else 'success',

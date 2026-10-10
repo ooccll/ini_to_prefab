@@ -61,33 +61,23 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 布局使用源工具的 final stableRect，隐藏分支和分页补查保留独立状态快照；未得到最终矩形的节点单独记录，不用预排冒充最终布局。文本、字体、描边、阴影、按钮状态组、九宫边距和单图按源事实映射。动态约束保存为 layoutContract，未完成的运行时行为仍标记 needs_review。
 
-**布局与交互适配：** WndContainer 自动布局生成 `cc.Layout`；Handle 1–5 使用随包生成的 `LegacyHandleLayout`，并禁用同节点的原生 Layout，避免两个组件争抢位置。显式滚动 content 布局仍优先使用用户选择的原生 Layout，并记录 `layout_explicit_override`；自动简化保留布局参与节点，避免改变排版单位。固定尺寸不会阻止 Layout 重排位置。生成报告及一键结果中的 `layoutRefresh` 比较最终序列化图与 `prefab_render` 刷新后的宽、高、X、Y，逐节点记录变化；隐藏分支记为 skipped。自定义脚本列在 `customComponentsNotExecuted`，无静态差异时仍标记 static_only/runtime_required，不能视为脚本行为已通过。发现变化保留候选并标记 needs_review，检查执行失败则阻止一键发布。
+**转换边界：只使用目标工程已有功能。** 不新增组件类型，不生成或发布适配脚本和额外运行时库。原有 Layout、Widget、Button、Toggle、ToggleObject、EditBox、Label、Sprite 等组件继续按源事实设置；不能等价表达的行为保留静态结果、原始约束和告警。
 
-有最终矩形证据时，直接父级、相同锚点的 `AnchorArgs` 可生成持续对齐的 Widget；支持匹配该锚点的父级宽高拉伸。声明关系必须与已测矩形一致；跨节点、client 锚点、不完整关系、父自动布局和尺寸控制冲突保留静态结果并告警。Widget 使用向下为正的源 Y 偏移换算，不将两个锚点标志简单叠加。
-
-`ButtonDisable`、`DisableCheck`、窗口 `Disable` 及源测量禁用状态影响 Button/Toggle 的 interactable；没有视觉测量时也读取 `CheckedWhenCreate`。Animate 使用动画组完整帧序列生成 `LegacyAnimate`，保留逐帧毫秒间隔，支持 LoopCount=-1 无限循环、0 停止、正数有限次数及 Reverse。逆向只改变方向，起始帧保留源事实；每次刷新至多推进一帧，结束停在末次显示帧。缺失资源时保留静态帧并告警；隐藏/停用时遵循 Cocos 组件暂停规则，旧引擎后台全局动画时钟尚未适配。
-
-具有可解析选中/未选中图片的复选框会额外生成 `LegacyToggleVisual` 脚本组件，按状态更新 Toggle 的默认、悬停、按下、禁用图片；缺失的非默认图片退回该状态默认图。它不改变交互开关或分页显隐，不依赖本项目引擎启动时会清空的 checkMark。状态组只使用首帧，多帧动画、切换动画及字体状态仍需后续适配。脚本会响应 toggle 事件，并在 lateUpdate 检查未发事件的选中状态变化。
-
-脚本与 meta 随生成结果写入 `assets/Scripts/IniToPrefab/`，文件名、UUID 和脚本类 ID 由内容确定；一键模式纳入既有事务发布、冲突检查和回滚。独立 `run/convert` 带脚本时要求输出位于 Creator assets 内；dry-run 不写文件，同内容脚本复用，已有文件内容或 UUID 冲突时停止。脚本适用于 Creator 2.4 JavaScript 组件运行环境；`prefab_render` 不执行脚本，实际 Creator/游戏原生 Lua 端的运行验收仍单独标为未完成。
-
-内置 `prefab_tool` 已补充合法脚本 UUID（36 位及压缩 22/23 位）组件识别，继续校验节点引用，并拒绝任意未知类型名。补丁在 `ini_to_prefab/runtime/patches/script_component_predicate.cpp`。需要重建时使用 `python rebuild_prefab_tool.py --source <prefab_tool源码目录>`；要求 PATH 中有 zig，脚本复制源文件到临时目录后编译，只更新本项目内置 EXE 和哈希清单，不修改参考工程源码。
-
-**第二批适配范围：**
-
-| 功能 | 转换行为 | 保留的边界 |
+| 功能 | 当前转换方式 | 未等价部分 |
 | --- | --- | --- |
-| WndNewScrollBar | 按 ScrollView 的 VerScrollBar/HorScrollBar、方向按钮和 SlideBtn 显式引用生成联动组件；支持拖动、按钮步进、轨道翻页、无范围时隐藏滑块及按步数比例调整滑块大小 | 仅绑定可确认的直接滑块；未绑定或 Lua 动态驱动的滚动条告警，不猜测内容。默认步长沿用旧引擎 10 像素，运行时可调整组件 stepSize。 |
-| Text | 无布局快照时将 AutoSize 映射为 Label 自动尺寸；有快照时保持初始矩形，文字/字号等改变后由 LegacyTextSizing 重新测量。AutoEtc 用同字体 Label 测量并生成省略号，保留 fullText，空间变大时恢复全文 | 竖排、富文本片段和 AutoTip 的提示服务尚需专门适配；不得当作普通字符省略。 |
-| WndEdit | 正确引用 Label/Sprite 组件；正文和占位文字分别解析字符串表，独立处理字号、字体、颜色、透明度、对齐、偏移；内边距在 EditBox 初始化及尺寸变化后重新应用 | 原生 HTML 输入覆盖层、选区/光标样式和数值过滤细则需要目标运行端验收。 |
-| Handle | 保留原节点层级，支持块级换行、固定/可变行高、间距、行内和整体对齐、反向排列、自动尺寸以及隐藏项是否占位；树容器仅排列 TreeLeaf | RichText 文本内联片段、制表符和树展开/缩进不等价于普通节点排版，继续记录节点级告警；HandleType=6 保留近似原生 Grid。 |
-| Flex | WndFlexContainer/FlexHandle/WndList/WndTreeList 通过 Yoga 处理行列、换行、主轴/交叉轴对齐、内外边距、grow/shrink/basis、宽高约束、宽高比、嵌套容器及 AutoLength 的交叉轴增长 | 不自动推断列表数据源或虚拟化。运行期新增排版项需登记组件 items，并同步 itemSettings；旧引擎 Yoga 版本与所带版本的边界差异须通过真实场景验证。 |
+| Handle / WndContainer | 使用已有 cc.Layout 映射排列方向、Grid、间距和尺寸模式；显式滚动 content 布局覆盖自动 Layout，避免重复组件；保留 Layout 直接子节点，避免折叠后改变排版单位 | 行高限制、复杂对齐、隐藏项占位、树行为等记录近似告警；混合装饰子节点的 WndContainer 保留静态布局 |
+| 锚点 / 拉伸 | 有最终矩形证据时，将直接父级、相同锚点且与测量结果一致的关系映射为已有 Widget | 跨节点、client 锚点、不完整关系及与父布局冲突时保留静态结果并告警 |
+| 按钮 / 复选框 | 映射禁用、默认选中、初始图片及已有 Button 状态字段；分页继续复用工程已有 ToggleObject/ToggleGroup | 选中/未选中整套换图、状态字体及多帧过渡不新增脚本实现，保留源状态证据和告警 |
+| Animate | 默认可见帧转换为 Sprite，完整动画组帧序列保存在报告 | 不生成播放器；循环、反向播放和逐帧计时标记 animate_static_frame_only |
+| Text | 使用 Label；有布局快照时保留初始矩形，无快照时按已有 Label 自动尺寸能力设置 | 动态尺寸、省略号、AutoTip、竖排和富文本片段没有等价原生映射时告警，不添加行为组件 |
+| WndEdit | 修正 Label/Sprite 组件引用，保留正文与占位文字的独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox，不能等价的设置告警 |
+| Flex / WndNewScrollBar | 保留源最终布局及已有 ScrollView 内容引用 | 不引入 Yoga、虚拟列表或滑块交互适配器；无法表达的动态行为报告未映射 |
 
-Yoga 使用随工具分发的 `yoga-layout-prebuilt@1.10.0` 浏览器构建，转换和运行不需要联网安装 npm 包。原始 tarball 的 SHA-512、源文件 SHA-256、打包变换和许可证来源记录在 `ini_to_prefab/runtime/vendor/provenance.json`，两份 MIT 许可证保留在生成模块头部。Flex 适配组件与 Yoga 模块一起按内容生成文件名与 UUID，并作为同一发布事务的资源；缺少依赖时拒绝生成。
+生成报告及一键结果中的 `layoutRefresh` 比较序列化图与 `prefab_render` 刷新后的宽、高、X、Y，逐节点记录变化；固定尺寸不代表 Layout 不会重排子节点。隐藏分支标记 skipped，静态几何相同不代表游戏交互通过。发现变化保留候选并标记 needs_review；检查执行失败阻止一键发布。
 
-完整回归使用 `python -m pytest -q`，需要 Python/pytest 和 PATH 中的 Node.js；Node.js 仅运行 JavaScript 逻辑测试，不是转换器或 Cocos 游戏运行时的依赖。
+此前试验性 Legacy* 脚本、Yoga 依赖和脚本发布逻辑已移除。带 runtimeAssets 或非允许组件类型的旧计划在 dry-run/生成前即被拒绝，需用当前工具重新 plan/转换；不能继续使用旧暂存样例来验证当前转换结果。独立生成只写 Prefab/meta/报告，不创建 Scripts 目录；一键资源发布仍仅处理原有图集、字体和 Prefab。
 
-本机 CharacterPanel 第二批暂存检查保留 953 个源节点，生成 6 个动画、26 个 Handle、1 个 Flex、1 个滚动条和 8 个自动文本尺寸组件；255 个激活节点静态几何一致、700 个隐藏节点跳过、资源引用缺失为 0。另一个滚动条缺少可确认的绑定，6 个 Handle 涉及文本片段，仍有明确告警。此检查复用经哈希核实的源审计，资源从历史暂存基线只读准备，未覆盖正式工程，也未执行 Creator/原生 Lua 端交互验收。
+完整回归使用 `python -m pytest -q`，不再依赖 Node.js 或 npm 包。新增能力前应先核实目标引擎已有组件；禁止用新组件或运行时脚本补齐。
 
 **隐藏布局并行补查：** GUI、一键转换及分阶段审计默认使用最多 4 个独立 `ini_render` 进程。先查询默认状态，按原分节顺序构造并去重补查状态，再限量并行执行；快照编号、节点选用的快照、默认显隐和未完成布局的处理保持原串行语义。始终最多 4 个请求在途，工作线程只返回结果，由调用线程按提交顺序归档；失败时取消尚未开始的请求，等待已启动的请求结束并报错，不返回部分成功结果。分阶段 `audit --layout-workers 1` 可串行运行，允许值为 1–4；Python 的 `audit_ini(..., layout_workers=1)` / `collect_layout(..., workers=1)` 提供同样控制。每个快照的节点索引复用一次，避免逐节点重复建索引。
 

@@ -327,7 +327,6 @@ class PrefabBuilder:
         self.component_ids: dict[tuple[str, str], int] = {}
         self.children: dict[str, list[str]] = defaultdict(list)
         self.page_defaults: list[dict] = []
-        self.runtime_assets: list[dict] = []
         self.page_groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for owner, cfg in sections.items():
             for key, value in cfg.items():
@@ -428,7 +427,7 @@ class PrefabBuilder:
             node["_children"].extend({"__id__": child_id} for child_id in edit_children)
         elif typ == "WndScroll" or (typ in {"WndList", "WndTreeList", "WndFlexContainer"} and name in self.scroll_specs):
             component_ids.extend(self._scroll(name, node_id, cfg))
-        elif typ in {"WndList", "WndTreeList", "WndFlexContainer"}:
+        elif typ in {"WndList", "WndTreeList", "WndFlexContainer", "FlexHandle"}:
             self.report["warnings"].append({"code": "container_mapping_requires_decision", "node": name, "type": typ})
         elif typ in {"WndSFX", "SFX"}:
             component_ids.append(self._sfx(name, node_id, cfg))
@@ -671,46 +670,25 @@ class PrefabBuilder:
         return self.add({"__type__": "cc.ToggleGroupIndex", "_name": "", "_objFlags": 0,
                          "node": {"__id__": node_id}, "_enabled": True, "groupIndex": -1, "_id": ""})
 
-    def _finalize_toggle_visuals(self) -> None:
-        from .runtime_assets import toggle_asset
-        from .visual import resource_frames
-        for name, node_id in self.node_ids.items():
-            cfg = self.sections[name]
-            if cfg.get('._WndType') != 'WndCheckBox' or not cfg.get('Image'): continue
-            node = self.objects[node_id]
-            toggle_id = next(r['__id__'] for r in node['_components']
-                             if self.objects[r['__id__']]['__type__'] == 'cc.Toggle')
-            record = next((v for v in self.visual_assets['images'].values()
-                           if v['rawPath'].casefold() == cfg['Image'].casefold()), {})
-            groups = {int(k): v for k, v in record.get('groups', {}).items()}
-            fact = (self.visual_facts or {}).get('nodes', {}).get(name, {})
-            image_type = int(fact.get('resource', {}).get('imageType', cfg.get('ImageType', 0)))
-            variants = []
-            for checked in (False, True):
-                states = resource_frames(cfg, dict(fact, state={'checked': checked, 'disabled': False}), groups)
-                prefix = 'checked' if checked else 'unchecked'
-                normal = states.get(prefix, states.get('normal', []))
-                sequences = [normal, states.get('hover_' + prefix, states.get('hover', normal)),
-                             states.get('pressed', normal), states.get(prefix + '_disabled', states.get('disabled', normal))]
-                frames = []
-                for sequence in sequences:
-                    data = self.resolver.resolve(cfg['Image'], sequence[0]['frame_index'], image_type) if sequence else None
-                    frames.append({'__uuid__': data['uuid']} if data else None)
-                if frames[0] is None: break
-                variants.append([frame or frames[0] for frame in frames])
-            if len(variants) != 2:
-                self.report['warnings'].append({'code': 'toggle_visual_states_unresolved', 'node': name,
-                    'reason': 'Both checked and unchecked default frames are required for runtime switching'})
-                continue
-            asset = toggle_asset()
-            if not any(s['path'] == asset['path'] for s in self.runtime_assets): self.runtime_assets.append(asset)
-            component = self.add({'__type__': asset['classId'], '_name': '', '_objFlags': 0,
-                'node': {'__id__': node_id}, '_enabled': True, '_id': '',
-                'toggle': {'__id__': toggle_id}, 'uncheckedFrames': variants[0], 'checkedFrames': variants[1]})
-            node['_components'].append({'__id__': component})
-            self.visual_bindings.setdefault(name, {})['toggleVisualAdapter'] = {
-                'script': asset['path'], 'uncheckedFrames': variants[0], 'checkedFrames': variants[1],
-                'runtimeVerified': False}
+    def _report_native_limits(self) -> None:
+        """Record source behaviors that existing target components do not reproduce."""
+        for name, cfg in self.sections.items():
+            typ = cfg.get('._WndType')
+            fields = []
+            if typ == 'WndCheckBox' and cfg.get('Image'):
+                fields = [k for k in ('CheckAndEnable', 'UnCheckAndEnable', 'CheckAndDisable',
+                          'UnCheckAndDisable', 'Checking', 'UnChecking') if k in cfg]
+            elif typ == 'Text':
+                fields = [k for k in ('AutoEtc', 'AutoTip') if _bool(cfg.get(k))]
+                if self.layout_facts and self._layout_resize(cfg): fields.append('AutoSize')
+            elif typ == 'WndNewScrollBar':
+                fields = ['scrollbar interaction']
+            elif typ == 'WndEdit':
+                fields = [k for k in ('PaddingLeft', 'PaddingRight', 'PaddingTop', 'PaddingBottom',
+                          'PlaceholderHAlign', 'PlaceholderVAlign', 'PlaceholderLeft', 'PlaceholderTop') if k in cfg]
+            if fields:
+                self.report['warnings'].append({'code': 'native_behavior_partial', 'node': name,
+                    'fields': fields, 'reason': 'Initial properties retained; no custom component or runtime script is generated'})
 
     def _editbox(self, name: str, node_id: int, cfg: dict[str, str]) -> tuple[list[int], list[int]]:
         child_ids: dict[str, int] = {}
@@ -1043,9 +1021,7 @@ class PrefabBuilder:
                 elif visibility.get("paintEligible") is True:
                     self.objects[node_id]["_active"]=not _bool(self.sections[name].get("LockShowAndHide"))
         self._apply_page_defaults()
-        self._finalize_toggle_visuals()
-        from .behaviors import finalize
-        finalize(self)
+        self._report_native_limits()
         return self.objects
 
     def _apply_page_defaults(self) -> None:
@@ -1310,7 +1286,6 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     return {"kind": "ini-migration-plan", "inputs": inputs, "resources": resources,
             "toolHashes": {r["path"]:r["actual"] for r in tools["files"]}, "decisions": decisions, "automaticReview": auto_review,
             "graphPlan": graph_plan, "simplifications": changes, "bindings": bindings, "controlProperties": control_properties,
-            "runtimeAssets": builder.runtime_assets,
             "warnings": report["warnings"], "adapterContract": adapter,
             "sourceIdentity":source_identity,"sourceNodeCount": len(sections), "targetNodeCount": len(graph_plan["nodes"]),
             "layoutContract":layout,"visualBindings":builder.visual_bindings,"visualFacts":visual,"pageDefaults":builder.page_defaults,"fontStyles":(options.visual_assets or {}).get("fontStyles",{})}

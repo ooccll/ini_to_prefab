@@ -176,8 +176,7 @@ def test_flex_does_not_implicitly_become_a_scrollview():
     sections=OrderedDict({'Root':{'._WndType':'WndFrame'},'Flex':{'._WndType':'WndFlexContainer','._Parent':'Root'}})
     objects,report=build(sections)
     assert not any(o.get('__type__')=='cc.ScrollView' for o in objects)
-    from ini_to_prefab.runtime_assets import runtime_asset
-    assert any(o.get('__type__')==runtime_asset('LegacyFlexLayout')['classId'] for o in objects)
+    assert any(w['code']=='container_mapping_requires_decision' for w in report['warnings'])
 
 
 def test_default_label_font_is_an_explicit_preview_fallback():
