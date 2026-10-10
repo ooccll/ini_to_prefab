@@ -128,9 +128,14 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         references = call_json('prefab_tool', 'uuid', prefab, '--resolve')
         save('uuid', references)
         from .core import SPRITE_MATERIAL_UUID
+        external_font_uuids = {
+            record['uuid'] for record in visual.get('fonts', {}).values()
+            if record.get('publish') is False and record.get('uuid')
+        }
         unresolved = [r for r in references.get('refs', [])
-                      if r.get('asset') == '(未找到)' and r.get('uuid') != SPRITE_MATERIAL_UUID]
-        report['resourceReferences'] = {'count': references.get('count', 0), 'unresolved': unresolved}
+                      if r.get('asset') == '(未找到)' and r.get('uuid') not in ({SPRITE_MATERIAL_UUID} | external_font_uuids)]
+        external = [r for r in references.get('refs', []) if r.get('uuid') in external_font_uuids]
+        report['resourceReferences'] = {'count': references.get('count', 0), 'unresolved': unresolved, 'external': external}
         if unresolved:
             report['warnings'].append({'code': 'unresolved_resource_references', 'count': len(unresolved)})
         report['stages'][stage] = 'needs_review' if unresolved else 'success'
@@ -249,11 +254,19 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         publication.add(result.prefab_path, final_prefab)
         publication.add(Path(str(result.prefab_path)+'.meta'), Path(str(final_prefab)+'.meta'))
         staged_assets = task / 'package/project/assets'
+        skipped_font_files = {
+            Path(record['stagedPath']).resolve()
+            for record in visual.get('fonts', {}).values()
+            if record.get('publish') is False and record.get('stagedPath')
+        }
+        skipped_font_files.update(Path(str(path) + '.meta') for path in tuple(skipped_font_files))
         for sub, target_root in [('UIAtlas2/dx', atlas_output_root), ('Fonts', fonts)]:
             source_root = staged_assets / sub
             if source_root.exists():
                 for source in source_root.rglob('*'):
                     if source.is_file():
+                        if sub == 'Fonts' and source.resolve() in skipped_font_files:
+                            continue
                         publication.add(source, target_root / source.relative_to(source_root))
         from .asset_identity import verify_project_identities, verify_published_identities
         identities = verify_project_identities(publication.files, assets)

@@ -1,6 +1,8 @@
 from collections import OrderedDict
 from pathlib import Path
 
+import pytest
+
 from ini_to_prefab.visual import resource_frames,slice_borders,path_key,prepare_visual_assets
 from ini_to_prefab.core import PrefabBuilder
 from ini_to_prefab.toolkit import write_json,sha256
@@ -90,6 +92,55 @@ def test_imported_font_reuse_requires_equal_content_not_filename(tmp_path,monkey
     entry=result['fonts'][path_key(font)]
     assert entry['uuid']=='known-imported-uuid' and entry['reusedImportedUuid']
     assert sha256(Path(entry['path']))==sha256(font)
+
+
+def test_final_reuses_base_fzht_font_and_skips_publish_when_duplicate_exists(tmp_path,monkeypatch):
+    from ini_to_prefab.publication import Publication
+    import ini_to_prefab.toolkit as toolkit
+    client=tmp_path/'client';source=client/'ui/Font/fzht_GBK.ttf';source.parent.mkdir(parents=True)
+    source.write_bytes(b'fzht-content')
+    imported=tmp_path/'project/assets/Fonts';base=imported/'Base/fzht_GBK.TTF';base.parent.mkdir(parents=True)
+    base.write_bytes(source.read_bytes())
+    write_json(Path(str(base)+'.meta'),{'ver':'1.1.2','uuid':'ef8a26b9-cbe0-45cd-ad34-21230a241cff','importer':'ttf-font','subMetas':{}})
+    duplicate=imported/'204360c15776_fzht_GBK.ttf';duplicate.write_bytes(source.read_bytes())
+    write_json(Path(str(duplicate)+'.meta'),{'ver':'1.1.2','uuid':'generated-font-uuid','importer':'ttf-font','subMetas':{}})
+    def read_ini(path):
+        return {'18':{'FontID':'0','Color':'white'}} if path.name=='Font.ini' else {'0':{'File':'ui/Font/fzht_GBK.ttf','Size':'15'}}
+    monkeypatch.setattr(toolkit,'read_ini',read_ini)
+    work=tmp_path/'task';work.mkdir()
+    publication=Publication(work,tmp_path/'journals',[imported])
+    audit={'sections':{'Text':{'._WndType':'Text','FontScheme':'18'}},
+           'visual':{'nodes':{'Text':{'text':{'fontPath':str(source)}}}}}
+    result=prepare_visual_assets([audit],client,tmp_path/'old',tmp_path/'candidate/project/assets',imported,publication=publication)
+    entry=result['fonts'][path_key(source)]
+    assert entry['uuid']=='ef8a26b9-cbe0-45cd-ad34-21230a241cff'
+    assert entry['path']==str(base.resolve()) and entry['publish'] is False
+    assert entry['stagedPath']==str((tmp_path/'candidate/project/assets/Fonts/Base/fzht_GBK.TTF').resolve())
+    assert sha256(Path(entry['stagedPath']))==sha256(base)
+    assert not any(target.name=='204360c15776_fzht_GBK.ttf' for target in (tmp_path/'candidate/project/assets/Fonts').rglob('*') if target.is_file())
+
+
+@pytest.mark.parametrize('broken', ['font', 'meta', 'uuid'])
+def test_final_fzht_reuse_requires_valid_existing_asset(tmp_path,monkeypatch,broken):
+    from ini_to_prefab.publication import Publication
+    import ini_to_prefab.toolkit as toolkit
+    client=tmp_path/'client';source=client/'ui/Font/fzht_GBK.ttf';source.parent.mkdir(parents=True)
+    source.write_bytes(b'fzht-content')
+    imported=tmp_path/'project/assets/Fonts';base=imported/'Base/fzht_GBK.TTF';base.parent.mkdir(parents=True)
+    base.write_bytes(source.read_bytes())
+    write_json(Path(str(base)+'.meta'),{'ver':'1.1.2','uuid':'ef8a26b9-cbe0-45cd-ad34-21230a241cff','importer':'ttf-font','subMetas':{}})
+    if broken=='font': base.unlink()
+    elif broken=='meta': Path(str(base)+'.meta').unlink()
+    elif broken=='uuid': write_json(Path(str(base)+'.meta'),{'ver':'1.1.2','uuid':'bad','importer':'ttf-font','subMetas':{}})
+    def read_ini(path):
+        return {'18':{'FontID':'0','Color':'white'}} if path.name=='Font.ini' else {'0':{'File':'ui/Font/fzht_GBK.ttf','Size':'15'}}
+    monkeypatch.setattr(toolkit,'read_ini',read_ini)
+    work=tmp_path/'task';work.mkdir()
+    publication=Publication(work,tmp_path/'journals',[imported])
+    audit={'sections':{'Text':{'._WndType':'Text','FontScheme':'18'}},
+           'visual':{'nodes':{'Text':{'text':{'fontPath':str(source)}}}}}
+    with pytest.raises((FileNotFoundError,ValueError)):
+        prepare_visual_assets([audit],client,tmp_path/'old',tmp_path/'candidate/project/assets',imported,publication=publication)
 
 
 def test_explicit_box_icon_uses_source_resolved_icon_without_guessing(tmp_path):

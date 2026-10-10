@@ -13,6 +13,10 @@ from .toolkit import call_json,read_json,sha256,tool,write_json
 from .atlas import publish_atlas, asset_file, SUFFIXES
 
 
+SHARED_FZHT_FONT_NAME = 'fzht_gbk.ttf'
+SHARED_FZHT_FONT_RELATIVE = Path('Base/fzht_GBK.TTF')
+
+
 def path_key(path: str | Path) -> str:
     return Path(path).resolve().as_posix().casefold()
 
@@ -83,6 +87,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                           imported_font_root: Path | None=None, *, work_root: Path | None=None,
                           atlas_destination: Path | None=None, state_root: Path | None=None, publication=None) -> dict:
     assets_root=assets_root.resolve();atlas_root=atlas_root.resolve()
+    imported_font_root=imported_font_root.resolve() if imported_font_root else None
     manifest={'kind':'ini-visual-assets','assetsRoot':str(assets_root),'fonts':{},'images':{},'inputs':[], 'outputs':[], 'unknowns':[],
               'cacheSummary':{'packedReused':0,'metadataRefreshed':0,'rebuilt':0}}
     font_paths=set();images={}
@@ -116,7 +121,27 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     for src in sorted(font_paths):
         if not src.is_file():manifest['unknowns'].append({'code':'font_source_missing','path':str(src)});continue
         digest=sha256(src)
-        matched=imported.get(digest)
+        direct_existing = None
+        direct_meta = None
+        # Final publication reuses the shared Creator font instead of selecting a
+        # same-content generated copy (for example 204..._fzht_GBK.ttf).
+        if publication and src.name.casefold() == SHARED_FZHT_FONT_NAME:
+            if not imported_font_root:
+                raise ValueError('最终发布模式缺少 Creator 字体目录，无法复用方正黑体')
+            direct_existing = (imported_font_root / SHARED_FZHT_FONT_RELATIVE).resolve()
+            direct_meta_path = Path(str(direct_existing) + '.meta')
+            if not direct_existing.is_file():
+                raise FileNotFoundError(f'方正黑体资源不存在: {direct_existing}')
+            if not direct_meta_path.is_file():
+                raise FileNotFoundError(f'方正黑体元数据不存在: {direct_meta_path}')
+            direct_meta = read_json(direct_meta_path)
+            try:
+                uuid.UUID(str(direct_meta.get('uuid')))
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise ValueError(f'方正黑体元数据 UUID 无效: {direct_meta_path}') from exc
+            publication.watch(direct_existing)
+            publication.watch(direct_meta_path)
+        matched=imported.get(digest) if direct_existing is None else (direct_existing, direct_meta)
         font_identity=src.relative_to(client).as_posix().casefold()
         stable_prefix=uuid.uuid5(uuid.NAMESPACE_URL,font_identity).hex[:12]
         relative_font = matched[0].relative_to(imported_font_root) if matched else Path(f'{stable_prefix}_{src.name}')
@@ -132,8 +157,11 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             meta = read_json(Path(str(existing_font)+'.meta'))
             if not meta.get('uuid'): raise ValueError(f'Invalid existing font identity: {existing_font}')
         write_json(Path(str(target)+'.meta'),meta)
-        manifest['fonts'][path_key(src)]={'uuid':meta['uuid'],'path':str(target),'source':str(src),
+        record={'uuid':meta['uuid'],'path':str(direct_existing or target),'source':str(src),
             'sourceIdentity':font_identity,'sourceSha256':digest,'reusedImportedUuid':bool(matched)}
+        if direct_existing is not None:
+            record.update({'publish':False,'stagedPath':str(target),'existingPath':str(direct_existing)})
+        manifest['fonts'][path_key(src)]=record
         manifest['inputs'].append({'path':str(src),'sha256':digest})
     for raw,uses in images.items():
         source=source_asset(client,raw)
