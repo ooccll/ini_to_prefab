@@ -63,8 +63,9 @@ def test_animate_uses_group_frame_and_preserves_playback_evidence():
         'Image': 'ui/Image/A.UITex', 'Group': '7'}}, visual_facts={'nodes': {}}, visual_assets=assets)
     assert component(objects, 'cc.Sprite')['_spriteFrame'] == {'__uuid__': 'frame-13'}
     assert builder.visual_bindings['A']['defaultFrames'][1]['interval_ms'] == 90
-    assert builder.visual_bindings['A']['playbackImplemented'] is False
-    assert any(w['code'] == 'animate_static_frame_only' for w in report['warnings'])
+    assert builder.visual_bindings['A']['playbackImplemented'] is True
+    assert component(objects, 'cc.Animation')['playOnLoad']
+    assert not any(w['code'] == 'animate_static_frame_only' for w in report['warnings'])
 
 
 def anchor_fixture(anchor='TOPLEFT', dx=4, dy=6, stretch=False):

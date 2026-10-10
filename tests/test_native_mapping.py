@@ -1,0 +1,215 @@
+import copy
+import math
+from collections import OrderedDict
+from pathlib import Path
+
+import pytest
+
+from ini_to_prefab.animations import materialize_clips
+from ini_to_prefab.core import PrefabBuilder
+from ini_to_prefab.planning import symbolic_plan
+from ini_to_prefab.toolkit import call_json, read_json
+
+
+class Resolver:
+    def resolve(self,image,frame,image_type=0):
+        return {'uuid':f'frame-{frame}','atlas_uuid':'atlas','width':60,'height':30}
+
+
+def build(children, root=None, **kwargs):
+    sections=OrderedDict({'Root':root or {'._WndType':'WndFrame','Width':'200','Height':'100'},**children})
+    report={'warnings':[],'errors':[]}
+    b=PrefabBuilder('Root',sections,report,Resolver(),**kwargs)
+    return b,b.build(),report
+
+
+def node(objects,name):return next(o for o in objects if o.get('__type__')=='cc.Node' and o['_name']==name)
+def component(objects,typ):return next(o for o in objects if o.get('__type__')==typ)
+
+
+@pytest.mark.parametrize('mode,axis,start',[(1,0,0),(2,0,.75),(3,1,.75),(4,1,0)])
+def test_percentage_crop_uses_native_filled_sprite_without_resizing_hit_rect(mode,axis,start):
+    _,objs,_=build({'Image':{'._WndType':'Image','._Parent':'Root','Width':'100','Height':'40',
+        'Image':'a','Frame':'0','ImageType':str(mode),'ImagePercent':'.25'}})
+    s=component(objs,'cc.Sprite')
+    assert (s['_type'],s['_fillType'],s['_fillStart'],s['_fillRange'])==(3,axis,start,.25)
+    assert node(objs,'Image')['_contentSize']['width']==100
+
+
+@pytest.mark.parametrize('mode,sx,sy',[(7,1,-1),(8,-1,1),(9,-1,-1)])
+def test_flip_is_isolated_from_source_node_and_its_children(mode,sx,sy):
+    b,objs,_=build({'Image':{'._WndType':'Image','._Parent':'Root','Width':'60','Height':'30',
+        'Image':'a','Frame':'0','ImageType':str(mode)},
+        'Child':{'._WndType':'Handle','._Parent':'Image','Width':'10','Height':'10','Left':'4','Top':'5'}})
+    image=node(objs,'Image');child=node(objs,'Child');render=objs[b.sprite_targets['Image']]
+    assert image['_trs']['array'][7:9]==[1,1]
+    assert child['_trs']['array'][:2]==[-21,5]
+    assert render['_trs']['array'][7:9]==[sx,sy]
+    assert child['_parent']=={'__id__':b.node_ids['Image']}
+
+
+def test_button_crop_does_not_crop_already_cropped_paint_rect_twice():
+    r={'x':0,'y':0,'w':100,'h':40}
+    facts={'clipOwners':[],'snapshots':[{'nodes':[]}],'nodes':{
+        'Root':{'status':'final','rect':r,'parentRect':None},'B':{'status':'final','rect':r,'parentRect':r}}}
+    b,objs,_=build({'B':{'._WndType':'WndButton','._Parent':'Root','Image':'a','Frame':'0','ImagePercent':'.25'}},
+        layout_facts=facts,visual_facts={'nodes':{'B':{'resource':{'imageType':1,'stablePaintRect':{'x':0,'y':0,'w':25,'h':40}}}}})
+    assert objs[b.sprite_targets['B']]['_contentSize']['width']==100
+    assert component(objs,'cc.Sprite')['_fillRange']==.25
+
+
+def test_image_rotation_uses_radians_and_does_not_rotate_source_children():
+    b,objs,_=build({'Image':{'._WndType':'Image','._Parent':'Root','Width':'60','Height':'30',
+        'Image':'a','Frame':'0','ImageType':'6','ImagePercent':str(math.pi/2)}})
+    assert objs[b.sprite_targets['Image']]['_eulerAngles']['z']==pytest.approx(-90)
+    assert node(objs,'Image')['_eulerAngles']['z']==0
+
+
+def test_nested_pivots_match_source_world_corners_in_native_renderer(tmp_path):
+    root={'._WndType':'WndFrame','Width':'200','Height':'100','PivotX':'.2','PivotY':'.7',
+          'PivotScaleX':'2','PivotScaleY':'.5','PivotRotate':'.3'}
+    cfg={'._WndType':'Handle','._Parent':'Root','Left':'20','Top':'10','Width':'40','Height':'30',
+         'PivotX':'.8','PivotY':'.2','PivotScaleX':'.6','PivotScaleY':'1.4','PivotRotate':'-.6'}
+    _,objs,_=build({'Child':cfg},root=root)
+    target=tmp_path/'pivot.prefab'
+    call_json('prefab_tool','create',target,'--force','--plan','-',request=symbolic_plan(objs,'pivot'))
+    state=call_json('prefab_render','state',target)
+    child=next(n for n in state['nodes'] if n['name']=='Child')
+    # Independent reference: KGUI transforms the parent first, then rotates/scales
+    # the world result around the parent's transformed child pivot.
+    def around(p,pivot,sx,sy,angle):
+        x=(p[0]-pivot[0])*sx;y=(p[1]-pivot[1])*sy;c=math.cos(angle);s=math.sin(angle)
+        return pivot[0]+c*x-s*y,pivot[1]+s*x+c*y
+    parent=lambda p:around(p,(-60,20),2,.5,.3)
+    pivot=parent((-48,-34))
+    expected=[]
+    for p in [(-80,-40),(-40,-40),(-40,-10),(-80,-10)]:
+        x,y=around(parent(p),pivot,.6,1.4,-.6);expected.append((x,-y))
+    actual=[(p['x'],p['y']) for p in child['world']['selfCorners']]
+    for a,e in zip(sorted(actual),sorted(expected)):assert a==pytest.approx(e,abs=1e-6)
+    assert node(objs,'Child')['_skewX']!=0  # noncommuting scales/rotations need native skew
+
+
+def test_pivot_singular_parent_is_reported_without_nan():
+    _,objs,r=build({'Child':{'._WndType':'Handle','._Parent':'Root','PivotRotate':'.4'}},
+                  root={'._WndType':'WndFrame','PivotScaleX':'0'})
+    assert any(w['code']=='pivot_singular_parent' for w in r['warnings'])
+    assert all(math.isfinite(v) for o in objs if o.get('__type__')=='cc.Node' for v in o['_trs']['array'])
+
+
+def test_font_fallback_keeps_hidden_text_and_applies_font_scale_once():
+    _,objs,_=build({'T':{'._WndType':'Text','._Parent':'Root','FontScheme':'2','$Text':'literal','OrgText':'1','FontSpacing':'2'}},
+        visual_facts={'nodes':{}},font_schemes={2:{'FontID':'1','FontScale':'1.5'}},font_defs={1:{'Size':'16'}})
+    label=component(objs,'cc.Label')
+    assert label['_string']=='literal' and label['_fontSize']==24 and label['_spacingX']==3
+
+
+@pytest.mark.parametrize('loop,reverse,values,duration,wrap',[
+    (-1,False,[1,2,3,1],.6,2),(1,False,[1,2,3,3],.6,1),(2,False,[1,2,3,1,2,3,3],1.2,1),
+    (1,True,[1,1],.1,1),(2,True,[1,3,2,1,1],.7,1),(-1,True,[1,3,2,1],.6,2)])
+def test_native_animation_curve_timing_and_looping(tmp_path,loop,reverse,values,duration,wrap):
+    b,objs,_=build({'A':{'._WndType':'Animate','._Parent':'Root','Image':'a','Group':'1','LoopCount':str(loop),'Reverse':str(int(reverse))}},
+        visual_assets={'fonts':{},'images':{'a':{'rawPath':'a','groups':{'1':[
+            {'frame_index':i,'interval_ms':i*100} for i in (1,2,3)]}}}})
+    c=component(objs,'cc.Animation');spec=b.animation_assets[0];data=spec['data']
+    keys=data['curveData']['comps']['cc.Sprite']['spriteFrame']
+    assert [k['value']['__uuid__'] for k in keys]==[f'frame-{i}' for i in values]
+    assert data['_duration']==pytest.approx(duration) and data['wrapMode']==wrap
+    assert c['_defaultClip']=={'__uuid__':spec['uuid']} and data['events']==[]
+    output=tmp_path/'assets/Prefab/A.prefab'
+    materialize_clips(b.animation_assets,output,dry_run=True)
+    assert not (tmp_path/'assets').exists()
+    files=materialize_clips(b.animation_assets,output)
+    assert read_json(Path(files[0]))['__type__']=='cc.AnimationClip'
+    assert not list(tmp_path.rglob('*.js'))
+    bad=copy.deepcopy(spec);bad['path']='Scripts/bad.js'
+    with pytest.raises(ValueError,match='Invalid native animation'):materialize_clips([bad],output)
+
+
+@pytest.mark.parametrize('loop,interval',[(0,100),(-1,0),(10001,100)])
+def test_unrepresentable_or_stopped_animation_does_not_generate_clip(loop,interval):
+    b,objs,_=build({'A':{'._WndType':'Animate','._Parent':'Root','Image':'a','Group':'1','LoopCount':str(loop)}},
+        visual_assets={'fonts':{},'images':{'a':{'rawPath':'a','groups':{'1':[{'frame_index':1,'interval_ms':interval}]}}}})
+    assert not b.animation_assets and not any(o.get('__type__')=='cc.Animation' for o in objs)
+
+
+@pytest.mark.parametrize('resize,page,mapped',[('1','10',True),('0','10',False),('1','0',False)])
+def test_native_scrollbar_uses_component_refs_only_when_thumb_geometry_matches(resize,page,mapped):
+    _,objs,r=build({'Scroll':{'._WndType':'WndScroll','._Parent':'Root','Width':'100','Height':'100','ScrollHandle':'Content','VerScrollBar':'Bar'},
+        'Content':{'._WndType':'Handle','._Parent':'Scroll','Width':'100','Height':'200'},
+        'Bar':{'._WndType':'WndNewScrollBar','._Parent':'Scroll','Width':'10','Height':'100','Type':'1','SlideBtn':'Thumb',
+               'AutoResizeSlideButton':resize,'AutoHideSlideButton':'1','PageStepCount':page},
+        'Thumb':{'._WndType':'WndButton','._Parent':'Bar','Width':'10','Height':'50','Image':'a','Frame':'0'}})
+    bars=[o for o in objs if o.get('__type__')=='cc.Scrollbar']
+    assert bool(bars)==mapped
+    if mapped:
+        assert objs[bars[0]['_N$handle']['__id__']]['__type__']=='cc.Sprite'
+        assert bars[0]['_N$direction']==1 and not bars[0]['enableAutoHide']
+        assert component(objs,'cc.ScrollView')['_N$verticalScrollBar']=={'__id__':objs.index(bars[0])}
+    else: assert any(w['code']=='native_scrollbar_unmapped' for w in r['warnings'])
+
+
+@pytest.mark.parametrize('mode', [1,2,3,4,8])
+def test_native_renderer_pixels_for_crop_and_flip(tmp_path,mode):
+    import plistlib
+    from PIL import Image
+    from ini_to_prefab.core import _write_atlas_meta
+    assets=tmp_path/'assets';base=assets/'Atlas/a';base.parent.mkdir(parents=True)
+    image=Image.new('RGBA',(8,4),(255,0,0,255))
+    image.paste((0,0,255,255),(4,0,8,4));image.save(base.with_suffix('.png'))
+    data={'metadata':{'size':'{8,4}','textureFileName':'a.png'},'frames':{'legacy_0000.png':{
+        'frame':'{{0,0},{8,4}}','sourceSize':'{8,4}','offset':'{0,0}','rotated':False}}}
+    base.with_suffix('.plist').write_bytes(plistlib.dumps(data));_write_atlas_meta(base,data,'pixels')
+    meta=read_json(base.with_suffix('.plist.meta'));frame=meta['subMetas']['legacy_0000.png']
+    class PixelResolver:
+        def resolve(self,*args):return {'uuid':frame['uuid'],'atlas_uuid':meta['uuid'],'width':8,'height':4}
+    sections=OrderedDict({'Root':{'._WndType':'WndFrame','Width':'8','Height':'4'},
+        'Image':{'._WndType':'Image','._Parent':'Root','Width':'8','Height':'4','Image':'a','Frame':'0',
+                 'ImageType':str(mode),'ImagePercent':'.5'}})
+    objs=PrefabBuilder('Root',sections,{'warnings':[],'errors':[]},PixelResolver()).build()
+    output=assets/'Prefab/A.prefab';output.parent.mkdir()
+    call_json('prefab_tool','create',output,'--force','--allow-unknown','--plan','-',request=symbolic_plan(objs,'pixels'))
+    png=tmp_path/'pixels.png'
+    call_json('prefab_render','render',output,'--out',png,'--canvas-w','8','--canvas-h','4')
+    with Image.open(png) as rendered:
+        p=rendered.convert('RGBA')
+        if mode==1: assert p.getpixel((1,1))==(255,0,0,255) and p.getpixel((6,1))[3]==0
+        if mode==2: assert p.getpixel((1,1))[3]==0 and p.getpixel((6,1))==(0,0,255,255)
+        if mode==3: assert p.getpixel((1,0))[3]==255 and p.getpixel((1,3))[3]==0
+        if mode==4: assert p.getpixel((1,0))[3]==0 and p.getpixel((1,3))[3]==255
+        if mode==8: assert p.getpixel((1,1))==(0,0,255,255) and p.getpixel((6,1))==(255,0,0,255)
+
+
+def test_transformed_button_does_not_reapply_transformed_paint_bounds():
+    rect={'x':0,'y':0,'w':100,'h':40}
+    layout={'clipOwners':[],'snapshots':[{'nodes':[]}],'nodes':{
+        'Root':{'status':'final','rect':rect,'parentRect':None},'B':{'status':'final','rect':rect,'parentRect':rect}}}
+    b,objs,_=build({'B':{'._WndType':'WndButton','._Parent':'Root','Image':'a','Frame':'0','PivotScaleX':'2'}},
+        layout_facts=layout,visual_facts={'nodes':{'B':{'resource':{'imageType':0,
+            'stablePaintRect':{'x':-50,'y':0,'w':200,'h':40}}}}})
+    render=objs[b.sprite_targets['B']]
+    assert render['_contentSize']['width']==100
+    assert node(objs,'B')['_trs']['array'][7]==2
+
+
+def test_animation_dependency_check_detects_missing_frames_inside_clip(tmp_path):
+    from ini_to_prefab.animations import clip_dependencies, clip_spec
+    from ini_to_prefab.toolkit import write_json
+    assets=tmp_path/'assets';out=assets/'Prefab/A.prefab'
+    spec=clip_spec({'__type__':'cc.AnimationClip','events':[],
+        'curveData':{'comps':{'cc.Sprite':{'spriteFrame':[{'frame':0,'value':{'__uuid__':'frame-1'}}]}}}})
+    materialize_clips([spec],out)
+    refs=[{'uuid':spec['uuid'],'asset':spec['path']}]
+    result=clip_dependencies(out,refs)
+    assert not result['ok'] and result['missing'][0]['uuid']=='frame-1'
+    write_json(assets/'Atlas/a.plist.meta',{'uuid':'atlas','subMetas':{'frame':{'uuid':'frame-1'}}})
+    result=clip_dependencies(out,refs)
+    assert result['ok'] and result['clips']==1 and result['references']==1
+
+
+def test_small_nine_slice_target_is_reported_without_mutating_shared_borders():
+    _,objs,report=build({'Small':{'._WndType':'Image','._Parent':'Root','Image':'a','Frame':'0',
+        'Width':'8','Height':'4','ImageType':'10'}})
+    assert component(objs,'cc.Sprite')['_type']==1
+    assert node(objs,'Small')['_contentSize']['width']==8
+    assert any(w['code']=='nine_slice_small_target_review' for w in report['warnings'])

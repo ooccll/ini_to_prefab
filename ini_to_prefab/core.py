@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import copy
+import math
 import os
 import plistlib
 import re
@@ -327,6 +328,7 @@ class PrefabBuilder:
         self.component_ids: dict[tuple[str, str], int] = {}
         self.children: dict[str, list[str]] = defaultdict(list)
         self.page_defaults: list[dict] = []
+        self.animation_assets: list[dict] = []
         self.page_groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for owner, cfg in sections.items():
             for key, value in cfg.items():
@@ -466,11 +468,33 @@ class PrefabBuilder:
             self.visual_bindings[name] = {"defaultFrames": states.get("normal", []), "playbackImplemented": False}
             self.report["warnings"].append({"code": "animate_static_frame_only", "node": name,
                 "reason": "Default frame is rendered; animation timing and playback require runtime adaptation"})
+            if resource.get('frameKnown') and resource.get('selectedFrame') is not None:
+                frame = int(resource['selectedFrame'])
         data = (self.resolver.resolve(image,frame,image_type) if self.visual_facts else self.resolver.resolve(image,frame)) if image and frame>=0 else None
         owner_id=node_id
         # A distinct background paint rectangle needs an internal renderer, while the original node keeps the hit rectangle.
         paint=resource.get("stablePaintRect");fact_rect=self.layout_facts["nodes"].get(name,{}).get("rect") if self.layout_facts else None
-        if paint and fact_rect and paint!=fact_rect and cfg.get("._WndType") in {"WndButton","WndCheckBox"}:
+        image_only_transform = image_type in {6,7,8,9}
+        transformed = False
+        current = name
+        while current in self.sections:
+            ancestor = self.sections[current]
+            if (_num(ancestor.get('PivotScaleX'),1)!=1 or _num(ancestor.get('PivotScaleY'),1)!=1
+                    or _num(ancestor.get('PivotRotate'))!=0):
+                transformed = True; break
+            current = ancestor.get('._Parent')
+        # Filled/rotated paint bounds have already been cropped/transformed by
+        # the source renderer. Reconstruct their uncropped drawing rectangle.
+        if image_type in {1,2,3,4,6,7,8,9} or transformed:
+            w,h = self.objects[node_id]['_contentSize']['width'], self.objects[node_id]['_contentSize']['height']
+            base = fact_rect or {'x':0, 'y':0, 'w':w, 'h':h}
+            paint = dict(base)
+            if cfg.get('._WndType') in {'WndButton','WndCheckBox'}:
+                paint.update(x=base['x']+_num(cfg.get('ImageRelX')), y=base['y']+_num(cfg.get('ImageRelY')),
+                    w=_num(cfg.get('ImageWidth')) if _num(cfg.get('ImageWidth'))>0 else w,
+                    h=_num(cfg.get('ImageHeight')) if _num(cfg.get('ImageHeight'))>0 else h)
+            fact_rect = base
+        if image_only_transform or (paint and fact_rect and paint!=fact_rect and cfg.get("._WndType") in {"WndButton","WndCheckBox"}):
             child=copy.deepcopy(self.objects[node_id]);child["_name"]=name+"__background"
             child["_parent"]={"__id__":node_id};child["_children"]=[];child["_components"]=[]
             child["_migrationOrigin"]={"kind":"internal","owner":name,"role":"background"}
@@ -478,6 +502,13 @@ class PrefabBuilder:
             child["_trs"]=_trs(paint["x"]+paint["w"]/2-fact_rect["x"]-fact_rect["w"]/2,
                                 fact_rect["y"]+fact_rect["h"]/2-paint["y"]-paint["h"]/2)
             child["_active"]=True;child["_opacity"]=255;child["_color"]=_color(255,255,255)
+            if image_only_transform:
+                if image_type in {8,9}: child['_trs']['array'][7] = -1
+                if image_type in {7,9}: child['_trs']['array'][8] = -1
+                if image_type == 6:
+                    angle = -_num(cfg.get('ImagePercent'), 1)
+                    child['_trs']['array'][5:7] = [math.sin(angle/2), math.cos(angle/2)]
+                    child['_eulerAngles']['z'] = math.degrees(angle)
             owner_id=self.add(child)
             info=self.add({"__type__":"cc.PrefabInfo","root":{"__id__":1},"asset":{"__id__":0},"fileId":_file_id(),"sync":False})
             child["_prefab"]={"__id__":info}
@@ -489,6 +520,20 @@ class PrefabBuilder:
                "_type": 1 if image_type in {10,11,12,17,18,19} else 0, "_sizeMode": 0,
                "_fillType": 0, "_fillCenter": _vec2(0, 0), "_fillStart": 0, "_fillRange": 0,
                "_isTrimmedMode": True, "_atlas": {"__uuid__": data["atlas_uuid"]} if data else None, "_id": ""}
+        if image_type in {1,2,3,4}:
+            percent=max(0,min(1,_num(cfg.get('AnimatePercent',cfg.get('ImagePercent')),1)))
+            obj.update(_type=3,_fillType=0 if image_type in {1,2} else 1,
+                       _fillStart=1-percent if image_type in {2,3} else 0,_fillRange=percent)
+        if image_type in {5,13,14,15,16,17,18,19} or image_type not in range(20):
+            self.report['warnings'].append({'code':'sprite_mode_partial','node':name,'imageType':image_type,
+                'reason':'Radial timer/blur or unknown mode has no verified equivalent native configuration'})
+        if data and image_type in {10,11,12,17,18,19}:
+            from .visual import slice_borders
+            l,r,t,b=slice_borders(data.get('width',0),data.get('height',0),image_type)
+            size=self.objects[owner_id]['_contentSize']
+            if size['width']<l+r or size['height']<t+b:
+                self.report['warnings'].append({'code':'nine_slice_small_target_review','node':name,
+                    'reason':'Target smaller than fixed slice borders; Cocos and KGUI corner compression can differ'})
         component_id=self.add(obj)
         if owner_id!=node_id:
             self.objects[owner_id]["_components"].append({"__id__":component_id})
@@ -496,13 +541,14 @@ class PrefabBuilder:
         return component_id
 
     def _label(self, name: str, node_id: int, cfg: dict[str, str], *, use_visual=True) -> int:
-        text = "" if self.visual_facts and cfg.get("._WndType")=="Text" else self._text_value(cfg, "$Text")
         font_size, text_color = self._text_style(cfg)
         metadata=self.visual_facts["nodes"].get(name,{}).get("text",{}) if self.visual_facts and use_visual else {}
+        text = metadata['resolved'] if cfg.get('._WndType')=='Text' and 'resolved' in metadata else self._text_value(cfg, '$Text')
         from .visual import path_key
         font_record=self.visual_assets["fonts"].get(path_key(metadata["fontPath"])) if metadata.get("fontPath") else None
         target_font=font_record["uuid"] if font_record else self.font_uuid
-        if not use_visual:
+        source_text_metadata = bool(metadata)
+        if not metadata:
             style = self.visual_assets.get('fontStyles', {}).get(cfg.get('FontScheme', '0'), {})
             if style:
                 target_font = style.get('fontUuid') or target_font
@@ -514,13 +560,15 @@ class PrefabBuilder:
                     'shadowColor': [*style.get('shadowColor', [0,0,0])[:3], 255]}
         if metadata:
             font_size=metadata["fontSize"];text_color=tuple(metadata["color"][:3])
-            if cfg.get("._WndType")=="Text":
+            if cfg.get("._WndType")=="Text" and source_text_metadata:
                 text=metadata["resolved"]
                 if metadata.get("raw") and not metadata.get("found") and cfg.get("OrgText")!="1":
                     self.report["warnings"].append({"code":"string_missing","node":name,"source":metadata.get("source"),"key":metadata.get("lookupKey")})
             if metadata.get("vertical") or re.search(r"<[^>]+>",text):
                 self.report["warnings"].append({"code":"text_special_layout_requires_adapter","node":name})
         scheme = cfg.get("FontScheme", "")
+        spacing_scale = max(0,_num(self.font_schemes.get(_int(scheme),{}).get('FontScale'),
+            self.visual_assets.get('fontStyles',{}).get(scheme,{}).get('fontScale',1)))
         if target_font is None and scheme not in self._unresolved_fonts:
             self._unresolved_fonts.add(scheme)
             self.report["warnings"].append({"code": "font_mapping_unresolved", "fontScheme": scheme,
@@ -530,7 +578,7 @@ class PrefabBuilder:
                 "_dstBlendFactor": 771, "_string": text, "_N$string": text,
                "_fontSize": font_size, "_lineHeight": font_size+_int(cfg.get("RowSpacing")), "_enableWrapText": bool(metadata.get("multiLine",_bool(cfg.get("MultiLine")))),
                "_clampSize": 0, "_N$file": {"__uuid__": target_font} if target_font else None, "_isSystemFontUsed": target_font is None,
-               "_spacingX": _int(cfg.get("FontSpacing")), "_batchAsBitmap": False, "_styleFlags": 0,
+               "_spacingX": math.floor(_num(cfg.get('FontSpacing'))*spacing_scale+.5), "_batchAsBitmap": False, "_styleFlags": 0,
                "_underlineHeight": 0, "_N$horizontalAlign": _int(cfg.get("HAlign")),
                "_N$verticalAlign": _int(cfg.get("VAlign")), "_N$fontFamily": "Arial",
                "_N$overflow": 0 if not self.layout_facts and cfg.get('._WndType') == 'Text' and self._layout_resize(cfg) and not _bool(cfg.get('AutoEtc')) else 1,
@@ -555,7 +603,7 @@ class PrefabBuilder:
         scheme = self.font_schemes.get(_int(cfg.get("FontScheme")), {})
         font_id = _int(scheme.get("FontID"))
         font = self.font_defs.get(font_id, {})
-        size = _int(font.get("Size"), 16) or 16
+        size = max(1, round(_num(font.get('Size'),20) * max(0,_num(scheme.get('FontScale'),1))))
         color_name = cfg.get("FontColor") or scheme.get("Color", "white")
         rgb = self.colors.get(color_name, self.colors.get("white", (240, 240, 240)))
         return size, rgb
@@ -733,14 +781,14 @@ class PrefabBuilder:
                              "fileId": _file_id(), "sync": False})
             child["_prefab"] = {"__id__": pref}
         edit = {"__type__": "cc.EditBox", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
-                "_enabled": True, "_string": text, 'placeholder': placeholder, "returnType": 0,
+                "_enabled": True, "_string": text, "returnType": 0,
                 "maxLength": _int(cfg.get("MaxLen"), 0), "_tabIndex": 0, "editingDidBegan": [],
                 "textChanged": [], "editingDidEnded": [], "editingReturn": [],
-                "textLabel": {"__id__": label_ids["TEXT_LABEL"]},
-                "placeholderLabel": {"__id__": label_ids["PLACEHOLDER_LABEL"]},
-                "background": {"__id__": label_ids["BACKGROUND_SPRITE"]} if label_ids['BACKGROUND_SPRITE'] is not None else None,
-                "inputFlag": 0 if _bool(cfg.get("Password")) else 5,
-                "inputMode": 2 if _int(cfg.get("Type"), 0) == 2 else (0 if _bool(cfg.get("MultiLine")) else 6),
+                "_N$textLabel": {"__id__": label_ids["TEXT_LABEL"]},
+                "_N$placeholderLabel": {"__id__": label_ids["PLACEHOLDER_LABEL"]},
+                "_N$background": {"__id__": label_ids["BACKGROUND_SPRITE"]} if label_ids['BACKGROUND_SPRITE'] is not None else None,
+                "_N$inputFlag": 0 if _bool(cfg.get("Password")) else 5,
+                "_N$inputMode": 2 if _int(cfg.get("Type"), 0) == 2 else (0 if _bool(cfg.get("MultiLine")) else 6),
                 "_id": ""}
         return [self.add(edit)], child_object_ids
 
@@ -1021,6 +1069,12 @@ class PrefabBuilder:
                 elif visibility.get("paintEligible") is True:
                     self.objects[node_id]["_active"]=not _bool(self.sections[name].get("LockShowAndHide"))
         self._apply_page_defaults()
+        from .transforms import apply_pivots
+        apply_pivots(self)
+        from .animations import add_animations
+        add_animations(self)
+        from .scrollbars import bind_native_scrollbars
+        bind_native_scrollbars(self)
         self._report_native_limits()
         return self.objects
 
@@ -1286,6 +1340,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     return {"kind": "ini-migration-plan", "inputs": inputs, "resources": resources,
             "toolHashes": {r["path"]:r["actual"] for r in tools["files"]}, "decisions": decisions, "automaticReview": auto_review,
             "graphPlan": graph_plan, "simplifications": changes, "bindings": bindings, "controlProperties": control_properties,
+            "animationAssets": builder.animation_assets,
             "warnings": report["warnings"], "adapterContract": adapter,
             "sourceIdentity":source_identity,"sourceNodeCount": len(sections), "targetNodeCount": len(graph_plan["nodes"]),
             "layoutContract":layout,"visualBindings":builder.visual_bindings,"visualFacts":visual,"pageDefaults":builder.page_defaults,"fontStyles":(options.visual_assets or {}).get("fontStyles",{})}

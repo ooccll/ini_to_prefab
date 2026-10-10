@@ -128,6 +128,10 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         begin('references', '检查 Prefab 结构与资源引用')
         save('tree', call_json('prefab_tool', 'tree', prefab))
         references = call_json('prefab_tool', 'uuid', prefab, '--resolve')
+        from .animations import clip_dependencies
+        animation_refs = clip_dependencies(prefab, references.get('refs', []))
+        if not animation_refs['ok']:
+            raise RuntimeError('Unresolved SpriteFrame references inside native animation clips')
         save('uuid', references)
         from .core import SPRITE_MATERIAL_UUID
         external_font_uuids = {
@@ -137,7 +141,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         unresolved = [r for r in references.get('refs', [])
                       if r.get('asset') == '(未找到)' and r.get('uuid') not in ({SPRITE_MATERIAL_UUID} | external_font_uuids)]
         external = [r for r in references.get('refs', []) if r.get('uuid') in external_font_uuids]
-        report['resourceReferences'] = {'count': references.get('count', 0), 'unresolved': unresolved, 'external': external}
+        report['resourceReferences'] = {'count': references.get('count', 0), 'unresolved': unresolved, 'external': external,
+                                        'animationFrames': animation_refs}
         if unresolved:
             report['warnings'].append({'code': 'unresolved_resource_references', 'count': len(unresolved)})
         report['stages'][stage] = 'needs_review' if unresolved else 'success'
@@ -231,7 +236,8 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             raise ValueError('Creator assets/UIAtlas2/dx must point to the selected atlas output directory')
         fonts = assets / 'Fonts'
         publication = Publication(task, PROJECT_ROOT / 'state/publications',
-                                  [final_prefab, Path(str(final_prefab)+'.meta'), atlas_output_root, fonts])
+                                  [final_prefab, Path(str(final_prefab)+'.meta'), atlas_output_root, fonts,
+                                   assets / 'Animation/IniConverted'])
         publication.watch(final_prefab)
         publication.watch(Path(str(final_prefab)+'.meta'))
         if final_prefab.exists() and not Path(str(final_prefab)+'.meta').is_file():
@@ -262,13 +268,17 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             if record.get('publish') is False and record.get('stagedPath')
         }
         skipped_font_files.update(Path(str(path) + '.meta') for path in tuple(skipped_font_files))
-        for sub, target_root in [('UIAtlas2/dx', atlas_output_root), ('Fonts', fonts)]:
+        for sub, target_root in [('UIAtlas2/dx', atlas_output_root), ('Fonts', fonts),
+                                 ('Animation/IniConverted', assets / 'Animation/IniConverted')]:
             source_root = staged_assets / sub
             if source_root.exists():
                 for source in source_root.rglob('*'):
                     if source.is_file():
                         if sub == 'Fonts' and source.resolve() in skipped_font_files:
                             continue
+                        if sub == 'Animation/IniConverted':
+                            from .animations import preserve_clip
+                            preserve_clip(source, target_root / source.relative_to(source_root))
                         publication.add(source, target_root / source.relative_to(source_root))
         from .asset_identity import verify_project_identities, verify_published_identities
         identities = verify_project_identities(publication.files, assets)
@@ -280,6 +290,9 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             check = call_json('prefab_tool', 'validate', final_prefab)
             if check.get('errors', 0): raise RuntimeError('Final prefab validation failed')
             refs = call_json('prefab_tool', 'uuid', final_prefab, '--resolve')
+            from .animations import clip_dependencies
+            if not clip_dependencies(final_prefab, refs.get('refs', []))['ok']:
+                raise RuntimeError('Published animation clips contain unresolved SpriteFrame references')
             from .core import SPRITE_MATERIAL_UUID
             missing = [r for r in refs.get('refs', []) if r.get('asset') == '(未找到)' and r.get('uuid') != SPRITE_MATERIAL_UUID]
             if missing: raise RuntimeError('Final Creator project cannot resolve published resources')

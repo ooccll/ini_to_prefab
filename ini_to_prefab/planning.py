@@ -17,6 +17,7 @@ EXISTING_COMPONENT_TYPES = {
     'cc.Toggle', 'cc.ToggleGroupIndex', 'cc.ToggleGroup', 'cc.ToggleObject',
     'cc.EditBox', 'cc.ScrollView', 'cc.Layout', 'cc.Widget', 'cc.Mask',
     'cc.SFX', 'cc.MiniScene', 'cc.VideoPlayer', 'cc.WebView',
+    'cc.Animation', 'cc.Scrollbar',
 }
 
 
@@ -231,6 +232,8 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
     protected = {Path(r['path']).resolve() for r in plan['inputs'] + plan.get('resources', [])}
     if report_path.resolve() in protected | {output, output.with_suffix('.prefab.meta')}: raise ValueError('report path conflicts with output or source')
     if report_path.suffix.lower() != '.json': raise ValueError('report must use .json')
+    from .animations import materialize_clips
+    animation_files = materialize_clips(plan.get('animationAssets', []), output, dry_run=dry_run)
     if not dry_run: output.parent.mkdir(parents=True, exist_ok=True)
     args = ['create', str(output), '--plan', '-', '--force', '--allow-unknown']
     if dry_run: args.append('--dry-run')
@@ -259,7 +262,7 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
                 'count': len(refresh['customComponentsNotExecuted']),
                 'reason': 'prefab_render does not execute generated JavaScript components; Creator runtime verification is required'})
     report = {'ok': validation_error is None and refresh_error is None, 'kind': 'ini-migration-result', 'output': str(output), 'dryRun': dry_run,
-        'layoutRefresh': refresh,
+        'layoutRefresh': refresh, 'animationAssets': animation_files,
         'generation': result, 'validation': validation, 'simplifications': plan['simplifications'],
         'pageDefaults': plan.get('pageDefaults', []), 'bindings': plan['bindings'], 'layoutContract':plan.get('layoutContract'), 'visualBindings':plan.get('visualBindings',{}), 'controlProperties': plan.get('controlProperties', {}), 'warnings': warnings, 'adapterContract': plan['adapterContract'],
         'stages': {'generation': 'checked' if dry_run else 'success',

@@ -68,14 +68,21 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 | Handle / WndContainer | 使用已有 cc.Layout 映射排列方向、Grid、间距和尺寸模式；显式滚动 content 布局覆盖自动 Layout，避免重复组件；保留 Layout 直接子节点，避免折叠后改变排版单位 | 行高限制、复杂对齐、隐藏项占位、树行为等记录近似告警；混合装饰子节点的 WndContainer 保留静态布局 |
 | 锚点 / 拉伸 | 有最终矩形证据时，将直接父级、相同锚点且与测量结果一致的关系映射为已有 Widget | 跨节点、client 锚点、不完整关系及与父布局冲突时保留静态结果并告警 |
 | 按钮 / 复选框 | 映射禁用、默认选中、初始图片及已有 Button 状态字段；分页继续复用工程已有 ToggleObject/ToggleGroup | 选中/未选中整套换图、状态字体及多帧过渡不新增脚本实现，保留源状态证据和告警 |
-| Animate | 默认可见帧转换为 Sprite，完整动画组帧序列保存在报告 | 不生成播放器；循环、反向播放和逐帧计时标记 animate_static_frame_only |
+| Animate | 复用现有 cc.Animation，生成原生 .anim 序列帧资源；按毫秒间隔生成离散 SpriteFrame 关键帧，支持无限循环、有限次数和从源起始帧反向播放；LoopCount=0 保持静止 | 缺帧、零间隔或展开超过 10000 帧时保留静态图并告警；原生连续时间/隐藏时暂停与旧引擎时钟不同，仍需运行验收 |
 | Text | 使用 Label；有布局快照时保留初始矩形，无快照时按已有 Label 自动尺寸能力设置 | 动态尺寸、省略号、AutoTip、竖排和富文本片段没有等价原生映射时告警，不添加行为组件 |
-| WndEdit | 修正 Label/Sprite 组件引用，保留正文与占位文字的独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox，不能等价的设置告警 |
-| Flex / WndNewScrollBar | 保留源最终布局及已有 ScrollView 内容引用 | 不引入 Yoga、虚拟列表或滑块交互适配器；无法表达的动态行为报告未映射 |
+| WndEdit | 按目标工程实际存储格式使用 _N$textLabel/_N$placeholderLabel/_N$background 组件引用及 _N$inputFlag/_N$inputMode；保留独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox，不能等价的设置告警 |
+| WndNewScrollBar | 仅在方向、层级、叶子 Sprite 滑块、自动尺寸比例及初始几何匹配时绑定已有 cc.Scrollbar 与 ScrollView | 原生 Scrollbar 只同步显示；滑块拖动和方向按钮事件不生成处理器。固定尺寸、不匹配的步数比例及复杂滑块保留静态结果并告警 |
+| Flex | 保留源最终布局及已有 ScrollView 内容引用 | 不引入 Yoga 或新的布局组件，无法表达的动态行为报告未映射 |
 
 生成报告及一键结果中的 `layoutRefresh` 比较序列化图与 `prefab_render` 刷新后的宽、高、X、Y，逐节点记录变化；固定尺寸不代表 Layout 不会重排子节点。隐藏分支标记 skipped，静态几何相同不代表游戏交互通过。发现变化保留候选并标记 needs_review；检查执行失败阻止一键发布。
 
-此前试验性 Legacy* 脚本、Yoga 依赖和脚本发布逻辑已移除。带 runtimeAssets 或非允许组件类型的旧计划在 dry-run/生成前即被拒绝，需用当前工具重新 plan/转换；不能继续使用旧暂存样例来验证当前转换结果。独立生成只写 Prefab/meta/报告，不创建 Scripts 目录；一键资源发布仍仅处理原有图集、字体和 Prefab。
+图片模式 1–4 映射为原生 Sprite Filled，按源 ImagePercent/AnimatePercent 设置裁切方向和比例；7/8/9 的翻转及 6 的弧度旋转只作用于内部 Sprite 渲染节点，源子节点与点击区域不跟随图片变换。按钮的绘制区域使用未裁切尺寸，避免对已裁切/变换的 paintRect 再处理一次。径向计时、模糊和过小九宫目标仍报告差异，不更改共享图集边距来掩盖问题。
+
+PivotX/Y、PivotScaleX/Y、PivotRotate 使用 Node 已有的锚点、坐标、缩放、四元数、角度和 skew 属性；转换补偿 KGUI 与 Cocos 的嵌套变换顺序，并用原生状态工具核对世界顶点。祖先矩阵退化时告警；嵌套补偿是转换时的静态结果，修改祖先变换后需要重新验证。遇到与 Pivot 冲突的 Widget 会禁用并记录原因。文本探针缺少信息时回退到源文字/字体方案，应用 FontScale 后只计算一次字号和字间距，不把未测文字清空。
+
+此前试验性 Legacy* 脚本、Yoga 依赖和脚本发布逻辑已移除。带 runtimeAssets 或非允许组件类型的旧计划在 dry-run/生成前即被拒绝，需用当前工具重新 plan/转换；不能继续使用旧暂存样例来验证当前转换结果。原生动画是数据资源，不是新组件或代码：保存到 assets/Animation/IniConverted，按内容生成路径和 UUID，元数据沿用目标工程 animation-clip 格式，随图集/字体/Prefab 一起事务发布；内容或 UUID 冲突时停止。带动画资源的输出须位于 Creator assets 内；dry-run 不写资源。不创建 Scripts 目录。
+
+资源校验会检查原生动画内部的 SpriteFrame 引用，防止只找到 .anim 文件却遗漏坏帧。动画帧 UUID 在 Creator 导入后发生漂移时，“检查/修复资源引用”会要求重新完整转换，不直接改写按内容命名的动画资源。布局静态工具不执行动画时间轴或滚动交互；原生组件配置和资源校验通过不代表已完成游戏运行验收。
 
 完整回归使用 `python -m pytest -q`，不再依赖 Node.js 或 npm 包。新增能力前应先核实目标引擎已有组件；禁止用新组件或运行时脚本补齐。
 

@@ -41,10 +41,11 @@ def test_native_conversion_does_not_generate_scripts_or_disable_layout(tmp_path)
         '1': [{'frame_index': 1, 'interval_ms': 100}],
         '2': [{'frame_index': 2, 'interval_ms': 100}, {'frame_index': 3, 'interval_ms': 200}]}}}})
     plan = plan_for(objects, report['warnings'])
+    plan['animationAssets'] = b.animation_assets
     assert all(c['type'] in EXISTING_COMPONENT_TYPES for c in plan['graphPlan']['components'])
     layout = next(c for c in plan['graphPlan']['components'] if c['type'] == 'cc.Layout')
     assert layout['attrs']['_enabled'] is True
-    assert b.visual_bindings['Animate']['playbackImplemented'] is False
+    assert b.visual_bindings['Animate']['playbackImplemented'] is True
     assert any(w['code'] == 'native_behavior_partial' and w['node'] == 'Toggle' for w in report['warnings'])
     assert any(w['code'] == 'container_mapping_requires_decision' and w['node'] == 'Flex' for w in report['warnings'])
     out = tmp_path / 'assets/Prefab/Test.prefab'
@@ -82,8 +83,11 @@ def test_native_editbox_keeps_correct_references_and_placeholder_styles():
         string_tables={0: {'KEY': 'global'}, 1: {'KEY': 'private'}}, colors={'red': (250, 0, 0)},
         visual_assets={'images': {}, 'fonts': {}, 'fontStyles': {'2': {'fontUuid': 'font2', 'fontSize': 24, 'color': [0, 0, 0]}}})
     edit = next(o for o in objs if o.get('__type__') == 'cc.EditBox')
-    assert edit['_string'] == 'global' and edit['placeholder'] == 'private'
-    text, placeholder = (objs[edit[key]['__id__']] for key in ('textLabel', 'placeholderLabel'))
+    assert edit['_string'] == 'global'
+    assert edit['_N$inputFlag'] == 0 and edit['_N$inputMode'] == 6
+    assert 'textLabel' not in edit and 'inputFlag' not in edit
+    text, placeholder = (objs[edit[key]['__id__']] for key in ('_N$textLabel', '_N$placeholderLabel'))
+    assert placeholder['_string'] == 'private'
     assert text['__type__'] == placeholder['__type__'] == 'cc.Label'
     assert text['_string'] == '\u25cf' * 6
     assert placeholder['_N$file'] == {'__uuid__': 'font2'} and placeholder['_fontSize'] == 24

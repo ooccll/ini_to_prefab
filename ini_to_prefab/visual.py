@@ -300,7 +300,9 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         source=source_asset(client,raw_font) if raw_font else None
         mapping=manifest['fonts'].get(path_key(source)) if source else None
         manifest['fontStyles'][key]={'fontUuid':mapping['uuid'] if mapping else None,
-            'fontPath':str(source) if source else None,'fontSize':int(definition.get('Size','16')),
+            'fontPath':str(source) if source else None,
+            'fontScale':max(0,float(scheme.get('FontScale','1'))),
+            'fontSize':max(1,round(float(definition.get('Size','20'))*max(0,float(scheme.get('FontScale','1'))))),
             'color':list(colors.get(scheme.get('Color','white'),(240,240,240))),
             'stroke':int(scheme.get('BorderSize','0')),'strokeColor':list(colors.get(scheme.get('BorderColor','black'),(0,0,0))),
             'shadow':int(scheme.get('ProjectionSize','0')),'shadowColor':list(colors.get(scheme.get('ProjectionColor','black'),(0,0,0)))}

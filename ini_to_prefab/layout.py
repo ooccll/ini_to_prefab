@@ -102,7 +102,8 @@ def collect_layout(ini: Path, sections: dict, *, probe_hidden=False, workers=DEF
                 'FirstItemPosType','PosType','ContainerType','Column','Horizontal','RowSpacing',
                 'ColumnSpacing','IgnoreInvisibleChild','FlexDirection','Direction','Wrap',
                 'JustifyContent','AlignContent','AlignItems','AutoLength','FlexPaddingLeft',
-                'FlexPaddingTop','FlexPaddingRight','FlexPaddingBottom'}}}
+                'FlexPaddingTop','FlexPaddingRight','FlexPaddingBottom',
+                'PivotX','PivotY','PivotRotate','PivotScaleX','PivotScaleY'}}}
     return {'request':request,'probeHidden':probe_hidden,'snapshots':snapshots,'nodes':nodes,
             'clipOwners':sorted(clips & sections.keys()),
             'statusCounts':dict(Counter(n['status'] for n in nodes.values()))}
