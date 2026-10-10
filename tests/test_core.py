@@ -6,6 +6,11 @@ import pytest
 from ini_to_prefab.core import ConversionOptions, PrefabBuilder, parse_ini
 
 
+class Resolver:
+    def resolve(self, image, frame, image_type=0):
+        return None
+
+
 def test_parse_ini_preserves_first_value(tmp_path: Path):
     path = tmp_path / "sample.ini"
     path.write_bytes("[Root]\r\n._WndType=WndFrame\r\nWidth=100\r\nWidth=200\r\n".encode("gb18030"))
@@ -52,6 +57,103 @@ def test_scrollview_and_page_toggle_shape():
     assert objects[scroll["content"]["__id__"]]["_name"] == "Content"
     assert "cc.ToggleObject" in types
     assert "cc.ToggleGroup" in types
+
+
+def _layout_for(objects, node_name):
+    node_id = next(i for i, item in enumerate(objects)
+                   if item.get("__type__") == "cc.Node" and item.get("_name") == node_name)
+    return next(item for item in objects
+                if item.get("__type__") == "cc.Layout" and item["node"] == {"__id__": node_id})
+
+
+@pytest.mark.parametrize("handle_type", ["1", "2", "3", "4", "6"])
+def test_handle_flow_layout_is_serialized_as_grid(handle_type):
+    report = {"warnings": [], "errors": []}
+    sections = OrderedDict({
+        "Root": {"._WndType": "WndFrame", "Width": "200", "Height": "100"},
+        "Handle": {"._WndType": "Handle", "._Parent": "Root", "Width": "100", "Height": "40",
+                    "HandleType": handle_type, "RowSpacing": "7", "RowReverse": "1"},
+        "Child": {"._WndType": "WndWindow", "._Parent": "Handle", "Width": "20", "Height": "10"},
+    })
+    objects = PrefabBuilder("Root", sections, report, Resolver()).build()
+    layout = _layout_for(objects, "Handle")
+    assert layout["_N$layoutType"] == 3
+    assert layout["_N$startAxis"] == 0
+    assert layout["_N$spacingY"] == 7
+    assert layout["_N$verticalDirection"] == 0
+    assert layout["_resize"] == 0
+
+
+def test_handle_tree_layout_and_zero_type_behavior():
+    report = {"warnings": [], "errors": []}
+    sections = OrderedDict({
+        "Root": {"._WndType": "WndFrame"},
+        "Tree": {"._WndType": "Handle", "._Parent": "Root", "HandleType": "5", "AutoSize": "1"},
+        "Plain": {"._WndType": "Handle", "._Parent": "Root", "HandleType": "0"},
+    })
+    objects = PrefabBuilder("Root", sections, report, Resolver()).build()
+    assert _layout_for(objects, "Tree")["_N$layoutType"] == 2
+    assert _layout_for(objects, "Tree")["_resize"] == 1
+    assert not any(item.get("__type__") == "cc.Layout" and item["node"] == {"__id__": next(
+        i for i, value in enumerate(objects) if value.get("__type__") == "cc.Node" and value.get("_name") == "Plain")}
+                       for item in objects)
+
+
+def test_layout_keeps_baked_stable_rect_transform_when_component_is_added():
+    report = {"warnings": [], "errors": []}
+    sections = OrderedDict({
+        "Root": {"._WndType": "WndFrame", "Width": "200", "Height": "100"},
+        "Handle": {"._WndType": "Handle", "._Parent": "Root", "Width": "100", "Height": "40", "HandleType": "3"},
+        "Child": {"._WndType": "WndWindow", "._Parent": "Handle", "Width": "20", "Height": "10"},
+    })
+    rectangle = {"x": 10, "y": 20, "w": 100, "h": 40}
+    layout = {"clipOwners": [], "snapshots": [{"nodes": []}], "nodes": {
+        "Root": {"status": "final", "rect": {"x": 0, "y": 0, "w": 200, "h": 100}, "parentRect": None},
+        "Handle": {"status": "final", "rect": rectangle, "parentRect": {"x": 0, "y": 0, "w": 200, "h": 100}},
+        "Child": {"status": "final", "rect": {"x": 12, "y": 24, "w": 20, "h": 10}, "parentRect": rectangle},
+    }}
+    objects = PrefabBuilder("Root", sections, report, Resolver(), layout_facts=layout).build()
+    handle = next(item for item in objects if item.get("__type__") == "cc.Node" and item.get("_name") == "Handle")
+    assert handle["_trs"]["array"][:2] == [-40.0, 10.0]
+    assert _layout_for(objects, "Handle")["_resize"] == 0
+
+
+@pytest.mark.parametrize("container_type,expected_horizontal,expected_vertical", [
+    ("1", 0, 1), ("2", 0, 0), ("3", 1, 1), ("4", 1, 0),
+])
+@pytest.mark.parametrize("column", ["0", "1"])
+def test_wnd_container_layout_directions(container_type, column, expected_horizontal, expected_vertical):
+    report = {"warnings": [], "errors": []}
+    sections = OrderedDict({
+        "Root": {"._WndType": "WndFrame"},
+        "Container": {"._WndType": "WndContainer", "._Parent": "Root", "Width": "100", "Height": "50",
+                       "ContainerType": container_type, "Column": column},
+        "Child": {"._WndType": "WndWindow", "._Parent": "Container", "Width": "20", "Height": "10"},
+    })
+    objects = PrefabBuilder("Root", sections, report, Resolver()).build()
+    layout = _layout_for(objects, "Container")
+    assert layout["_N$layoutType"] == 3
+    assert layout["_N$startAxis"] == int(column)
+    assert layout["_N$horizontalDirection"] == expected_horizontal
+    assert layout["_N$verticalDirection"] == expected_vertical
+    assert layout["_resize"] == 0
+
+
+def test_wnd_container_mixed_decoration_keeps_static_layout_only():
+    report = {"warnings": [], "errors": []}
+    sections = OrderedDict({
+        "Root": {"._WndType": "WndFrame"},
+        "Container": {"._WndType": "WndContainer", "._Parent": "Root", "ContainerType": "1"},
+        "Child": {"._WndType": "WndWindow", "._Parent": "Container"},
+        "Decoration": {"._WndType": "Image", "._Parent": "Container"},
+    })
+    objects = PrefabBuilder("Root", sections, report, Resolver()).build()
+    assert not any(item.get("__type__") == "cc.Layout" and item["node"] == {"__id__": next(
+        i for i, value in enumerate(objects) if value.get("__type__") == "cc.Node" and value.get("_name") == "Container")}
+                       for item in objects)
+    warning = next(item for item in report["warnings"]
+                   if item["code"] == "layout_component_children_unrepresentable")
+    assert warning["children"] == ["Decoration"]
 
 
 def test_runtime_components_are_native_nodes():

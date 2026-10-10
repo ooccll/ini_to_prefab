@@ -437,6 +437,9 @@ class PrefabBuilder:
             component_ids.append(self._webview(name, node_id, cfg))
         elif typ in {"Mask", "WndMask"}:
             component_ids.append(self._mask(name, node_id, cfg))
+        auto_layout = self._auto_layout(name, node_id, cfg)
+        if auto_layout is not None:
+            component_ids.append(auto_layout)
         widget = self._widget(name, node_id, parent_name, cfg)
         if widget is not None:
             component_ids.append(widget)
@@ -699,17 +702,121 @@ class PrefabBuilder:
                 return component_id
         return None
 
-    def _layout(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
-        horizontal = _bool(cfg.get("Horizontal"))
+    def _layout(self, name: str, node_id: int, cfg: dict[str, str], *,
+                layout_type: int | None = None, resize: int = 1, start_axis: int = 0,
+                vertical_direction: int = 1, horizontal_direction: int = 0,
+                spacing_x: float | None = None, spacing_y: float | None = None,
+                cell_width: float | None = None, cell_height: float | None = None) -> int:
+        if layout_type is None:
+            horizontal = _bool(cfg.get("Horizontal"))
+            layout_type = 1 if horizontal else 2
+        if spacing_x is None:
+            spacing_x = _num(cfg.get("SpacingX"))
+        if spacing_y is None:
+            spacing_y = _num(cfg.get("RowSpacing"))
+        if cell_width is None:
+            cell_width = _num(cfg.get("CellWidth"), 40)
+        if cell_height is None:
+            cell_height = _num(cfg.get("CellHeight"), 40)
         return self.add({"__type__": "cc.Layout", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
                          "_enabled": True, "_layoutSize": _size(_num(cfg.get("Width")), _num(cfg.get("Height"))),
-                         "_resize": 1, "_N$layoutType": 1 if horizontal else 2,
-                         "_N$cellSize": _size(_num(cfg.get("CellWidth"), 40), _num(cfg.get("CellHeight"), 40)),
-                         "_N$startAxis": 0, "_N$paddingLeft": _num(cfg.get("PaddingLeft")),
+                         "_resize": resize, "_N$layoutType": layout_type,
+                         "_N$cellSize": _size(cell_width, cell_height),
+                         "_N$startAxis": start_axis, "_N$paddingLeft": _num(cfg.get("PaddingLeft")),
                          "_N$paddingRight": _num(cfg.get("PaddingRight")), "_N$paddingTop": _num(cfg.get("PaddingTop")),
-                         "_N$paddingBottom": _num(cfg.get("PaddingBottom")), "_N$spacingX": _num(cfg.get("SpacingX")),
-                         "_N$spacingY": _num(cfg.get("RowSpacing")), "_N$verticalDirection": 1,
-                         "_N$horizontalDirection": 0, "_N$affectedByScale": False, "_id": ""})
+                         "_N$paddingBottom": _num(cfg.get("PaddingBottom")), "_N$spacingX": spacing_x,
+                         "_N$spacingY": spacing_y, "_N$verticalDirection": vertical_direction,
+                         "_N$horizontalDirection": horizontal_direction, "_N$affectedByScale": False, "_id": ""})
+
+    def _layout_warning(self, name: str, typ: str, fields: list[str], reason: str) -> None:
+        if fields:
+            self.report["warnings"].append({"code": "layout_component_partial", "node": name,
+                                             "type": typ, "fields": fields, "reason": reason})
+
+    @staticmethod
+    def _layout_resize(cfg: dict[str, str]) -> int:
+        # KItemNullData defaults Handle/TreeLeaf to AutoSize only when neither
+        # dimension is declared; an explicit AutoSize value always wins.
+        if "AutoSize" in cfg:
+            return 1 if _bool(cfg.get("AutoSize")) else 0
+        return 1 if "Width" not in cfg and "Height" not in cfg else 0
+
+    def _auto_layout(self, name: str, node_id: int, cfg: dict[str, str]) -> int | None:
+        """Emit the closest native Cocos Layout for legacy flow containers.
+
+        The source renderer already supplied the effective stableRect, so the
+        serialized node transforms remain authoritative for the initial state.
+        Layout is still emitted for runtime refreshes and its unsupported source
+        semantics are recorded as review warnings.
+        """
+        typ = cfg.get("._WndType", "")
+        if typ == "Handle":
+            handle_type = _int(cfg.get("HandleType"))
+            if handle_type == 0:
+                return None
+            if handle_type == 5:
+                layout_type = 2
+                start_axis = 0
+                vertical_direction = 1
+                unsupported = [key for key in ("HAlign", "VAlign", "ContentVAlign") if _int(cfg.get(key))]
+                if _int(cfg.get("RowReverse")):
+                    unsupported.append("RowReverse")
+                if cfg.get("RowSpacing") and _num(cfg.get("RowSpacing")):
+                    unsupported.append("RowSpacing")
+                self._layout_warning(name, typ, unsupported,
+                                     "Tree Handle is approximated by a vertical Layout")
+                return self._layout(name, node_id, cfg, layout_type=layout_type, resize=self._layout_resize(cfg),
+                                    start_axis=start_axis, vertical_direction=vertical_direction,
+                                    spacing_y=_num(cfg.get("RowSpacing")))
+            layout_type = 3
+            unsupported = []
+            if _int(cfg.get("HAlign")):
+                unsupported.append("HAlign")
+            if _int(cfg.get("VAlign")):
+                unsupported.append("VAlign")
+            if _int(cfg.get("ContentVAlign")):
+                unsupported.append("ContentVAlign")
+            if any(_num(cfg.get(key)) for key in ("MinRowHeight", "MaxRowHeight")):
+                unsupported.extend(key for key in ("MinRowHeight", "MaxRowHeight") if _num(cfg.get(key)))
+            if handle_type == 6:
+                unsupported.append("HandleType=6")
+            if handle_type not in {1, 2, 3, 4, 6}:
+                unsupported.append("HandleType")
+            self._layout_warning(name, typ, unsupported,
+                                 "Handle flow semantics are approximated by a horizontal Grid Layout")
+            return self._layout(name, node_id, cfg, layout_type=layout_type,
+                                resize=self._layout_resize(cfg),
+                                start_axis=0, vertical_direction=0 if _int(cfg.get("RowReverse")) else 1,
+                                spacing_y=_num(cfg.get("RowSpacing")))
+
+        if typ != "WndContainer":
+            return None
+        container_type = _int(cfg.get("ContainerType"))
+        if container_type == 0:
+            return None
+        direct_children = self.children.get(name, [])
+        ineligible = [child for child in direct_children
+                      if not self.sections.get(child, {}).get("._WndType", "").startswith("Wnd")]
+        if ineligible:
+            self.report["warnings"].append({"code": "layout_component_children_unrepresentable", "node": name,
+                                             "type": typ, "children": ineligible,
+                                             "reason": "Cocos Layout would also move non-Wnd decoration children"})
+            return None
+        directions = {1: (0, 1), 2: (0, 0), 3: (1, 1), 4: (1, 0)}
+        horizontal_direction, vertical_direction = directions.get(container_type, (0, 1))
+        unsupported = []
+        if container_type not in directions:
+            unsupported.append("ContainerType")
+        if _int(cfg.get("HAlign")):
+            unsupported.append("HAlign")
+        if _int(cfg.get("VAlign")):
+            unsupported.append("VAlign")
+        self._layout_warning(name, typ, unsupported,
+                             "WndContainer alignment and unknown directions are approximated by Grid Layout")
+        return self._layout(name, node_id, cfg, layout_type=3, resize=0,
+                            start_axis=1 if _int(cfg.get("Column")) else 0,
+                            vertical_direction=vertical_direction,
+                            horizontal_direction=horizontal_direction)
 
     def _content_widget(self, name: str, node_id: int, parent_name: str, cfg: dict[str, str]) -> int:
         target_id = self.node_ids.get(parent_name)

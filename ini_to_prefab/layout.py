@@ -98,7 +98,11 @@ def collect_layout(ini: Path, sections: dict, *, probe_hidden=False, workers=DEF
             'sources':node.get('layoutSources',{}),'visibility':node.get('visibility',{}),
             'rawConstraints':{k:v for k,v in sections[name].items() if k in {
                 'AnchorDst','AnchorArgs','StretchAnchorDst','StretchAnchorArgs','AutoSize','HandleType',
-                'FirstItemPosType','PosType','ContainerType','Horizontal','RowSpacing','ColumnSpacing'}}}
+                'RowReverse','HAlign','VAlign','ContentVAlign','MinRowHeight','MaxRowHeight',
+                'FirstItemPosType','PosType','ContainerType','Column','Horizontal','RowSpacing',
+                'ColumnSpacing','IgnoreInvisibleChild','FlexDirection','Direction','Wrap',
+                'JustifyContent','AlignContent','AlignItems','AutoLength','FlexPaddingLeft',
+                'FlexPaddingTop','FlexPaddingRight','FlexPaddingBottom'}}}
     return {'request':request,'probeHidden':probe_hidden,'snapshots':snapshots,'nodes':nodes,
             'clipOwners':sorted(clips & sections.keys()),
             'statusCounts':dict(Counter(n['status'] for n in nodes.values()))}
