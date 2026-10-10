@@ -9,7 +9,6 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_ROOT = Path(__file__).resolve().parent / 'runtime'
-from .runtime.encoding_policy import EncodingDecision, load_text_file, write_text_file
 
 
 def tool(name: str) -> Path:
@@ -25,14 +24,13 @@ def sha256(path: Path) -> str:
 
 
 def read_json(path: Path):
-    return json.loads(load_text_file(path).text)
+    return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
 def write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
-    decision = load_text_file(path).decision if path.exists() else EncodingDecision('utf-8', False, 'generated')
-    write_text_file(path, text, decision)
+    path.write_text(text, encoding='utf-8', newline='')
 
 
 def verify_tools() -> dict:

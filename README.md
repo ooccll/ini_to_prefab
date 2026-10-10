@@ -1,6 +1,6 @@
 # 端游 INI 到 Cocos Prefab
 
-工具使用端游实际 INI、Lua、字体和图集；不套用来源项目的手游外壳规范。运行所需的 INI、Prefab、图集工具和编码模块随 `ini_to_prefab/runtime/` 一起分发。原 INI 不修改。一键模式先在工具目录暂存和校验，再更新最终目录中的相关资源并保留 UUID；分阶段 create 仍拒绝覆盖。
+工具使用端游实际 INI、Lua、字体和图集；不套用来源项目的手游外壳规范。运行所需的 INI、Prefab 和图集工具随 `ini_to_prefab/runtime/` 一起分发。原 INI 不修改。一键模式先在工具目录暂存和校验，再更新最终目录中的相关资源并保留 UUID；分阶段 create 仍拒绝覆盖。
 
 ## 一键转换（推荐入口）
 
@@ -31,7 +31,7 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/a
 
 兼容原独立结果包模式：显式传入 `--out-root <尚不存在的目录>`，保留完整中间报告与对照图，不发布最终目录。该参数不能与 `--prefab-root` / `--atlas-output-root` 同用；此模式的 `--atlas-root`、`--imported-font-root` 指定复用来源。
 
-运行环境：Python 3.12+、Pillow、NumPy，完整项目内的 EXE、工具清单和编码模块，以及客户端关联 Creator 工程的 TexturePacker/ASTC 编码器。单独复制 gui.py 或 Python 包不能代替完整分发。
+运行环境：Python 3.12+、Pillow、NumPy，完整项目内的 EXE 和工具清单，以及客户端关联 Creator 工程的 TexturePacker/ASTC 编码器。单独复制 gui.py 或 Python 包不能代替完整分发。
 
 ## 分阶段执行
 

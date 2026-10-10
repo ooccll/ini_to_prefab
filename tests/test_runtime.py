@@ -9,7 +9,7 @@ def test_bundled_runtime_dependencies_are_available_and_verified():
     assert checked['ok'] is True
     assert {Path(record['path']).name for record in checked['files']} == {
         'ini_tool.exe', 'ini_render.exe', 'prefab_tool.exe', 'prefab_render.exe',
-        'MergeTgaCli.exe', 'encoding_policy.py',
+        'MergeTgaCli.exe',
     }
     assert tool('ini_tool').is_file()
     assert tool('ini_render').is_file()

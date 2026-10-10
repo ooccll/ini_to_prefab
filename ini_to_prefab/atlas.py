@@ -10,7 +10,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from .toolkit import EncodingDecision, read_json, write_json, write_text_file
+from .toolkit import read_json, write_json
 
 SUFFIXES = (".png", ".png.meta", ".plist", ".plist.meta", ".json", ".json.meta", ".ktx", ".ktx.meta")
 
@@ -119,8 +119,8 @@ def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Pat
         base = stage / dest.name
         shutil.copy2(png, asset_file(base, ".png"))
         write_json(asset_file(base, ".png.meta"), png_meta)
-        write_text_file(asset_file(base, ".plist"), plistlib.dumps(packed, sort_keys=False).decode("utf-8"),
-                        EncodingDecision("utf-8", False, "generated"))
+        asset_file(base, ".plist").write_text(plistlib.dumps(packed, sort_keys=False).decode("utf-8"),
+                                               encoding="utf-8", newline="")
         write_json(asset_file(base, ".plist.meta"), meta)
         write_json(asset_file(base, ".json"), game_frames(meta))
         ktx = asset_file(base, ".ktx")

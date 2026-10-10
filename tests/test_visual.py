@@ -112,12 +112,11 @@ def test_atlas_sprite_samples_packed_position_not_original_trim(tmp_path):
     from PIL import Image
     from ini_to_prefab.core import _write_atlas_meta
     from ini_to_prefab.toolkit import read_json,call_json
-    from ini_to_prefab.runtime.encoding_policy import write_text_file,EncodingDecision
     assets=tmp_path/'project/assets';base=assets/'Atlas/test';base.parent.mkdir(parents=True)
     atlas=Image.new('RGBA',(20,10),(255,0,0,255));atlas.paste((0,0,255,255),(10,0,20,10));atlas.save(Path(str(base)+'.png'))
     plist={'metadata':{'size':'{20,10}'},'frames':{'legacy_0000.tga':{
         'frame':'{{10,0},{10,10}}','sourceColorRect':'{{0,0},{10,10}}','sourceSize':'{10,10}','offset':'{0,0}'}}}
-    write_text_file(Path(str(base)+'.plist'),plistlib.dumps(plist).decode('utf-8'),EncodingDecision('utf-8',False,'generated'))
+    Path(str(base)+'.plist').write_text(plistlib.dumps(plist).decode('utf-8'),encoding='utf-8',newline='')
     _write_atlas_meta(base,plist,'test/atlas')
     metadata=read_json(Path(str(base)+'.plist.meta'));frame=metadata['subMetas']['legacy_0000.tga']
     assert frame['trimX']==10 and frame['trimY']==0

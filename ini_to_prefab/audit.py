@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from .toolkit import load_text_file, read_ini, sha256
+from .toolkit import read_ini, sha256
 
 # UILayer names declared by the source client's ui/Script/enum_ui.lua.
 EXTERNAL_LAYERS = {base + suffix for base in ('Lowest', 'Normal', 'Topmost') for suffix in ('', '1', '2')}
@@ -57,13 +57,13 @@ def lua_facts(ini: Path, sections: dict, explicit: list[Path]) -> dict:
             searched.append(str(folder))
             paths = folder.glob('*.lua') if folder == ini.parent else folder.rglob('*.lua')
             for path in paths:
-                if token.search(path.name) or token.search(load_text_file(path).text): files.append(path.resolve())
+                if token.search(path.name) or token.search(path.read_text(encoding='gb18030')): files.append(path.resolve())
     files = list(dict.fromkeys(p.resolve() for p in files))
     evidence, dependencies, snapshots = [], [], []
     for path in files:
-        loaded = load_text_file(path)
-        snapshots.append({'path': str(path), 'sha256': sha256(path), 'encoding': loaded.decision.encoding})
-        for number, line in enumerate(loaded.text.splitlines(), 1):
+        text = path.read_text(encoding='gb18030')
+        snapshots.append({'path': str(path), 'sha256': sha256(path), 'encoding': 'gb18030'})
+        for number, line in enumerate(text.splitlines(), 1):
             if line.lstrip().startswith('--'): continue
             literals = [match[1] for match in STRING.findall(line)]
             names = [name for name in sections if any(name in re.split(r'[/\\]', lit) for lit in literals)]

@@ -9,7 +9,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from .toolkit import call_json,read_json,sha256,tool,write_json,write_text_file,EncodingDecision
+from .toolkit import call_json,read_json,sha256,tool,write_json
 from .atlas import publish_atlas, asset_file, SUFFIXES
 
 

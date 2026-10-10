@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .toolkit import read_ini, load_text_file, write_json, sha256, verify_tools
+from .toolkit import read_ini, read_json, write_json, sha256, verify_tools
 from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, validate_ktx, png_size
 
 
@@ -63,7 +63,7 @@ class ConversionResult:
 
 
 def _read_gbk(path: Path) -> str:
-    return load_text_file(path).text
+    return path.read_text(encoding='gb18030')
 
 
 def parse_ini(path: Path) -> OrderedDict[str, dict[str, str]]:
@@ -287,8 +287,8 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
                 staged = temp / "atlas"
                 _write_atlas_meta(staged, plist_data, image.replace("\\","/").casefold())
                 publish_atlas(atlas_png, plist_data,
-                    json.loads(load_text_file(asset_file(staged, ".png.meta")).text),
-                    json.loads(load_text_file(asset_file(staged, ".plist.meta")).text), base, options.client_root, work_root=options.work_root)
+                    read_json(asset_file(staged, ".png.meta")),
+                    read_json(asset_file(staged, ".plist.meta")), base, options.client_root, work_root=options.work_root)
             report["resources"].append({"image": image, "status": "generated", "target": str(base), "frames": frame_count})
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
             report["warnings"].append({"code": "atlas_generation_failed", "image": image, "error": str(exc)})

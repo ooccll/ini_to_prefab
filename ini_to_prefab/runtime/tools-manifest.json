@@ -24,11 +24,6 @@
       "sha256": "554a4e24fb05a9895e1a7f238cdb1331410f47abf94840797f96aacd277811a4",
       "source": "bundled runtime dependency",
       "bytes": 1116672
-    },
-    "encoding_policy.py": {
-      "sha256": "f446eda032eef4b218296f756e5805f5f3a2fd1448ea3f27fd83e92815100920",
-      "source": "bundled runtime module",
-      "bytes": 7011
     }
   }
 }
