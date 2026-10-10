@@ -1,13 +1,17 @@
 """Atlas cache fingerprints and preservation of imported asset identities."""
 import copy
 import hashlib
-import json
 import plistlib
 import re
 from pathlib import Path
 
 from .atlas import SUFFIXES, asset_file, encoder_for
 from .toolkit import read_json, sha256, tool
+
+
+CACHE_VERSION = 2
+PACKED_SUFFIXES = ('.png', '.plist', '.json', '.ktx')
+METADATA_SUFFIXES = tuple(suffix for suffix in SUFFIXES if suffix.endswith('.meta'))
 
 
 def cache_file(state_root: Path, target: Path) -> Path:
@@ -23,15 +27,79 @@ def packing_fingerprint(client: Path) -> dict:
 
 
 def reusable(base: Path, cache: Path, fingerprint: dict) -> bool:
+    """Packing is independent of Creator's rewrites to metadata and UUIDs."""
     if not cache.is_file():
         return False
     try:
         old = read_json(cache)
+        if not isinstance(old, dict):
+            return False
+        if old.get('version', 1) not in {1, CACHE_VERSION}:
+            return False
+        files = old['packedFiles'] if old.get('version') == CACHE_VERSION else old['files']
         return old['fingerprint'] == fingerprint and all(
-            asset_file(base, suffix).is_file() and sha256(asset_file(base, suffix)) == old['files'][suffix]
-            for suffix in SUFFIXES)
-    except (OSError, ValueError, KeyError):
+            asset_file(base, suffix).is_file() and sha256(asset_file(base, suffix)) == files[suffix]
+            for suffix in PACKED_SUFFIXES)
+    except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+def atlas_cache_record(base: Path, fingerprint: dict) -> dict:
+    return {'version': CACHE_VERSION, 'fingerprint': fingerprint,
+            'packedFiles': {suffix: sha256(asset_file(base, suffix)) for suffix in PACKED_SUFFIXES},
+            'metadataFiles': {suffix: sha256(asset_file(base, suffix)) for suffix in METADATA_SUFFIXES}}
+
+
+def metadata_reusable(base: Path, cache: Path) -> bool:
+    """Unchanged metadata can use the existing lightweight preparation path."""
+    try:
+        old = read_json(cache)
+        if not isinstance(old, dict) or old.get('version', 1) not in {1, CACHE_VERSION}:
+            return False
+        files = old['metadataFiles'] if old.get('version') == CACHE_VERSION else old['files']
+        return all(asset_file(base, suffix).is_file() and sha256(asset_file(base, suffix)) == files[suffix]
+                   for suffix in METADATA_SUFFIXES)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def prepare_cached_atlas(base: Path, work_root: Path, identity: str) -> list[Path]:
+    """Rebuild geometry from verified packed data; preserve live identities later.
+
+    Only normal frames seed the metadata. Slice aliases are recreated by the
+    existing slice/preservation rules, including aliases unused by this screen.
+    Neither the source atlas nor its current metadata is modified here.
+    """
+    from .core import _write_atlas_meta
+    from .atlas import png_size, validate_ktx
+    for suffix in METADATA_SUFFIXES:
+        path = asset_file(base, suffix)
+        if not path.is_file():
+            raise ValueError(f'Existing atlas metadata missing: {path}')
+        metadata = read_json(path)
+        if not isinstance(metadata, dict) or not isinstance(metadata.get('uuid'), str) or not metadata['uuid']:
+            raise ValueError(f'Invalid existing atlas identity: {path}')
+    validate_ktx(asset_file(base, '.ktx'), *png_size(asset_file(base, '.png')))
+    packed = plistlib.loads(asset_file(base, '.plist').read_bytes())
+    frames = {}
+    indices = set()
+    for name, frame in packed['frames'].items():
+        index, image_type = frame_key(name)
+        if image_type is None:
+            if index in indices:
+                raise ValueError(f'Ambiguous existing atlas frame: {base}/{name}')
+            indices.add(index)
+            frames[name] = frame
+    if not frames:
+        raise ValueError(f'No normal atlas frames: {base}')
+    packed['frames'] = frames
+    folder = Path(work_root) / 'cached-atlas-metadata' / hashlib.sha256(str(base.resolve()).casefold().encode()).hexdigest()
+    folder.mkdir(parents=True, exist_ok=True)
+    staged = folder / base.name
+    asset_file(staged, '.plist').write_bytes(plistlib.dumps(packed, sort_keys=False))
+    _write_atlas_meta(staged, packed, identity)
+    return [asset_file(base, '.png'), asset_file(staged, '.png.meta'),
+            asset_file(staged, '.plist'), asset_file(staged, '.plist.meta')]
 
 
 def frame_key(name):

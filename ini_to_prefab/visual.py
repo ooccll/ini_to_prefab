@@ -83,9 +83,11 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                           imported_font_root: Path | None=None, *, work_root: Path | None=None,
                           atlas_destination: Path | None=None, state_root: Path | None=None, publication=None) -> dict:
     assets_root=assets_root.resolve();atlas_root=atlas_root.resolve()
-    manifest={'kind':'ini-visual-assets','assetsRoot':str(assets_root),'fonts':{},'images':{},'inputs':[], 'outputs':[], 'unknowns':[]}
+    manifest={'kind':'ini-visual-assets','assetsRoot':str(assets_root),'fonts':{},'images':{},'inputs':[], 'outputs':[], 'unknowns':[],
+              'cacheSummary':{'packedReused':0,'metadataRefreshed':0,'rebuilt':0}}
     font_paths=set();images={}
-    from .resource_identity import cache_file, packing_fingerprint, reusable, preserve_atlas
+    from .resource_identity import (cache_file, packing_fingerprint, reusable, preserve_atlas,
+                                    atlas_cache_record, prepare_cached_atlas, metadata_reusable)
     fingerprint_options = packing_fingerprint(client) if atlas_destination else None
     if imported_font_root and publication:
         for existing in imported_font_root.rglob('*'):
@@ -150,6 +152,12 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             base = existing if can_reuse else assets_root.parent / 'uncached' / relative
         prepared_ktx=asset_file(base, '.ktx') if can_reuse else None
         paths=[Path(str(base)+s) for s in ('.png','.png.meta','.plist','.plist.meta')]
+        refresh_metadata = bool(can_reuse and not metadata_reusable(existing, cache))
+        if can_reuse:
+            if refresh_metadata:
+                paths=prepare_cached_atlas(existing, work_root or assets_root.parent, raw.replace('\\','/').casefold())
+            manifest['inputs'].extend({'path':str(asset_file(existing,suffix)),
+                                       'sha256':sha256(asset_file(existing,suffix))} for suffix in SUFFIXES)
         direct=source.suffix.lower() in {'.tga','.png','.jpg','.bmp'}
         if direct and source.is_file() and not all(p.is_file() for p in paths):
             from .core import _write_atlas_meta
@@ -222,11 +230,14 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                     new_meta['uuid'] = old_meta['uuid']
                     write_json(asset_file(dest, suffix), new_meta)
             cache_stage = assets_root.parent / 'cache' / cache.name
-            write_json(cache_stage, {'fingerprint': fingerprint, 'files': {suffix: sha256(asset_file(dest, suffix)) for suffix in SUFFIXES}})
+            write_json(cache_stage, atlas_cache_record(dest, fingerprint))
             if publication: publication.add(cache_stage, cache)
         manifest['outputs'].extend({'path':str(p),'sha256':sha256(p)} for p in outputs)
         manifest['inputs'].extend({'path':str(p),'sha256':sha256(p)} for p in paths)
         manifest['images'][path_key(source)]={'rawPath':raw,'groups':groups,'target':str(dest),'source':str(source),'directImage':direct}
+        manifest['images'][path_key(source)]['packingStatus']='reused' if can_reuse else 'rebuilt'
+        manifest['cacheSummary']['packedReused' if can_reuse else 'rebuilt']+=1
+        if refresh_metadata:manifest['cacheSummary']['metadataRefreshed']+=1
         manifest['inputs'].append({'path':str(source),'sha256':sha256(source)})
     # Preserve per-scheme styles for explicit runtime font-state bindings.
     from .toolkit import read_ini

@@ -1,0 +1,222 @@
+import copy
+import plistlib
+import struct
+import subprocess
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from ini_to_prefab import atlas, resource_identity, toolkit, visual
+from ini_to_prefab.atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas
+from ini_to_prefab.core import _write_atlas_meta
+from ini_to_prefab.publication import Publication
+from ini_to_prefab.resource_identity import (PACKED_SUFFIXES, METADATA_SUFFIXES, atlas_cache_record,
+                                            cache_file, reusable, metadata_reusable)
+from ini_to_prefab.toolkit import read_json, sha256, write_json
+
+
+@pytest.fixture
+def cached_atlas(tmp_path):
+    client = tmp_path/'client'
+    raw = 'ui/Image/Common/Test.png'
+    source = client/raw
+    source.parent.mkdir(parents=True)
+    Image.new('RGBA', (12, 12), (50, 100, 150, 255)).save(source)
+    packed = {'metadata': {'size': '{12,12}'}, 'frames': {
+        'legacy_0000.png': {'frame': '{{0,0},{12,12}}', 'offset': '{-1,1}', 'sourceSize': '{14,14}', 'rotated': False},
+        'legacy_0000__slice10.png': {'frame': '{{0,0},{12,12}}', 'offset': '{-1,1}', 'sourceSize': '{14,14}', 'rotated': False}}}
+    generated = tmp_path/'generated/atlas'; generated.parent.mkdir()
+    _write_atlas_meta(generated, packed, raw.casefold())
+    ktx = tmp_path/'input.ktx'
+    ktx.write_bytes(b'\xabKTX 11\xbb\r\n\x1a\n' + struct.pack('<13I', 0x04030201,0,1,0,0x93B4,0x1908,12,12,0,0,1,1,0)
+                    + struct.pack('<I',64) + bytes(64))
+    atlas_root = tmp_path/'live'
+    base = atlas_root/'Common/Test'
+    publish_atlas(source, packed, read_json(asset_file(generated, '.png.meta')),
+                  read_json(asset_file(generated, '.plist.meta')), base, client,
+                  prepared_ktx=ktx, work_root=tmp_path/'initial-work')
+    fingerprint = {'version': 1, 'packing': 'test-packing', 'astc': 'linear-6x6-exhaustive',
+                   'tools': {'merge': 'merge-hash', 'packer': 'packer-hash', 'encoder': 'encoder-hash'},
+                   'source': sha256(source)}
+    state = tmp_path/'state'
+    cache = cache_file(state, base)
+    write_json(cache, {'fingerprint': fingerprint, 'files': {s: sha256(asset_file(base,s)) for s in SUFFIXES}})
+    return client, raw, source, atlas_root, base, state, cache, fingerprint
+
+
+@pytest.mark.parametrize('legacy', [True, False])
+@pytest.mark.parametrize('suffix', METADATA_SUFFIXES)
+def test_metadata_rewrite_keeps_packed_cache_valid(cached_atlas, legacy, suffix):
+    *_, base, state, cache, fingerprint = cached_atlas
+    if not legacy: write_json(cache, atlas_cache_record(base, fingerprint))
+    assert metadata_reusable(base,cache)
+    metadata = read_json(asset_file(base,suffix))
+    metadata['uuid'] = 'new-imported-identity'
+    write_json(asset_file(base,suffix), metadata)
+    assert reusable(base,cache,fingerprint)
+    assert not metadata_reusable(base,cache)
+
+
+@pytest.mark.parametrize('suffix', PACKED_SUFFIXES)
+@pytest.mark.parametrize('failure', ['changed', 'missing'])
+def test_modified_or_missing_packed_output_invalidates_cache(cached_atlas, suffix, failure):
+    *_, base, state, cache, fingerprint = cached_atlas
+    write_json(cache, atlas_cache_record(base, fingerprint))
+    path = asset_file(base, suffix)
+    if failure == 'missing': path.unlink()
+    else: path.write_bytes(path.read_bytes()+b'changed')
+    assert not reusable(base,cache,fingerprint)
+
+
+@pytest.mark.parametrize('field', ['source','packing','astc','tools'])
+def test_source_tools_and_options_still_invalidate_cache(cached_atlas, field):
+    *_, base, state, cache, fingerprint = cached_atlas
+    changed = copy.deepcopy(fingerprint)
+    changed[field] = 'changed'
+    assert not reusable(base,cache,changed)
+
+
+def test_unknown_or_malformed_cache_is_not_reused(cached_atlas):
+    *_, base, state, cache, fingerprint = cached_atlas
+    for data in ([], None, {'version':3}, {'version':2, 'fingerprint':fingerprint, 'packedFiles':{}}):
+        write_json(cache,data)
+        assert not reusable(base,cache,fingerprint)
+
+
+def prepare(cached_atlas, tmp_path, monkeypatch, image_type=0, publication=None):
+    client, raw, source, atlas_root, base, state, cache, fingerprint = cached_atlas
+    monkeypatch.setattr(resource_identity,'packing_fingerprint',lambda client: {k:v for k,v in fingerprint.items() if k!='source'})
+    monkeypatch.setattr(toolkit,'read_ini',lambda path: {})
+    def forbidden(*args, **kwargs):
+        raise AssertionError('A packed cache hit must not launch packing or compression tools')
+    monkeypatch.setattr(visual.subprocess,'run',forbidden)
+    audit = {'sections': {'Image': {'._WndType':'Image','Image':raw,'Frame':'0','ImageType':str(image_type)}},
+             'visual': {'nodes': {'Image': {'resource': {'imageType':image_type,'selectedFrame':0,'frameKnown':True}}}}}
+    return visual.prepare_visual_assets([audit], client, atlas_root, tmp_path/'candidate/project/assets',
+        atlas_destination=atlas_root, state_root=state, work_root=tmp_path/'work', publication=publication)
+
+
+def test_cache_hit_repairs_geometry_and_links_preserving_live_identities(cached_atlas, tmp_path, monkeypatch):
+    client, raw, source, atlas_root, base, state, cache, fingerprint = cached_atlas
+    png_meta = read_json(asset_file(base,'.png.meta')); png_meta.update(uuid='live-texture', filterMode='custom', width=999)
+    write_json(asset_file(base,'.png.meta'),png_meta)
+    meta = read_json(asset_file(base,'.plist.meta')); meta['uuid']='live-atlas';meta.pop('rawTextureUuid')
+    normal=meta['subMetas']['legacy_0000.png']
+    normal.update(uuid='live-frame',width=999,rawWidth=999,trimX=999,borderLeft=2,borderRight=3)
+    normal.pop('rawTextureUuid')
+    meta['subMetas']['legacy_0000__slice10.png'].update(uuid='live-unused-slice',borderLeft=0)
+    write_json(asset_file(base,'.plist.meta'),meta)
+    for suffix,uid in (('.json.meta','live-json'),('.ktx.meta','live-ktx')):
+        m=read_json(asset_file(base,suffix));m['uuid']=uid;write_json(asset_file(base,suffix),m)
+    before={s:asset_file(base,s).read_bytes() for s in SUFFIXES}
+    manifest=prepare(cached_atlas,tmp_path,monkeypatch,image_type=11)
+    dest=tmp_path/'candidate/project/assets/UIAtlas2/dx/Common/Test'
+    fixed=check_texture_links(dest)
+    assert manifest['cacheSummary']=={'packedReused':1,'metadataRefreshed':1,'rebuilt':0}
+    assert fixed['uuid']=='live-atlas' and fixed['rawTextureUuid']=='live-texture'
+    restored=fixed['subMetas']['legacy_0000.png']
+    assert restored['uuid']=='live-frame' and restored['width']==12 and restored['rawWidth']==14 and restored['trimX']==0
+    assert restored['offsetX']==-1 and restored['borderLeft']==2 and restored['borderRight']==3
+    assert fixed['subMetas']['legacy_0000__slice10.png']['uuid']=='live-unused-slice'
+    assert fixed['subMetas']['legacy_0000__slice10.png']['borderLeft']==4
+    assert fixed['subMetas']['legacy_0000__slice11.png']['borderLeft']==4
+    assert read_json(asset_file(dest,'.png.meta'))['filterMode']=='custom'
+    assert read_json(asset_file(dest,'.json.meta'))['uuid']=='live-json'
+    assert read_json(asset_file(dest,'.ktx.meta'))['uuid']=='live-ktx'
+    assert asset_file(dest,'.png').read_bytes()==before['.png']
+    assert asset_file(dest,'.ktx').read_bytes()==before['.ktx']
+    assert {s:asset_file(base,s).read_bytes() for s in SUFFIXES}==before
+    assert cache.read_bytes() and 'version' not in read_json(cache)
+    updated=read_json(tmp_path/'candidate/project/cache'/cache.name)
+    assert updated['version']==2 and set(updated['packedFiles'])==set(PACKED_SUFFIXES)
+    assert set(updated['metadataFiles'])==set(METADATA_SUFFIXES)
+    assert updated['fingerprint']==fingerprint
+    assert all(str(asset_file(base,s)) in {r['path'] for r in manifest['inputs']} for s in SUFFIXES)
+
+
+def test_unchanged_metadata_uses_existing_preparation_path(cached_atlas, tmp_path, monkeypatch):
+    def forbidden(*args):
+        raise AssertionError('Unchanged metadata should not be reconstructed')
+    monkeypatch.setattr(resource_identity,'prepare_cached_atlas',forbidden)
+    manifest=prepare(cached_atlas,tmp_path,monkeypatch)
+    assert manifest['cacheSummary']=={'packedReused':1,'metadataRefreshed':0,'rebuilt':0}
+
+
+def test_changed_source_rebuilds_pixels_and_compression(cached_atlas, tmp_path, monkeypatch):
+    client, raw, source, atlas_root, base, state, cache, fingerprint = cached_atlas
+    Image.new('RGBA', (12,12), (0,0,255,255)).save(source)
+    monkeypatch.setattr(resource_identity,'packing_fingerprint',lambda client: {k:v for k,v in fingerprint.items() if k!='source'})
+    monkeypatch.setattr(toolkit,'read_ini',lambda path: {})
+    monkeypatch.setattr(atlas,'encoder_for',lambda client: Path('astcenc-test.exe'))
+    calls=[]
+    def run(args, **kwargs):
+        if Path(str(args[0])).name=='TexturePacker.exe':
+            calls.append('pack')
+            sheet=Path(args[args.index('--sheet')+1]);packed=Path(args[args.index('--data')+1])
+            sheet.write_bytes(source.read_bytes())
+            frame_name=Path(args[-1]).name
+            packed.write_bytes(plistlib.dumps({'metadata':{'size':'{12,12}'},'frames':{frame_name:{
+                'frame':'{{0,0},{12,12}}','offset':'{-1,1}','sourceSize':'{14,14}','rotated':False}}}))
+        elif Path(str(args[0])).name=='astcenc-test.exe':
+            calls.append('encode')
+            (Path(kwargs['cwd'])/'output.ktx').write_bytes(asset_file(base,'.ktx').read_bytes())
+        else:raise AssertionError(args)
+        return subprocess.CompletedProcess(args,0,b'',b'')
+    monkeypatch.setattr(visual.subprocess,'run',run)
+    audit={'sections':{'Image':{'._WndType':'Image','Image':raw,'Frame':'0'}},
+           'visual':{'nodes':{'Image':{'resource':{'selectedFrame':0,'frameKnown':True}}}}}
+    manifest=visual.prepare_visual_assets([audit],client,atlas_root,tmp_path/'candidate/project/assets',
+        atlas_destination=atlas_root,state_root=state,work_root=tmp_path/'work')
+    assert calls==['pack','encode']
+    assert manifest['cacheSummary']=={'packedReused':0,'metadataRefreshed':0,'rebuilt':1}
+    dest=tmp_path/'candidate/project/assets/UIAtlas2/dx/Common/Test'
+    with Image.open(asset_file(dest,'.png')) as image:assert image.getpixel((0,0))==(0,0,255,255)
+    assert check_texture_links(dest)['subMetas']['legacy_0000.png']['uuid']==read_json(asset_file(base,'.plist.meta'))['subMetas']['legacy_0000.png']['uuid']
+    assert read_json(tmp_path/'candidate/project/cache'/cache.name)['fingerprint']['source']==sha256(source)
+
+
+@pytest.mark.parametrize('fail_validation', [False, True])
+def test_split_cache_upgrade_is_committed_or_rolled_back_with_resources(cached_atlas, tmp_path, monkeypatch, fail_validation):
+    client, raw, source, atlas_root, base, state, cache, fingerprint = cached_atlas
+    metadata=read_json(asset_file(base,'.png.meta'));metadata['filterMode']='custom'
+    write_json(asset_file(base,'.png.meta'),metadata)
+    before={asset_file(base,s):asset_file(base,s).read_bytes() for s in SUFFIXES}
+    before[cache]=cache.read_bytes()
+    work=tmp_path/'publication';work.mkdir()
+    publication=Publication(work,tmp_path/'journals',[atlas_root])
+    manifest=prepare(cached_atlas,tmp_path,monkeypatch,publication=publication)
+    assert manifest['cacheSummary']['metadataRefreshed']==1
+    assert cache.read_bytes()==before[cache]
+    dest=tmp_path/'candidate/project/assets/UIAtlas2/dx/Common/Test'
+    for suffix in SUFFIXES:publication.add(asset_file(dest,suffix),asset_file(base,suffix))
+    def validate():
+        check_texture_links(base)
+        if fail_validation:raise RuntimeError('injected final validation failure')
+    if fail_validation:
+        with pytest.raises(RuntimeError,match='injected'):publication.commit(validate)
+        assert {p:p.read_bytes() for p in before}==before
+    else:
+        publication.commit(validate)
+        assert read_json(cache)['version']==2
+        assert reusable(base,cache,fingerprint) and metadata_reusable(base,cache)
+        meta=read_json(asset_file(base,'.ktx.meta'));meta['creatorImportMarker']=True
+        write_json(asset_file(base,'.ktx.meta'),meta)
+        assert reusable(base,cache,fingerprint) and not metadata_reusable(base,cache)
+
+
+@pytest.mark.parametrize('failure', ['missing_meta','bad_uuid','missing_frame','ambiguous_frame','bad_ktx'])
+def test_uncertain_identity_or_invalid_ktx_stops_without_repacking(cached_atlas, tmp_path, monkeypatch, failure):
+    *_, base, state, cache, fingerprint = cached_atlas
+    if failure=='missing_meta':asset_file(base,'.ktx.meta').unlink()
+    elif failure=='bad_uuid':write_json(asset_file(base,'.png.meta'),{'uuid':''})
+    elif failure=='bad_ktx':
+        path=asset_file(base,'.ktx');path.write_bytes(path.read_bytes()[:-1])
+        write_json(cache,atlas_cache_record(base,fingerprint))
+    else:
+        meta=read_json(asset_file(base,'.plist.meta'))
+        if failure=='missing_frame':del meta['subMetas']['legacy_0000.png']
+        else:meta['subMetas']['other_0000.png']=copy.deepcopy(meta['subMetas']['legacy_0000.png'])
+        write_json(asset_file(base,'.plist.meta'),meta)
+    with pytest.raises(ValueError):prepare(cached_atlas,tmp_path,monkeypatch)
+    assert not (tmp_path/'candidate/project/assets/UIAtlas2/dx/Common/Test.png').exists()

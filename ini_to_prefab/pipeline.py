@@ -92,6 +92,10 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             work_root=work_root or out_root, atlas_destination=atlas_destination,
             state_root=PROJECT_ROOT / 'state/atlases', publication=publication)
         save('visual-assets', visual)
+        report['resourceCache'] = visual.get('cacheSummary', {})
+        if progress and visual.get('cacheSummary'):
+            summary = visual['cacheSummary']
+            progress(f"图集资源：缓存复用 {summary['packedReused']} 组，重建 {summary['rebuilt']} 组")
         report['stages'][stage] = 'success'
         begin('planning', '自动审查 Handle、按钮与滚动区域，生成计划')
         options = ConversionOptions(ini, prefab.parent, client, assets / 'UIAtlas2/dx',
@@ -230,7 +234,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         result = _convert_package(ini, out_root=task / 'package', **kwargs)
         report.update({k: v for k, v in result.report.items() if k in
                        {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications',
-                        'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'visualStateCoverage'}})
+                        'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'visualStateCoverage', 'resourceCache'}})
         if not result.ok:
             raise RuntimeError(result.report.get('error', 'Conversion failed'))
         if result.report.get('resourceReferences', {}).get('unresolved'):
