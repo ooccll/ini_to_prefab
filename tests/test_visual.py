@@ -112,7 +112,7 @@ def test_atlas_sprite_samples_packed_position_not_original_trim(tmp_path):
     from PIL import Image
     from ini_to_prefab.core import _write_atlas_meta
     from ini_to_prefab.toolkit import read_json,call_json
-    from encoding_policy import write_text_file,EncodingDecision
+    from ini_to_prefab.runtime.encoding_policy import write_text_file,EncodingDecision
     assets=tmp_path/'project/assets';base=assets/'Atlas/test';base.parent.mkdir(parents=True)
     atlas=Image.new('RGBA',(20,10),(255,0,0,255));atlas.paste((0,0,255,255),(10,0,20,10));atlas.save(Path(str(base)+'.png'))
     plist={'metadata':{'size':'{20,10}'},'frames':{'legacy_0000.tga':{

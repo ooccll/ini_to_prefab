@@ -1,0 +1,34 @@
+{
+  "tools": {
+    "tools/ini/ini_tool.exe": {
+      "sha256": "7524d9fa8979b0a5a194b1e7c8d91de1059e8a8869c5a84054b929a2b642e125",
+      "source": "bundled runtime dependency",
+      "bytes": 554496
+    },
+    "tools/ini/ini_render.exe": {
+      "sha256": "d7b3df8b47256af4e3d4f95bd0cff15e76151a56d70987a50e686a9b3459f2e6",
+      "source": "bundled runtime dependency",
+      "bytes": 2899456
+    },
+    "tools/prefab/prefab_tool.exe": {
+      "sha256": "8feb09a6c6c37f7f75462a1de602126fe71dfecd01bd1901fbadfc7e1af5be39",
+      "source": "bundled runtime dependency",
+      "bytes": 1703936
+    },
+    "tools/prefab/prefab_render.exe": {
+      "sha256": "c394e791a4291850603049367087403245105dc53ac6197675dceaf47625deba",
+      "source": "bundled runtime dependency",
+      "bytes": 3045376
+    },
+    "tools/atlas/MergeTgaCli.exe": {
+      "sha256": "554a4e24fb05a9895e1a7f238cdb1331410f47abf94840797f96aacd277811a4",
+      "source": "bundled runtime dependency",
+      "bytes": 1116672
+    },
+    "encoding_policy.py": {
+      "sha256": "f446eda032eef4b218296f756e5805f5f3a2fd1448ea3f27fd83e92815100920",
+      "source": "bundled runtime module",
+      "bytes": 7011
+    }
+  }
+}

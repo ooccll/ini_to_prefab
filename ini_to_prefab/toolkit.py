@@ -3,20 +3,18 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-import sys
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-SKILL_ROOT = PROJECT_ROOT / '.agents' / 'skills' / 'ini-to-prefab'
-sys.path.insert(0, str(SKILL_ROOT / 'scripts' / 'support'))
-from encoding_policy import EncodingDecision, load_text_file, write_text_file
+RUNTIME_ROOT = Path(__file__).resolve().parent / 'runtime'
+from .runtime.encoding_policy import EncodingDecision, load_text_file, write_text_file
 
 
 def tool(name: str) -> Path:
     group = 'ini' if name.startswith('ini_') else ('atlas' if name == 'MergeTgaCli' else 'prefab')
-    path = SKILL_ROOT / 'tools' / group / (name + '.exe')
+    path = RUNTIME_ROOT / 'tools' / group / (name + '.exe')
     if not path.is_file():
         raise FileNotFoundError(path)
     return path
@@ -38,10 +36,10 @@ def write_json(path: Path, data) -> None:
 
 
 def verify_tools() -> dict:
-    manifest = read_json(SKILL_ROOT / 'tools-manifest.json')
+    manifest = read_json(RUNTIME_ROOT / 'tools-manifest.json')
     results = []
     for relative, record in manifest['tools'].items():
-        path = SKILL_ROOT / relative
+        path = RUNTIME_ROOT / relative
         actual = sha256(path) if path.is_file() else None
         results.append({'path': str(path), 'expected': record['sha256'], 'actual': actual,
                         'ok': actual == record['sha256']})

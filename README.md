@@ -1,6 +1,6 @@
 # 端游 INI 到 Cocos Prefab
 
-项目级 Skill：[ini-to-prefab](.agents/skills/ini-to-prefab/SKILL.md)。使用端游实际 INI、Lua、字体和图集；不套用来源项目的手游外壳规范。原 INI 不修改。一键模式先在工具目录暂存和校验，再更新最终目录中的相关资源并保留 UUID；分阶段 create 仍拒绝覆盖。
+工具使用端游实际 INI、Lua、字体和图集；不套用来源项目的手游外壳规范。运行所需的 INI、Prefab、图集工具和编码模块随 `ini_to_prefab/runtime/` 一起分发。原 INI 不修改。一键模式先在工具目录暂存和校验，再更新最终目录中的相关资源并保留 UUID；分阶段 create 仍拒绝覆盖。
 
 ## 一键转换（推荐入口）
 
