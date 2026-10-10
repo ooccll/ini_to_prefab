@@ -1,0 +1,133 @@
+from collections import OrderedDict
+from pathlib import Path
+
+from ini_to_prefab.visual import resource_frames,slice_borders,path_key,prepare_visual_assets
+from ini_to_prefab.core import PrefabBuilder
+from ini_to_prefab.toolkit import write_json,sha256
+
+
+def test_animation_group_indices_are_not_frame_indices():
+    groups={104:[{'frame_index':100,'interval_ms':100}],105:[{'frame_index':101,'interval_ms':100}]}
+    result=resource_frames({'NormalGroup':'104','MouseOverGroup':'105','Frame':'999'},{},groups)
+    assert result['normal'][0]['frame_index']==100
+    assert result['hover'][0]['frame_index']==101
+
+
+def test_empty_explicit_group_does_not_fall_back_to_an_unrelated_frame():
+    assert resource_frames({'NormalGroup':'104','Frame':'17'},{}, {})=={'normal':[]}
+
+
+def test_checkbox_state_matrix_preserves_checked_and_disabled_groups():
+    cfg={'._WndType':'WndCheckBox','UnCheckAndEnable':'1','CheckAndEnable':'2',
+         'UnCheckAndDisable':'3','CheckAndDisable':'4','CheckedAndEnableWhenMouseOver':'5'}
+    groups={i:[{'frame_index':i+10,'interval_ms':100}] for i in range(1,6)}
+    result=resource_frames(cfg,{'state':{'checked':True,'disabled':True}},groups)
+    assert result['normal'][0]['frame_index']==14
+    assert result['hover_checked'][0]['frame_index']==15
+    assert result['unchecked'][0]['frame_index']==11
+
+
+def test_slice_borders_follow_source_thirds_for_each_axis():
+    assert slice_borders(44,24,10)==(14,14,8,8)
+    assert slice_borders(44,24,11)==(14,14,0,0)
+    assert slice_borders(44,24,12)==(0,0,8,8)
+    assert slice_borders(1,1,10)==(0,0,0,0)
+
+
+class Resolver:
+    def resolve(self,image,frame,image_type=0):
+        return {'uuid':f'frame-{frame}-slice-{image_type}','atlas_uuid':'atlas','width':44,'height':24}
+
+
+def test_background_paint_rect_does_not_change_button_hit_rect():
+    s=OrderedDict({'Root':{'._WndType':'WndFrame','Width':'200','Height':'100'},
+      'Btn':{'._WndType':'WndButton','._Parent':'Root','Width':'90','Height':'24','Left':'0','Top':'0',
+             'Image':'ui/Image/Test.UITex','NormalGroup':'104','MouseOverGroup':'105'}})
+    visual={'nodes':{'Btn':{'resource':{'imageType':10,'stablePaintRect':{'x':0,'y':-3,'w':88,'h':24}},'state':{}}}}
+    layout={'snapshots':[{'nodes':[]}],'nodes':{'Root':{'status':'final','rect':{'x':0,'y':0,'w':200,'h':100},'parentRect':None},
+       'Btn':{'status':'final','rect':{'x':0,'y':0,'w':90,'h':24},'parentRect':{'x':0,'y':0,'w':200,'h':100}}},'clipOwners':[]}
+    assets={'fonts':{},'images':{'source':{'rawPath':'ui/Image/Test.UITex','groups':{'104':[{'frame_index':100,'interval_ms':100}],'105':[{'frame_index':101,'interval_ms':100}]}}}}
+    report={'warnings':[],'errors':[]}
+    builder=PrefabBuilder('Root',s,report,Resolver(),layout_facts=layout,visual_facts=visual,visual_assets=assets)
+    objects=builder.build();btn=objects[builder.node_ids['Btn']]
+    assert btn['_contentSize']['width']==90
+    bg=next(o for o in objects if o.get('_name')=='Btn__background')
+    assert bg['_contentSize']['width']==88 and bg['_trs']['array'][:2]==[-1,3]
+    button=next(o for o in objects if o.get('__type__')=='cc.Button')
+    assert objects[button['_N$target']['__id__']]['_name']=='Btn__background'
+    assert button['_N$normalSprite']['__uuid__']=='frame-100-slice-10'
+    assert button['_N$hoverSprite']['__uuid__']=='frame-101-slice-10'
+
+
+def test_text_uses_resolved_source_table_font_and_effects(tmp_path):
+    font=tmp_path/'font.ttf'
+    s=OrderedDict({'Root':{'._WndType':'WndFrame'},'Text':{'._WndType':'Text','._Parent':'Root','FontScheme':'18','$Text':'PRIVATE_KEY','OrgText':'0'}})
+    text={'fontPath':str(font),'fontSize':15,'color':[240,230,220,255],'resolved':'准确中文',
+          'raw':'PRIVATE_KEY','source':'local-table','lookupKey':'PRIVATE_KEY','found':True,'stroke':2,
+          'strokeColor':[0,0,0,255],'shadow':1,'shadowColor':[38,38,38,255]}
+    report={'warnings':[],'errors':[]}
+    objects=PrefabBuilder('Root',s,report,Resolver(),strings={'PRIVATE_KEY':'wrong table'},
+       visual_facts={'nodes':{'Text':{'text':text}}},visual_assets={'fonts':{path_key(font):{'uuid':'actual-font'}},'images':{}}).build()
+    label=next(o for o in objects if o.get('__type__')=='cc.Label')
+    assert label['_string']=='准确中文' and label['_fontSize']==15
+    assert label['_N$file']=={'__uuid__':'actual-font'} and label['_isSystemFontUsed'] is False
+    node=objects[label['node']['__id__']]
+    assert {objects[r['__id__']]['__type__'] for r in node['_components']}=={'cc.Label','cc.LabelOutline','cc.LabelShadow'}
+    assert not any(w['code'] in {'font_mapping_unresolved','string_missing'} for w in report['warnings'])
+
+
+def test_imported_font_reuse_requires_equal_content_not_filename(tmp_path,monkeypatch):
+    import ini_to_prefab.toolkit as toolkit
+    client=tmp_path/'client';font=client/'ui/Font/test.ttf';font.parent.mkdir(parents=True)
+    font.write_bytes(b'font-content-for-manifest')
+    imported=tmp_path/'imported';imported.mkdir();same=imported/'different-name.ttf';same.write_bytes(font.read_bytes())
+    write_json(Path(str(same)+'.meta'),{'ver':'1.1.2','uuid':'known-imported-uuid','importer':'ttf-font','subMetas':{}})
+    def read_ini(path):
+        return {'18':{'FontID':'0','Color':'white'}} if path.name=='Font.ini' else {'0':{'File':'ui/Font/test.ttf','Size':'15'}}
+    monkeypatch.setattr(toolkit,'read_ini',read_ini)
+    audit={'sections':{'Text':{'._WndType':'Text','FontScheme':'18'}},'visual':{'nodes':{'Text':{'text':{'fontPath':str(font)}}}}}
+    result=prepare_visual_assets([audit],client,tmp_path/'old',tmp_path/'assets',imported)
+    entry=result['fonts'][path_key(font)]
+    assert entry['uuid']=='known-imported-uuid' and entry['reusedImportedUuid']
+    assert sha256(Path(entry['path']))==sha256(font)
+
+
+def test_explicit_box_icon_uses_source_resolved_icon_without_guessing(tmp_path):
+    from ini_to_prefab.visual import path_key
+    icon=tmp_path/'ui/Image/icon/example.UITex'
+    s=OrderedDict({'Root':{'._WndType':'WndFrame'},'Box':{'._WndType':'Box','._Parent':'Root','Width':'46','Height':'44','IconID':'6512'}})
+    visual={'nodes':{'Box':{'resource':{'kind':'icon','status':'resolved','resolvedPath':str(icon),
+        'selectedFrame':0,'frameKnown':True,'imageType':0}}}}
+    assets={'fonts':{},'images':{path_key(icon):{'rawPath':'ui/Image/icon/example.UITex','groups':{}}}}
+    report={'warnings':[],'errors':[]}
+    objects=PrefabBuilder('Root',s,report,Resolver(),visual_facts=visual,visual_assets=assets).build()
+    node=next(o for o in objects if o.get('_name')=='Box')
+    sprite=next(objects[r['__id__']] for r in node['_components'] if objects[r['__id__']]['__type__']=='cc.Sprite')
+    assert sprite['_spriteFrame']['__uuid__']=='frame-0-slice-0'
+    assert node['_contentSize']['width']==46
+
+
+def test_atlas_sprite_samples_packed_position_not_original_trim(tmp_path):
+    import plistlib
+    from PIL import Image
+    from ini_to_prefab.core import _write_atlas_meta
+    from ini_to_prefab.toolkit import read_json,call_json
+    from encoding_policy import write_text_file,EncodingDecision
+    assets=tmp_path/'project/assets';base=assets/'Atlas/test';base.parent.mkdir(parents=True)
+    atlas=Image.new('RGBA',(20,10),(255,0,0,255));atlas.paste((0,0,255,255),(10,0,20,10));atlas.save(Path(str(base)+'.png'))
+    plist={'metadata':{'size':'{20,10}'},'frames':{'legacy_0000.tga':{
+        'frame':'{{10,0},{10,10}}','sourceColorRect':'{{0,0},{10,10}}','sourceSize':'{10,10}','offset':'{0,0}'}}}
+    write_text_file(Path(str(base)+'.plist'),plistlib.dumps(plist).decode('utf-8'),EncodingDecision('utf-8',False,'generated'))
+    _write_atlas_meta(base,plist,'test/atlas')
+    metadata=read_json(Path(str(base)+'.plist.meta'));frame=metadata['subMetas']['legacy_0000.tga']
+    assert frame['trimX']==10 and frame['trimY']==0
+    plan={'kind':'prefab-create-plan','root':'root','nodes':[{'key':'root','name':'Sample','parent':None,
+        'attrs':{'_contentSize':{'__type__':'cc.Size','width':10,'height':10}}}],
+        'components':[{'key':'sprite','type':'cc.Sprite','node':'root','attrs':{
+          '_spriteFrame':{'__uuid__':frame['uuid']},'_sizeMode':0,'_type':0}}]}
+    target=assets/'Prefab/Sample.prefab';target.parent.mkdir()
+    call_json('prefab_tool','create',str(target),'--force','--plan','-',request=plan)
+    output=tmp_path/'sample.png'
+    call_json('prefab_render','render',str(target),'--out',str(output),'--canvas-w','20','--canvas-h','20')
+    with Image.open(output) as image:
+        assert image.convert('RGBA').getpixel((10,10))==(0,0,255,255)

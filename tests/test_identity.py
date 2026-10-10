@@ -1,0 +1,62 @@
+from collections import OrderedDict
+from pathlib import Path
+import copy
+
+from test_migration import source,build,audit_for,op
+from ini_to_prefab.core import PrefabBuilder,_write_atlas_meta
+from ini_to_prefab.planning import symbolic_plan,simplify,logical_identity
+from ini_to_prefab.toolkit import call_json,read_json
+
+
+def keyed(plan):return {n['key']:n for n in plan['nodes']}
+
+
+def test_folding_a_handle_preserves_every_other_source_node_fileid():
+    s=source();objects,_=build(s)
+    folded,_,_=simplify(objects,audit_for(s),{'collapseHandles':[op('Handle')]})
+    before=keyed(symbolic_plan(objects,'scope/ui/screen.ini'))
+    after=keyed(symbolic_plan(folded,'scope/ui/screen.ini'))
+    assert set(before)-set(after)=={'n/source/Handle'}
+    assert all(before[k]['fileId']==v['fileId'] for k,v in after.items())
+
+
+def test_inserting_or_reparenting_a_source_node_does_not_renumber_identity():
+    s=source();objects,_=build(s)
+    before=keyed(symbolic_plan(objects,'scope'))
+    s2=OrderedDict([('Root',s['Root']),('New',{'._WndType':'WndWindow','._Parent':'Root'}),*list(s.items())[1:]])
+    s2['Label']=dict(s2['Label'],**{'._Parent':'New'})
+    objects2,_=build(s2);after=keyed(symbolic_plan(objects2,'scope'))
+    assert all(before[k]['fileId']==after[k]['fileId'] for k in before)
+
+
+def test_absolute_client_directory_is_not_part_of_the_source_identity():
+    a=logical_identity('desktop',Path('C:/Clients/One/ui/Config/Default/Test.ini'),Path('C:/Clients/One'))
+    b=logical_identity('desktop',Path('D:/Other/Two/ui/Config/Default/Test.ini'),Path('D:/Other/Two'))
+    assert a==b=='desktop/ui/config/default/test.ini'
+    objects,_=build(source())
+    assert symbolic_plan(objects,a)==symbolic_plan(objects,b)
+    assert symbolic_plan(objects,'another/'+a)['assetUuid']!=symbolic_plan(objects,a)['assetUuid']
+
+
+def test_internal_edit_nodes_have_distinct_owner_based_stable_identities(tmp_path):
+    class Resolver:
+        def resolve(self,*args):return None
+    s=OrderedDict({'Root':{'._WndType':'WndFrame'},'EditA':{'._WndType':'WndEdit','._Parent':'Root'},
+        'EditB':{'._WndType':'WndEdit','._Parent':'Root'}})
+    objects=PrefabBuilder('Root',s,{'warnings':[],'errors':[]},Resolver()).build()
+    plan=symbolic_plan(objects,'edits')
+    keys=set(keyed(plan))
+    assert 'n/internal/EditA/TEXT_LABEL' in keys and 'n/internal/EditB/TEXT_LABEL' in keys
+    assert all('_migrationOrigin' not in n['attrs'] for n in plan['nodes'])
+    target=tmp_path/'edits.prefab'
+    call_json('prefab_tool','create',str(target),'--plan','-','--force','--allow-unknown',request=plan)
+    assert call_json('prefab_tool','validate',str(target))['errors']==0
+
+
+def test_new_atlas_metadata_uuid_is_independent_of_staging_directory(tmp_path):
+    plist={'metadata':{'size':'{10,10}'},'frames':{'legacy_0000.tga':{'frame':'{{0,0},{10,10}}','sourceSize':'{10,10}'}}}
+    a=tmp_path/'one'/'atlas';b=tmp_path/'two'/'atlas'
+    a.parent.mkdir();b.parent.mkdir()
+    _write_atlas_meta(a,plist,'ui/image/source.uitex');_write_atlas_meta(b,plist,'ui/image/source.uitex')
+    assert read_json(Path(str(a)+'.plist.meta'))==read_json(Path(str(b)+'.plist.meta'))
+    assert read_json(Path(str(a)+'.png.meta'))==read_json(Path(str(b)+'.png.meta'))

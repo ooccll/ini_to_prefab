@@ -1,0 +1,83 @@
+# 端游 INI 到 Cocos Prefab
+
+项目级 Skill：[ini-to-prefab](.agents/skills/ini-to-prefab/SKILL.md)。使用端游实际 INI、Lua、字体和图集；不套用来源项目的手游外壳规范。原 INI 不修改。一键模式先在工具目录暂存和校验，再更新最终目录中的相关资源并保留 UUID；分阶段 create 仍拒绝覆盖。
+
+## 一键转换（推荐入口）
+
+双击 `start_gui.cmd`，运行 `python -m ini_to_prefab`，或直接运行完整项目中的 `ini_to_prefab/gui.py` 打开图形界面。选择 INI 后点击“一键转换”。
+
+首次启动默认目录：
+
+- Prefab：`G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/dx`
+- 图集：`G:/HD/sword3-products/client/mui/UIAtlas2/dx`
+- 字体：由 Prefab 所属 Creator 工程的 `assets/Fonts` 确定，复用已有字体与 UUID。
+
+Prefab 直接写到 `<Prefab 输出目录>/<界面名>.prefab`。图集保留原有相对目录，输出 PNG、PLIST、JSON、KTX 及配套 meta。Creator 的 `assets/UIAtlas2/dx` 必须指向选定的图集目录；当前 HD 工程已有目录链接，工具不改动链接。GUI 路径和保留层级选项保存在工具根目录 `gui-settings.json`，下次启动自动恢复；配置损坏会提示并使用默认值。
+
+命令行使用同样的最终目录模式：
+
+```powershell
+python -m ini_to_prefab --ini 'G:/HD/sword3-products/client/ui/Config/Default/Screen.ini'
+python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/assets/Prefab/dx' --atlas-output-root '<atlas-directory>'
+```
+
+自动执行工具检查、INI/Lua 审计、隐藏页布局补查、字面量 Lua 依赖查找、字体与图集准备、结构简化决策、计划预检、Prefab 生成、引用检查及默认状态的 content 渲染比较。`--lua` 可重复添加业务脚本；`--preserve-hierarchy` 禁用结构删除；`--canvas W H` 指定预览画布。
+
+**更新与清理：** 同名文件自动更新，保留已有 Prefab、字体、图集及已有帧的 UUID；相同内容不写回。图集源文件、打包工具和输出指纹记录在工具目录 `state/atlases/`，源或工具改变时重新打包；已有共享帧和切片必须能可靠匹配，否则停止发布。候选先完成校验，再备份并发布；目标被外部修改时停止，普通发布/最终校验失败时回滚。事务记录在 `state/publications/`，中断任务会阻止重叠发布，需依据保留的日志和备份处理，不能直接删除锁绕过恢复。
+
+临时数据位于工具根目录 `temp/<任务ID>/`。原生工具通过临时 ASCII 盘符访问中文目录，实际数据仍在本任务目录中；无法建立映射时直接报告错误。成功保存 `reports/<任务ID>/result.json`、简化/保留原因、决策和运行时摘要，然后清理本次临时数据；失败保留现场。清理失败单独提示，不清理历史任务，也不沿目录链接删除其他资源。GUI 提供打开 Prefab 和报告目录的按钮。
+
+**自动精简边界：** 工具逐项检查结构、变换、显隐、组件和引用；发现关联 Lua 而无法证明间接绑定安全时保留节点并说明原因，不调用模型、不伪造 `luaReviewed=true`。动态 Lookup、Lua 移植和引擎交互验收仍需人工处理。静态成功的 `needs_review` 不等于运行时通过；默认状态截图不证明所有分页均已像素验收。
+
+兼容原独立结果包模式：显式传入 `--out-root <尚不存在的目录>`，保留完整中间报告与对照图，不发布最终目录。该参数不能与 `--prefab-root` / `--atlas-output-root` 同用；此模式的 `--atlas-root`、`--imported-font-root` 指定复用来源。
+
+运行环境：Python 3.12+、Pillow、NumPy，完整项目内的 EXE、工具清单和编码模块，以及客户端关联 Creator 工程的 TexturePacker/ASTC 编码器。单独复制 gui.py 或 Python 包不能代替完整分发。
+
+## 分阶段执行
+
+从本项目根目录执行：
+
+```powershell
+python -m ini_to_prefab.cli check-tools
+python -m ini_to_prefab.cli audit --ini '<client>/ui/Config/Default/Screen.ini' --probe-hidden-layout --out '<run>/audit.json'
+python -m ini_to_prefab.cli prepare-visual --audit '<run>/audit.json' --client-root '<client>' --atlas-root '<existing-atlas>' --assets-root '<run>/project/assets' --imported-font-root '<imported-fonts>' --out '<run>/visual-assets.json'
+python -m ini_to_prefab.cli plan --audit '<run>/audit.json' --client-root '<client>' --visual-assets '<run>/visual-assets.json' --identity-namespace '<project>' --decisions '<run>/decisions.json' --out '<run>/plan.json'
+python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project/assets/Prefab/Screen.prefab' --report '<run>/result.json' --dry-run
+```
+
+检查计划后去掉 --dry-run 生成候选。没有结构简化时省略 --decisions。--imported-font-root 可选；仅在源字体字节完全一致时复用该目录中的既有 UUID，否则按源字体身份暂存导入。资源准备是明确的写入步骤；audit 与 plan 保持只读，报告写入调用方指定位置。
+
+布局使用源工具的 final stableRect，隐藏分支和分页补查保留独立状态快照；未得到最终矩形的节点单独记录，不用预排冒充最终布局。文本、字体、描边、阴影、按钮状态组、九宫边距和单图按源事实映射。动态约束保存为 layoutContract，未完成的运行时行为仍标记 needs_review。
+
+节点 key/fileId 由源分节身份与所属源界面的相对路径决定；内部渲染节点由所属控件与角色决定。对象数组下标和暂存目录不参与身份。多个源项目共用目标工程时，显式指定不同的 --identity-namespace。
+
+```powershell
+python -m ini_to_prefab.cli validate --ini '<source.ini>' --prefab '<candidate.prefab>' --out-root '<run>/render' --canvas-width W --canvas-height H --mode content
+python -m pytest -q
+```
+
+content 比较对齐可见内容，不判断原位置；canvas 比较必须明确双方坐标原点。空白样本单独标记，结构校验和静态 PNG 不代表 Lua 运行通过。
+
+图集准备输出 PNG、PLIST、游戏 JSON、ASTC 6×6 KTX 及各自的 `.meta`（共 8 个文件），KTX 使用目标工程 `Tools/Astcenc` 的编码器和 `-cl ... 6x6 -exhaustive` 参数。发布前验证 KTX 头、尺寸和压缩数据；暂存打包失败不留下该图集的部分输出；最终目录的已有目标由发布事务更新。
+
+PLIST 的 `textureFileName` / `realTextureFileName` 必须指向最终 PNG 文件名，图集及所有 SpriteFrame 的 `rawTextureUuid` 必须匹配 `.png.meta`。`prepare-visual` 复用旧图集时在暂存副本修复这些关联，保留原 UUID、帧名和九宫边距；`plan` 拒绝引用纹理关联损坏的帧。静态渲染会按同名 PNG 兜底，因此图片能预览不能替代此项检查。新资源的全部 8 个文件参与计划哈希校验。
+
+资源目录随 Prefab 一起导入 Creator 后，仍需检查实际编辑器显示。此步骤不更新正式游戏的 Lua 图集索引；迁移过程中保持现有帧名，以保留旧帧身份。
+
+发布时先写所有 `.meta`，再写资源文件，最后写 Prefab；用于原子替换的短暂文件使用点号前缀，避免被 Creator 当作新资源导入。发布前检查整个 Creator assets 树（含目录链接）是否存在与本次输出重复的 UUID；发布后复核资源身份。成功报告中的 `resource-identities.json` 保存元数据路径、帧键与 UUID，以便区分文件级校验和后续 Creator 导入改写。旧结果包不能放在 Creator assets 内，否则可能与正式资源产生 UUID 冲突。
+
+## Cocos 导入后检查/修复引用
+
+如果 Cocos 完成导入后提示 missing UUID，在 GUI 中保持对应的源 INI 和 Prefab 输出目录，点击“检查/修复资源引用”。工具自动寻找该 Prefab 的成功转换报告，通过 `resource-identities.json` 中记录的元数据路径和帧键定位当前 UUID，只修复已失效的引用，不重打包图集，也不改写资源 UUID。已正常的 Prefab 只检查，不重复写入。
+
+```powershell
+python -m ini_to_prefab.cli repair-references --prefab '<project>/assets/Prefab/dx/Screen.prefab'
+# 可显式指定对应的成功转换报告：
+python -m ini_to_prefab.cli repair-references --prefab '<Screen.prefab>' --report '<reports/run/result.json>'
+```
+
+没有身份记录、资源/帧已删除、身份存在歧义或 UUID 冲突时停止修复并报告；旧版本报告缺少身份记录时需要重新转换。修复通过 prefab_tool 在临时副本进行，校验通过后发布，失败回滚；结果保存到 reports/，失败现场保留在 temp/。修复后重新打开 Cocos 中已加载的 Prefab。该入口执行一次检查，不持续监控编辑器，也不代表完成交互运行验收。
+
+## 默认显示页
+
+每个 WndPageSet（包括内层组）默认只激活生成节点树中最靠上的已绑定 Page，其余绑定 Page 默认隐藏；普通子控件自身 active 不递归修改。对应页签选中状态及初始图片同步更新，规则统一适用于 GUI、一键 CLI 和分阶段生成。CharacterPanel 默认主组 Equipment、装备内组 StrengthenPage、阵营内组 Zhanjie；阵营父页隐藏时，其内层组仍保持自身默认状态。报告 pageDefaults 记录这些选择，截图比较中单独说明与源默认页不同的预期状态差异。

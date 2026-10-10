@@ -1,0 +1,105 @@
+from collections import OrderedDict
+from pathlib import Path
+import copy
+import pytest
+
+from ini_to_prefab.core import PrefabBuilder
+from ini_to_prefab.layout import collect_layout,rect_geometry,compare_local_layout
+from ini_to_prefab.planning import symbolic_plan
+from ini_to_prefab.toolkit import call_json
+
+
+class Resolver:
+    def resolve(self,*args):return None
+
+
+def facts(status='final'):
+    return {'clipOwners':['Content'],'snapshots':[{'coordinateSpace':{'root':'Root'}}],
+        'nodes':{'Root':{'status':'final','rect':{'x':100,'y':200,'w':200,'h':100},'parentRect':None},
+        'Content':{'status':status,'rect':{'x':125,'y':210,'w':150,'h':80},
+        'parentRect':{'x':100,'y':200,'w':200,'h':100}}}}
+
+
+def sections():
+    return OrderedDict({'Root':{'._WndType':'WndFrame','Width':'200','Height':'100'},
+       'Content':{'._WndType':'Handle','._Parent':'Root','Width':'1','Height':'2','Left':'999',
+                  'Top':'999','AnchorDst':'../','AnchorArgs':'TOPLEFT,TOPLEFT,25,10','StretchAnchorDst':'../'}})
+
+
+def test_effective_geometry_and_clipping_survive_native_layout_evaluation(tmp_path):
+    report={'warnings':[],'errors':[]}
+    objects=PrefabBuilder('Root',sections(),report,Resolver(),layout_facts=facts()).build()
+    path=tmp_path/'effective.prefab'
+    call_json('prefab_tool','create',str(path),'--plan','-','--force','--allow-unknown',request=symbolic_plan(objects,'fixture'))
+    state=call_json('prefab_render','state',str(path),'--canvas-w','1000','--canvas-h','600')
+    check=compare_local_layout(facts(),state)
+    assert check['ok'] and check['checked']==2
+    content=next(n for n in state['nodes'] if n['name']=='Content')
+    assert {c['type'] for c in content['components']}=={'cc.Mask'}
+    assert content['position']['x']==0 and content['position']['y']==0
+
+
+def test_hidden_prepass_is_not_used_as_final_geometry():
+    report={'warnings':[],'errors':[]}
+    objects=PrefabBuilder('Root',sections(),report,Resolver(),layout_facts=facts('hidden-prepass')).build()
+    assert any(w['code']=='layout_not_final' for w in report['warnings'])
+    assert rect_geometry(facts('hidden-prepass')['nodes']['Content']) is None
+    assert next(n for n in objects if n.get('_name')=='Content')['_contentSize']['width']==1
+
+
+def test_legitimate_final_zero_size_is_preserved():
+    fact={'status':'final','rect':{'x':0,'y':0,'w':0,'h':0},'parentRect':{'x':0,'y':0,'w':100,'h':100}}
+    assert rect_geometry(fact)==(0,0,-50,50)
+
+
+def test_probe_records_page_and_visibility_state_without_editing_source(monkeypatch,tmp_path):
+    import ini_to_prefab.layout as layout
+    s=OrderedDict({'Root':{'._WndType':'WndFrame'},'Pages':{'._WndType':'WndPageSet','._Parent':'Root'},
+      'Page':{'._WndType':'WndPage','._Parent':'Pages','LockShowAndHide':'1'}})
+    requests=[]
+    def query(*args,request):
+        requests.append(request)
+        activated=bool(request.get('state'))
+        nodes=[]
+        for name,cfg in s.items():
+            final=name!='Page' or activated
+            nodes.append({'name':name,'layoutStatus':'final' if final else 'not-in-final-layout',
+                'stableRect':{'x':0,'y':0,'w':100,'h':100} if final else None,'layoutSources':{},
+                'visibility':{'blockingAncestor':'Page' if not final else None,'clipChain':[]}})
+        return {'data':{'coordinateSpace':{'origin':'layout-world','root':'Root'},'nodes':nodes},'diagnostics':[]}
+    monkeypatch.setattr(layout,'call_json',query)
+    result=collect_layout(tmp_path/'root.ini',s,probe_hidden=True)
+    assert result['statusCounts']=={'final':3}
+    assert requests[1]['state']==[{'section':'Page','field':'visible','value':'1'},
+                                 {'section':'Pages','field':'page','value':'Page'}]
+    assert not (tmp_path/'root.ini').exists()
+
+
+def test_label_renderer_does_not_resize_effective_layout_rect(tmp_path):
+    report={'warnings':[],'errors':[]}
+    s=sections();s['Content']['._WndType']='Text';s['Content']['OrgText']='1';s['Content']['$Text']='Short'
+    f=facts();f['clipOwners']=[]
+    objects=PrefabBuilder('Root',s,report,Resolver(),layout_facts=f).build()
+    path=tmp_path/'label.prefab'
+    call_json('prefab_tool','create',str(path),'--plan','-','--force','--allow-unknown',request=symbolic_plan(objects,'label-fixture'))
+    state=call_json('prefab_render','state',str(path),'--canvas-w','1000','--canvas-h','600')
+    assert compare_local_layout(f,state)['ok']
+
+
+def test_layout_probes_do_not_make_hidden_pages_and_dialogs_visible():
+    s=OrderedDict({'Root':{'._WndType':'WndFrame'},
+      'Hidden':{'._WndType':'WndWindow','._Parent':'Root'},
+      'Child':{'._WndType':'WndWindow','._Parent':'Hidden'},
+      'Shown':{'._WndType':'WndPage','._Parent':'Root'}})
+    rectangle={'x':0,'y':0,'w':100,'h':100}
+    base=[{'name':'Root','visibility':{'paintEligible':True,'blockingAncestor':None}},
+      {'name':'Hidden','visibility':{'paintEligible':False,'blockingAncestor':'Hidden'}},
+      {'name':'Child','visibility':{'paintEligible':False,'blockingAncestor':'Hidden'}},
+      {'name':'Shown','visibility':{'paintEligible':True,'blockingAncestor':None}}]
+    layout={'clipOwners':[],'snapshots':[{'nodes':base}],
+      'nodes':{n:{'status':'final','rect':rectangle,'parentRect':rectangle if n!='Root' else None} for n in s}}
+    objects=PrefabBuilder('Root',s,{'warnings':[],'errors':[]},Resolver(),layout_facts=layout).build()
+    nodes={o['_name']:o for o in objects if o.get('__type__')=='cc.Node'}
+    assert nodes['Hidden']['_active'] is False
+    assert nodes['Child']['_active'] is True  # its invisibility is inherited, not a permanent own hide
+    assert nodes['Shown']['_active'] is True

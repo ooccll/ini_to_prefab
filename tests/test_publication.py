@@ -1,0 +1,294 @@
+import copy
+import os
+import plistlib
+from pathlib import Path
+
+import pytest
+
+from ini_to_prefab.publication import Publication
+from ini_to_prefab.resource_identity import preserve_atlas, reusable, cache_file
+from ini_to_prefab.settings import DEFAULTS, load_settings, save_settings
+from ini_to_prefab.toolkit import read_json, write_json, sha256
+from ini_to_prefab.workspace import safe_remove_task, ascii_path
+from ini_to_prefab.atlas import SUFFIXES, asset_file
+
+
+def test_settings_defaults_roundtrip_and_corrupt_recovery(tmp_path):
+    path = tmp_path/'配置.json'
+    assert load_settings(path) == (DEFAULTS, None)
+    changed = dict(DEFAULTS, ini='J:/界面/CharacterPanel.ini', preserve_hierarchy=True,
+                   prefab_root='G:/project/assets/Prefab/dx', atlas_output_root='G:/client/mui/UIAtlas2/dx')
+    save_settings(path, changed)
+    assert load_settings(path) == (changed, None)
+    path.write_text('{bad', encoding='utf-8')
+    result, warning = load_settings(path)
+    assert result == DEFAULTS and warning
+    save_settings(path, changed)
+    assert load_settings(path)[0] == changed
+
+
+def transaction(tmp_path):
+    work=tmp_path/'task'; work.mkdir()
+    dest=tmp_path/'final'; dest.mkdir()
+    return Publication(work, tmp_path/'journals', [dest]), dest
+
+
+def test_publication_only_replaces_changed_files(tmp_path):
+    pub, dest = transaction(tmp_path)
+    source=tmp_path/'input'; source.write_bytes(b'new')
+    same=dest/'same'; same.write_bytes(b'new')
+    old=dest/'old'; old.write_bytes(b'old')
+    unrelated=dest/'unrelated'; unrelated.write_bytes(b'keep')
+    mtime=same.stat().st_mtime_ns
+    for target in (same, old, dest/'new'): pub.add(source, target)
+    result=pub.commit(lambda: None)
+    assert sum(r['changed'] for r in result)==2
+    assert same.stat().st_mtime_ns==mtime
+    assert old.read_bytes()==b'new' and unrelated.read_bytes()==b'keep'
+
+
+def test_publication_detects_changes_before_writing(tmp_path):
+    pub, dest=transaction(tmp_path)
+    source=tmp_path/'input'; source.write_bytes(b'new')
+    target=dest/'file'; target.write_bytes(b'old')
+    pub.add(source, target)
+    target.write_bytes(b'edited elsewhere')
+    with pytest.raises(RuntimeError, match='changed'): pub.commit(lambda: None)
+    assert target.read_bytes()==b'edited elsewhere'
+
+
+@pytest.mark.parametrize('failure', ['write', 'validation'])
+def test_failed_publication_rolls_back_existing_and_new_files(tmp_path, monkeypatch, failure):
+    pub, dest=transaction(tmp_path)
+    source=tmp_path/'input'; source.write_bytes(b'new')
+    target=dest/'existing'; target.write_bytes(b'old')
+    for p in (target, dest/'new', dest/'last'): pub.add(source,p)
+    original=pub._replace
+    def replace(src,dst):
+        if failure=='write' and dst.name=='last': raise OSError('injected write failure')
+        original(src,dst)
+    monkeypatch.setattr(pub,'_replace',replace)
+    def validate(): raise RuntimeError('injected validation failure')
+    with pytest.raises((RuntimeError,OSError)):
+        pub.commit(validate)
+    assert target.read_bytes()==b'old'
+    assert not (dest/'new').exists() and not (dest/'last').exists()
+    assert read_json(pub.journal)['status']=='rolled_back'
+    assert not list(dest.glob('*.ini-publish-*'))
+
+
+def test_interrupted_publication_blocks_overlapping_destinations(tmp_path):
+    pub,dest=transaction(tmp_path)
+    pub._record('publishing',[])
+    next_work=tmp_path/'next'; next_work.mkdir()
+    with pytest.raises(RuntimeError,match='Interrupted'):
+        Publication(next_work,tmp_path/'journals',[dest/'sub'])
+    Publication(next_work,tmp_path/'journals',[tmp_path/'unrelated'])
+
+
+def test_cleanup_never_deletes_root_or_external_links(tmp_path):
+    root=tmp_path/'temp'; root.mkdir()
+    task=root/'run'; task.mkdir()
+    external=tmp_path/'external'; external.mkdir()
+    sentinel=external/'keep'; sentinel.write_bytes(b'keep')
+    with pytest.raises(ValueError): safe_remove_task(root,root)
+    with pytest.raises(ValueError): safe_remove_task(external,root)
+    if os.name=='nt':
+        import subprocess
+        subprocess.run(['cmd','/c','mklink','/J',str(task/'link'),str(external)],check=True,capture_output=True)
+    else:
+        (task/'link').symlink_to(external,target_is_directory=True)
+    try:
+        with pytest.raises(ValueError,match='link'): safe_remove_task(task,root)
+        assert sentinel.read_bytes()==b'keep'
+    finally:
+        if os.name=='nt': (task/'link').rmdir()
+        else: (task/'link').unlink()
+    safe_remove_task(task,root)
+    assert not task.exists()
+
+
+def test_ascii_mapping_points_to_owned_data_and_is_removed(tmp_path):
+    root=tmp_path/'中文目录'; root.mkdir()
+    (root/'probe.txt').write_bytes(b'probe')
+    if os.name!='nt': pytest.skip('Windows mapping')
+    with ascii_path(root) as mapped:
+        assert str(mapped).isascii()
+        assert (mapped/'probe.txt').read_bytes()==b'probe'
+        drive=mapped
+    assert not drive.exists()
+    assert (root/'probe.txt').read_bytes()==b'probe'
+
+
+def sample_frame(uid, width=12):
+    return {'uuid':uid,'rawWidth':width,'rawHeight':12,'width':width,'height':12,
+            'borderLeft':0,'borderRight':0,'borderTop':0,'borderBottom':0}
+
+
+def test_repacking_preserves_frame_names_uuids_and_unused_slice(tmp_path):
+    base=tmp_path/'Atlas'
+    old={'uuid':'old-atlas','subMetas':{
+        'old_0000.tga':sample_frame('old-frame'),
+        'old_0000__slice10.tga':sample_frame('old-slice'),
+        'old_0001.tga':sample_frame('old-other')}}
+    write_json(asset_file(base,'.png.meta'),{'uuid':'old-texture','filterMode':'custom'})
+    write_json(asset_file(base,'.plist.meta'),old)
+    asset_file(base,'.plist').write_bytes(plistlib.dumps({'frames':{n:{} for n in old['subMetas']}}))
+    fresh={'uuid':'new-atlas','subMetas':{'new_0000.tga':sample_frame('new-frame',18),
+        'new_0001.tga':sample_frame('new-other'), 'new_0002.tga':sample_frame('new-added')}}
+    packed={'frames':{n:{'frame':'updated'} for n in fresh['subMetas']}}
+    result,texture,meta=preserve_atlas(base,packed,{'uuid':'new-texture','width':48,'height':12},fresh)
+    assert texture['uuid']=='old-texture' and texture['filterMode']=='custom'
+    assert meta['uuid']=='old-atlas'
+    assert meta['subMetas']['old_0000.tga']['uuid']=='old-frame'
+    assert meta['subMetas']['old_0000__slice10.tga']['uuid']=='old-slice'
+    assert meta['subMetas']['old_0000__slice10.tga']['borderLeft']==6
+    assert meta['subMetas']['old_0001.tga']['uuid']=='old-other'
+    assert 'new_0002.tga' in result['frames']
+    del fresh['subMetas']['new_0001.tga']
+    with pytest.raises(ValueError,match='remove an existing'): preserve_atlas(base,packed,texture,fresh)
+
+
+def test_fingerprint_rejects_changed_source_tools_or_target(tmp_path):
+    base=tmp_path/'Atlas'
+    for suffix in SUFFIXES: asset_file(base,suffix).write_bytes(b'original')
+    cache=cache_file(tmp_path/'state',base)
+    fingerprint={'source':'hash1','tools':'hash2'}
+    write_json(cache,{'fingerprint':fingerprint,'files':{s:sha256(asset_file(base,s)) for s in SUFFIXES}})
+    assert reusable(base,cache,fingerprint)
+    assert not reusable(base,cache,dict(fingerprint,source='changed'))
+    assert not reusable(base,cache,dict(fingerprint,tools='changed'))
+    asset_file(base,'.png').write_bytes(b'manual edit')
+    assert not reusable(base,cache,fingerprint)
+
+
+def fake_package(ini, *, out_root, **kwargs):
+    from ini_to_prefab.core import ConversionResult
+    from ini_to_prefab.toolkit import call_json
+    prefab=out_root/'project/assets/Prefab/Screen.prefab'
+    prefab.parent.mkdir(parents=True)
+    plan={'kind':'prefab-create-plan','root':'root','assetUuid':'2f8f31f8-e26f-4af2-946e-dea0c77b9a04',
+          'nodes':[{'key':'root','name':'Screen','parent':None,'fileId':'L48x+OJvSvKUbt6gx3uaBA','attrs':{}}],'components':[]}
+    call_json('prefab_tool','create',prefab,'--plan','-','--force',request=plan)
+    write_json(out_root/'visual-assets.json',{'unknowns':[]})
+    write_json(out_root/'simplification-review.json',{'candidates':[{'section':'Handle','status':'retained','reason':'lua_indirect_bindings_not_proven_safe'}]})
+    write_json(out_root/'decisions.json',{})
+    write_json(out_root/'runtime-contract.json',{'required':True,'status':'needs_implementation'})
+    return ConversionResult(True,prefab,out_root/'result.json',{'ok':True,'stages':{},'warnings':[],
+        'visualSummary':{'reference':str(out_root/'render/legacy.png'),'candidate':str(out_root/'render/prefab.png'),'alpha_iou':0.95}})
+
+
+def test_final_pipeline_cleans_scratch_and_keeps_only_final_paths(tmp_path, monkeypatch):
+    import ini_to_prefab.pipeline as pipeline
+    monkeypatch.setattr(pipeline,'PROJECT_ROOT',tmp_path/'tool')
+    monkeypatch.setattr(pipeline,'_convert_package',fake_package)
+    ini=tmp_path/'Screen.ini'; ini.write_bytes(b'[Screen]')
+    assets=tmp_path/'project/assets'
+    result=pipeline.automatic_convert(ini,prefab_root=assets/'Prefab/dx',atlas_output_root=assets/'UIAtlas2/dx')
+    assert result.ok, result.report
+    assert result.prefab_path==assets/'Prefab/dx/Screen.prefab'
+    assert result.prefab_path.is_file()
+    assert not list((tmp_path/'tool/temp').iterdir())
+    assert result.report['cleanup']=='success'
+    assert 'workDirectory' not in result.report
+    assert 'reference' not in result.report['visualSummary']
+    assert 'candidate' not in result.report['visualSummary']
+    assert read_json(result.report_path.parent/'simplification-review.json')['candidates'][0]['reason']
+    assert not list((assets/'Prefab/dx').glob('*.json'))
+    assert not list((assets/'Prefab/dx').glob('*/project'))
+    before={p:(sha256(p),p.stat().st_mtime_ns) for p in assets.rglob('*') if p.is_file()}
+    again=pipeline.automatic_convert(ini,prefab_root=assets/'Prefab/dx',atlas_output_root=assets/'UIAtlas2/dx')
+    assert again.ok, again.report
+    assert before=={p:(sha256(p),p.stat().st_mtime_ns) for p in assets.rglob('*') if p.is_file()}
+
+
+def test_final_pipeline_preserves_failed_scene(tmp_path,monkeypatch):
+    import ini_to_prefab.pipeline as pipeline
+    monkeypatch.setattr(pipeline,'PROJECT_ROOT',tmp_path/'tool')
+    def fail(*args,**kwargs): raise RuntimeError('injected preparation failure')
+    monkeypatch.setattr(pipeline,'_convert_package',fail)
+    ini=tmp_path/'Screen.ini'; ini.write_bytes(b'[Screen]')
+    assets=tmp_path/'project/assets'
+    result=pipeline.automatic_convert(ini,prefab_root=assets/'Prefab/dx',atlas_output_root=assets/'UIAtlas2/dx')
+    assert not result.ok and 'preparation failure' in result.report['error']
+    assert Path(result.report['workDirectory']).is_dir()
+    assert not result.prefab_path.exists()
+    assert result.report_path.is_file()
+
+
+def test_cleanup_failure_is_separate_from_successful_publication(tmp_path,monkeypatch):
+    import ini_to_prefab.pipeline as pipeline
+    import ini_to_prefab.workspace as workspace
+    monkeypatch.setattr(pipeline,'PROJECT_ROOT',tmp_path/'tool')
+    monkeypatch.setattr(pipeline,'_convert_package',fake_package)
+    def fail(*args): raise OSError('file is in use')
+    monkeypatch.setattr(workspace,'safe_remove_task',fail)
+    ini=tmp_path/'Screen.ini'; ini.write_bytes(b'[Screen]')
+    assets=tmp_path/'project/assets'
+    result=pipeline.automatic_convert(ini,prefab_root=assets/'Prefab/dx',atlas_output_root=assets/'UIAtlas2/dx')
+    assert result.ok and result.prefab_path.is_file()
+    assert result.report['cleanup']=='failed'
+    assert Path(result.report['workDirectory']).is_dir()
+
+
+def test_output_modes_cannot_be_mixed(tmp_path):
+    from ini_to_prefab.pipeline import automatic_convert
+    with pytest.raises(ValueError,match='cannot be combined'):
+        automatic_convert(tmp_path/'x.ini',out_root=tmp_path/'package',prefab_root=tmp_path/'Prefab')
+    assert not (tmp_path/'package').exists()
+
+
+def test_metadata_precedes_payloads_and_prefab_is_published_last(tmp_path, monkeypatch):
+    pub,dest=transaction(tmp_path)
+    source=tmp_path/'source'; source.write_bytes(b'payload')
+    for name in ['Panel.prefab','Atlas.png','Atlas.plist','Panel.prefab.meta','Atlas.png.meta','Atlas.plist.meta']:
+        pub.add(source,dest/name)
+    order=[]
+    original=pub._replace
+    def replace(src,target):
+        if target.suffix!='.meta':
+            assert Path(str(target)+'.meta').is_file()
+        if target.suffix=='.prefab':
+            assert (dest/'Atlas.png').is_file() and (dest/'Atlas.plist').is_file()
+        order.append(target.name)
+        original(src,target)
+    monkeypatch.setattr(pub,'_replace',replace)
+    pub.commit(lambda:None)
+    assert all(n.endswith('.meta') for n in order[:3])
+    assert order[-1]=='Panel.prefab'
+
+
+def test_atomic_sidecar_is_hidden_from_creator_asset_importer(tmp_path,monkeypatch):
+    import ini_to_prefab.publication as publication
+    source=tmp_path/'source'; source.write_bytes(b'payload')
+    target=tmp_path/'Atlas.png'
+    original=publication.os.replace
+    def replace(src,dst):
+        assert Path(src).name.startswith('.')
+        return original(src,dst)
+    monkeypatch.setattr(publication.os,'replace',replace)
+    Publication._replace(source,target)
+    assert target.read_bytes()==b'payload'
+    assert not list(tmp_path.glob('.*ini-publish-*'))
+
+
+def test_creator_duplicate_uuid_in_old_result_package_blocks_publication(tmp_path):
+    from ini_to_prefab.asset_identity import verify_project_identities
+    assets=tmp_path/'assets'
+    original=assets/'Prefab/dx/old_result/project/assets/UIAtlas2/Icon.png.meta'
+    write_json(original,{'uuid':'duplicate'})
+    candidate=tmp_path/'candidate.png.meta';write_json(candidate,{'uuid':'duplicate'})
+    target=assets/'UIAtlas2/dx/Icon.png.meta'
+    with pytest.raises(ValueError,match='Creator UUID conflict'):
+        verify_project_identities({target:candidate},assets)
+
+
+def test_published_identity_changes_are_detected(tmp_path):
+    from ini_to_prefab.asset_identity import verify_project_identities, verify_published_identities
+    assets=tmp_path/'assets';target=assets/'Atlas.plist.meta'
+    write_json(target,{'uuid':'atlas','subMetas':{'frame':{'uuid':'frame'}}})
+    records=verify_project_identities({target:target},assets)
+    verify_published_identities(records)
+    write_json(target,{'uuid':'atlas','subMetas':{'frame':{'uuid':'new-frame'}}})
+    with pytest.raises(ValueError,match='identity changed'):
+        verify_published_identities(records)

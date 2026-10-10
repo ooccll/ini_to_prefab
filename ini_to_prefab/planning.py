@@ -1,0 +1,232 @@
+from __future__ import annotations
+
+import base64
+import copy
+import re
+import uuid
+from pathlib import Path
+
+from .toolkit import call_json, sha256, verify_tools, write_json
+
+
+def _walk_refs(value):
+    if isinstance(value, dict):
+        if '__id__' in value: yield value['__id__']
+        else:
+            for child in value.values(): yield from _walk_refs(child)
+    elif isinstance(value, list):
+        for child in value: yield from _walk_refs(child)
+
+
+def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[dict], list[dict], dict]:
+    objects = copy.deepcopy(objects)
+    names = {o['_name']: i for i, o in enumerate(objects) if o.get('__type__') == 'cc.Node'}
+    removed, changes, bindings = set(), [], {}
+    def protect(name, operation):
+        if name not in audit['sections'] or name not in names or names[name] in removed:
+            raise ValueError(f'unknown or previously removed section: {name}')
+        if not operation.get('reason'):
+            raise ValueError(f'{name}: explicit reason and luaReviewed=true are required')
+        if operation.get('luaReviewed') is not True:
+            from .automatic import automatic_lua_blockers
+            if operation.get('staticReviewed') is not True or automatic_lua_blockers(audit, name):
+                raise ValueError(f'{name}: explicit reason and luaReviewed=true are required')
+        hits = [e for e in audit['lua']['evidence'] if name in e['sections']]
+        if hits: raise ValueError(f'{name}: known Lua references require an implemented adapter; simplification refused')
+        for section, cfg in audit['sections'].items():
+            for key, value in cfg.items():
+                if key in {'._Parent', '._WndType'}: continue
+                if name in re.split(r'[/\\|,]', value):
+                    raise ValueError(f'{name}: INI reference from {section}.{key}')
+        return names[name]
+    def structural_only(node_id):
+        for i, obj in enumerate(objects):
+            if i in removed or obj.get('__type__') in {'cc.Node', 'cc.PrefabInfo'}: continue
+            if node_id in set(_walk_refs(obj)):
+                raise ValueError(f'{objects[node_id]["_name"]}: component reference prevents removal')
+    def discard(node_id):
+        removed.add(node_id)
+        info = objects[node_id].get('_prefab')
+        if info: removed.add(info['__id__'])
+    for operation in decisions.get('collapseHandles', []):
+        name = operation['section']; node_id = protect(name, operation)
+        cfg = audit['sections'][name]; node = objects[node_id]
+        allowed = {'._WndType', '._Parent', 'Left', 'Top', 'Width', 'Height', 'PosType',
+                   'HandleType', 'FirstItemPosType', 'LockShowAndHide', 'Alpha'}
+        if cfg.get('._WndType') != 'Handle' or set(cfg) - allowed:
+            raise ValueError(f'{name}: handle has behavior or unclassified properties')
+        for key in ('PosType', 'HandleType', 'FirstItemPosType', 'LockShowAndHide'):
+            if float(cfg.get(key, '0')) != 0: raise ValueError(f'{name}: nontrivial {key}')
+        if not node.get('_parent') or node['_components'] or not node['_active'] or node['_opacity'] != 255:
+            raise ValueError(f'{name}: root, component, or visibility semantics prevent folding')
+        structural_only(node_id)
+        parent_id = node['_parent']['__id__']; parent = objects[parent_id]
+        # A pure Handle may translate its children; folding preserves their world transforms.
+        trs = node['_trs']['array']
+        if trs[3:] != [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0] or node.get('_skewX', 0) or node.get('_skewY', 0):
+            raise ValueError(f'{name}: unsupported transform composition')
+        children = node['_children']
+        position = parent['_children'].index({'__id__': node_id})
+        parent['_children'][position:position + 1] = children
+        for ref in children:
+            child = objects[ref['__id__']]; child['_parent'] = {'__id__': parent_id}
+            for axis in range(3): child['_trs']['array'][axis] += trs[axis]
+        discard(node_id)
+        bindings[name] = {'kind': 'folded_container', 'target': parent['_name'], 'runtimeAlias': False}
+        changes.append({'operation': 'collapse_handle', 'source': name, 'parent': parent['_name'],
+                        'children': [objects[r['__id__']]['_name'] for r in children], 'reason': operation['reason']})
+    for operation in decisions.get('buttonBackgrounds', []):
+        button_name, image_name = operation['button'], operation['image']
+        image_id = protect(image_name, operation); button_id = names[button_name]
+        image, button = objects[image_id], objects[button_id]
+        if audit['sections'][button_name].get('._WndType') != 'WndButton' or audit['sections'][image_name].get('._WndType') != 'Image':
+            raise ValueError('buttonBackgrounds requires WndButton and Image')
+        if image.get('_parent') != {'__id__': button_id} or image['_children']:
+            raise ValueError(f'{image_name}: background must be a direct leaf after Handle folding')
+        if image['_trs']['array'] != [0, 0, 0, 0, 0, 0, 1, 1, 1, 1] or image.get('_skewX', 0) or image.get('_skewY', 0):
+            raise ValueError(f'{image_name}: background has a distinct transform')
+        allowed_image = {'._WndType', '._Parent', 'Left', 'Top', 'Width', 'Height', 'Image', 'Frame', 'ImageType', 'Alpha', 'LockShowAndHide'}
+        if set(audit['sections'][image_name]) - allowed_image:
+            raise ValueError(f'{image_name}: unclassified image behavior prevents merging')
+        for attr in ('_contentSize', '_anchorPoint', '_opacity', '_color', '_active'):
+            if image[attr] != button[attr]: raise ValueError(f'{image_name}: distinct {attr}')
+        sprites = [r['__id__'] for r in image['_components'] if objects[r['__id__']]['__type__'] == 'cc.Sprite']
+        if len(sprites) != 1 or len(image['_components']) != 1:
+            raise ValueError(f'{image_name}: expected exactly one Sprite')
+        sprite_id = sprites[0]
+        # References from the moved Sprite's owner are expected. All other component references block the merge.
+        objects[sprite_id]['node'] = {'__id__': button_id}
+        structural_only(image_id)
+        for ref in list(button['_components']):
+            old_id = ref['__id__']; old = objects[old_id]
+            if old['__type__'] == 'cc.Sprite':
+                if old.get('_spriteFrame') is not None: raise ValueError(f'{button_name}: already has a background')
+                if any(old_id in set(_walk_refs(o)) for i,o in enumerate(objects) if i != button_id and i not in removed):
+                    raise ValueError(f'{button_name}: existing Sprite is referenced')
+                button['_components'].remove(ref); removed.add(old_id)
+        button['_components'].insert(0, {'__id__': sprite_id})
+        button['_children'].remove({'__id__': image_id}); discard(image_id)
+        bindings[image_name] = {'kind': 'button_background', 'target': button_name, 'component': 'cc.Sprite', 'runtimeAlias': False}
+        changes.append({'operation': 'merge_button_background', 'source': image_name, 'target': button_name, 'reason': operation['reason']})
+    for operation in decisions.get('buttonLabels', []):
+        button_name, label_name = operation['button'], operation['label']
+        if button_name not in names or label_name not in names: raise ValueError('unknown button label binding')
+        button_id, label_id = names[button_name], names[label_name]
+        if button_id in removed or label_id in removed: raise ValueError('button or label was removed')
+        label = objects[label_id]
+        if audit['sections'][button_name].get('._WndType') != 'WndButton' or audit['sections'][label_name].get('._WndType') != 'Text':
+            raise ValueError('buttonLabels requires WndButton and Text')
+        if label.get('_parent') != {'__id__': button_id}: raise ValueError('label must be a direct child after folding')
+        # Creator 2.x keeps one render component per Node. A background and Label need separate render Nodes.
+        bindings[label_name] = {'kind': 'button_label_property', 'target': button_name,
+            'renderNode': label_name, 'renderNodeRequired': True,
+            'properties': audit['sections'][label_name], 'runtimeAlias': False}
+        changes.append({'operation': 'bind_button_label_property', 'source': label_name, 'target': button_name,
+                        'nodeRetained': True, 'reason': operation.get('reason', 'separate text renderer required')})
+    keep = [i for i in range(len(objects)) if i not in removed]
+    remap = {old: new for new, old in enumerate(keep)}
+    def rewrite(value):
+        if isinstance(value, dict):
+            if '__id__' in value:
+                if value['__id__'] not in remap: raise ValueError('simplification left a reference to a removed object')
+                return {'__id__': remap[value['__id__']]}
+            return {k: rewrite(v) for k, v in value.items()}
+        if isinstance(value, list): return [rewrite(v) for v in value]
+        return value
+    return [rewrite(objects[i]) for i in keep], changes, bindings
+
+
+def logical_identity(namespace: str, source_ini: Path, client_root: Path) -> str:
+    if not namespace.strip():raise ValueError('identity namespace must not be empty')
+    return namespace+'/'+source_ini.resolve().relative_to(client_root.resolve()).as_posix().casefold()
+
+
+def symbolic_plan(objects: list[dict], identity: str) -> dict:
+    from urllib.parse import quote
+    keys = {0: 'prefab'}
+    def node_key(i):
+        obj=objects[i];origin=obj.get('_migrationOrigin')
+        if origin and origin['kind']=='source':return 'n/source/'+quote(origin['section'],safe='')
+        if origin and origin['kind']=='internal':return 'n/internal/'+quote(origin['owner'],safe='')+'/'+quote(origin['role'],safe='')
+        # Explicit generic graphs may lack source origins; use their full path, never the array index.
+        parent=obj.get('_parent')
+        prefix=node_key(parent['__id__']) if parent else 'n/path'
+        return prefix+'/'+quote(obj['_name'],safe='')
+    for i,obj in enumerate(objects):
+        if obj.get('__type__')=='cc.Node':keys[i]=node_key(i)
+    occurrences={}
+    for i,obj in enumerate(objects):
+        typ=obj.get('__type__')
+        if typ not in {'cc.Node','cc.Prefab','cc.PrefabInfo'}:
+            owner=keys[obj['node']['__id__']];pair=(owner,typ)
+            ordinal=occurrences.get(pair,0);occurrences[pair]=ordinal+1
+            keys[i]='c/'+owner+'/'+quote(typ,safe='')+'/'+str(ordinal)
+    if len(set(keys.values()))!=len(keys):raise ValueError('duplicate logical node/component identity')
+    def refs(value):
+        if isinstance(value, dict):
+            if '__id__' in value:
+                if value['__id__'] not in keys: raise ValueError('unexpected reference to PrefabInfo')
+                return {'$ref': keys[value['__id__']]}
+            return {k: refs(v) for k, v in value.items()}
+        if isinstance(value, list): return [refs(v) for v in value]
+        return value
+    nodes, components = [], []
+    for i, obj in enumerate(objects):
+        typ = obj.get('__type__')
+        if typ == 'cc.Node':
+            file_id = base64.b64encode(uuid.uuid5(uuid.NAMESPACE_URL, identity + '/' + keys[i]).bytes).decode().rstrip('=')
+            nodes.append({'key': keys[i], 'name': obj['_name'],
+                'parent': keys[obj['_parent']['__id__']] if obj['_parent'] else None, 'fileId': file_id,
+                'attrs': refs({k: v for k, v in obj.items() if k not in {'__type__', '_name', '_parent', '_children', '_components', '_prefab','_migrationOrigin'}})})
+        elif typ not in {'cc.Prefab', 'cc.PrefabInfo'}:
+            components.append({'key': keys[i], 'type': typ, 'node': keys[obj['node']['__id__']],
+                               'attrs': refs({k: v for k, v in obj.items() if k not in {'__type__', 'node'}})})
+    # Preserve explicit sibling order after folding, independent of original object indices.
+    by_key = {n['key']: n for n in nodes}; ordered = []
+    def visit(i):
+        ordered.append(by_key[keys[i]])
+        for ref in objects[i]['_children']: visit(ref['__id__'])
+    root_id = objects[0]['data']['__id__']; visit(root_id)
+    return {'kind': 'prefab-create-plan', 'root': keys[root_id], 'nodes': ordered, 'components': components,
+            'assetUuid': str(uuid.uuid5(uuid.NAMESPACE_URL, identity + '/prefab'))}
+
+
+def check_snapshot(snapshot: list[dict]) -> None:
+    for record in snapshot:
+        path = Path(record['path'])
+        if not path.is_file() or sha256(path) != record['sha256']:
+            raise ValueError(f'input changed since plan/audit: {path}')
+
+
+def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False) -> dict:
+    if plan.get('kind') != 'ini-migration-plan': raise ValueError('invalid migration plan kind')
+    check_snapshot(plan['inputs'])
+    check_snapshot(plan.get('resources', []))
+    checked_tools = verify_tools()
+    if not checked_tools['ok']: raise ValueError('bundled tool hash mismatch')
+    if plan['toolHashes'] != {r['path']: r['actual'] for r in checked_tools['files']}:
+        raise ValueError('tool snapshot changed since plan')
+    output = output.resolve()
+    if output.exists() or output.with_suffix('.prefab.meta').exists(): raise FileExistsError(output)
+    protected = {Path(r['path']).resolve() for r in plan['inputs'] + plan.get('resources', [])}
+    if report_path.resolve() in protected | {output, output.with_suffix('.prefab.meta')}: raise ValueError('report path conflicts with output or source')
+    if report_path.suffix.lower() != '.json': raise ValueError('report must use .json')
+    if not dry_run: output.parent.mkdir(parents=True, exist_ok=True)
+    args = ['create', str(output), '--plan', '-', '--force', '--allow-unknown']
+    if dry_run: args.append('--dry-run')
+    result = call_json('prefab_tool', *args, request=plan['graphPlan'])
+    validation_error = None
+    try:
+        validation = {'status': 'not_computed'} if dry_run else call_json('prefab_tool', 'validate', str(output), '--force')
+    except RuntimeError as exc:
+        validation_error = str(exc)
+        validation = {'ok': False, 'error': validation_error}
+    report = {'ok': validation_error is None, 'kind': 'ini-migration-result', 'output': str(output), 'dryRun': dry_run,
+        'generation': result, 'validation': validation, 'simplifications': plan['simplifications'],
+        'pageDefaults': plan.get('pageDefaults', []), 'bindings': plan['bindings'], 'layoutContract':plan.get('layoutContract'), 'visualBindings':plan.get('visualBindings',{}), 'controlProperties': plan.get('controlProperties', {}), 'warnings': plan['warnings'], 'adapterContract': plan['adapterContract'],
+        'stages': {'generation': 'checked' if dry_run else 'success',
+                   'structuralValidation': 'not_computed' if dry_run else ('failed' if validation_error else 'success'),
+                   'visualValidation': 'not_computed', 'runtimeValidation': 'not_computed'},
+        'status': 'failed' if validation_error else ('needs_review' if plan['warnings'] or plan['adapterContract']['required'] else 'static_generated')}
+    if not dry_run: write_json(report_path, report)
+    return report

@@ -1,0 +1,303 @@
+from __future__ import annotations
+
+import math
+import shutil
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from .audit import audit_ini
+from .core import ConversionOptions, ConversionResult, create_migration_plan
+from .planning import execute_plan
+from .toolkit import PROJECT_ROOT, call_json, read_json, verify_tools, write_json
+from .validation import validate_renders
+from .visual import prepare_visual_assets
+
+
+def infer_client(ini: Path) -> Path:
+    for parent in ini.resolve().parents:
+        if parent.name.lower() == 'default' and parent.parent.name.lower() == 'config' and parent.parent.parent.name.lower() == 'ui':
+            return parent.parent.parent.parent
+    raise ValueError('INI must be under client/ui/Config/Default; or provide --client-root')
+
+
+def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Path | None = None,
+                      atlas_root: Path | None = None, imported_font_root: Path | None = None,
+                      lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
+                      preserve_hierarchy=False, canvas: tuple[int, int] | None = None,
+                      progress: Callable[[str], None] | None = None,
+                      work_root: Path | None = None, atlas_destination: Path | None = None,
+                      publication=None, existing_prefab: Path | None = None) -> ConversionResult:
+    if canvas is not None and (len(canvas) != 2 or min(canvas) <= 0):
+        raise ValueError('canvas dimensions must be positive')
+    ini = ini.resolve()
+    if not ini.is_file():
+        raise FileNotFoundError(ini)
+    client = (client_root or infer_client(ini)).resolve()
+    if not ini.is_relative_to(client):
+        raise ValueError('INI is outside the selected client root')
+    # Every invocation owns a new package. Never overwrite an earlier run or live assets.
+    if out_root is None:
+        prefix = 'ini_to_prefab_' + datetime.now().strftime('%Y%m%d_%H%M%S_')
+        from .workspace import scratch_directory
+        out_root = scratch_directory(prefix=prefix)
+    else:
+        out_root = out_root.resolve()
+        out_root.mkdir(parents=True, exist_ok=False)
+    assets = out_root / 'project/assets'
+    prefab = assets / 'Prefab' / (ini.stem + '.prefab')
+    report_path = out_root / 'result.json'
+    artifacts = {'prefab': str(prefab), 'assets': str(assets), 'report': str(report_path)}
+    report = {'kind': 'ini-automatic-conversion', 'ok': False, 'status': 'running',
+              'input': str(ini), 'output': str(prefab), 'artifacts': artifacts,
+              'stages': {}, 'runtimeValidation': 'not_computed', 'acceptance': 'not_evaluated'}
+    stage = 'preflight'
+
+    def begin(name, message):
+        nonlocal stage
+        stage = name
+        report['stages'][name] = 'running'
+        write_json(report_path, report)
+        if progress:
+            progress(message)
+
+    def save(name, data):
+        path = out_root / (name + '.json')
+        write_json(path, data)
+        artifacts[name] = str(path)
+
+    try:
+        begin('preflight', '检查输入与捆绑工具')
+        checked = verify_tools()
+        save('tools', checked)
+        if not checked['ok']:
+            raise ValueError('bundled tool hash mismatch')
+        report['stages'][stage] = 'success'
+        begin('audit', '审计 INI、Lua、隐藏页布局与视觉资源')
+        audit = audit_ini(ini, lua_paths or [], probe_hidden_layout=True, discover_dependencies=True)
+        save('audit', audit)
+        graph = audit['graph']
+        if graph['cycles'] or graph['missingParents'] or len(graph['roots']) != 1:
+            raise ValueError('source must have one root and no cycles or missing parents')
+        report['stages'][stage] = 'success'
+        begin('resources', '准备字体、图集及导入元数据')
+        source_atlas = atlas_root or client / 'mui/UIAtlas2/dx'
+        visual = prepare_visual_assets([audit], client, source_atlas, assets, imported_font_root,
+            work_root=work_root or out_root, atlas_destination=atlas_destination,
+            state_root=PROJECT_ROOT / 'state/atlases', publication=publication)
+        save('visual-assets', visual)
+        report['stages'][stage] = 'success'
+        begin('planning', '自动审查 Handle、按钮与滚动区域，生成计划')
+        options = ConversionOptions(ini, prefab.parent, client, assets / 'UIAtlas2/dx',
+                                    visual_assets=visual, identity_namespace=identity_namespace)
+        plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=preserve_hierarchy)
+        save('decisions', plan['decisions'])
+        save('simplification-review', plan['automaticReview'])
+        if existing_prefab and Path(str(existing_prefab) + '.meta').is_file():
+            old_meta = read_json(Path(str(existing_prefab) + '.meta'))
+            if not old_meta.get('uuid'): raise ValueError('Existing prefab metadata has no UUID')
+            plan['graphPlan']['assetUuid'] = old_meta['uuid']
+        save('plan', plan)
+        report.update(sourceNodes=plan['sourceNodeCount'], targetNodes=plan['targetNodeCount'],
+                      simplifications=plan['simplifications'], warnings=plan['warnings'], pageDefaults=plan.get('pageDefaults', []),
+                      reviewSummary={k: plan['automaticReview'][k] for k in ('selected', 'retained')})
+        save('runtime-contract', plan['adapterContract'])
+        report['stages'][stage] = 'success'
+        begin('generation', '预检计划并生成 Prefab')
+        generation_path = out_root / 'generation.json'
+        execute_plan(plan, prefab, generation_path, dry_run=True)
+        generated = execute_plan(plan, prefab, generation_path)
+        artifacts['generation'] = str(generation_path)
+        if not generated['ok']:
+            raise RuntimeError('prefab structural validation failed; see generation.json')
+        if existing_prefab and Path(str(existing_prefab) + '.meta').is_file():
+            shutil.copy2(Path(str(existing_prefab) + '.meta'), Path(str(prefab) + '.meta'))
+        report['stages'][stage] = 'success'
+        begin('references', '检查 Prefab 结构与资源引用')
+        save('tree', call_json('prefab_tool', 'tree', prefab))
+        references = call_json('prefab_tool', 'uuid', prefab, '--resolve')
+        save('uuid', references)
+        from .core import SPRITE_MATERIAL_UUID
+        unresolved = [r for r in references.get('refs', [])
+                      if r.get('asset') == '(未找到)' and r.get('uuid') != SPRITE_MATERIAL_UUID]
+        report['resourceReferences'] = {'count': references.get('count', 0), 'unresolved': unresolved}
+        if unresolved:
+            report['warnings'].append({'code': 'unresolved_resource_references', 'count': len(unresolved)})
+        report['stages'][stage] = 'needs_review' if unresolved else 'success'
+        begin('visualValidation', '渲染原界面与 Prefab，生成差异图')
+        if canvas is None:
+            root = audit['layout']['nodes'][graph['roots'][0]]
+            rect = root.get('rect') or {}
+            cfg = audit['sections'][graph['roots'][0]]
+            canvas = (max(1, math.ceil(float(rect.get('w', cfg.get('Width', 1))))),
+                      max(1, math.ceil(float(rect.get('h', cfg.get('Height', 1))))))
+        validation = validate_renders(ini, prefab, out_root / 'render', canvas=canvas, mode='content')
+        artifacts['validation'] = str(out_root / 'render/validation.json')
+        artifacts.update({k: v for k, v in validation.get('outputs', {}).items() if k != 'report'})
+        if not validation['ok']:
+            raise RuntimeError(validation.get('error', 'visual validation failed'))
+        report['stages'][stage] = 'computed'
+        validation['pageDefaults'] = plan.get('pageDefaults', [])
+        validation['expectedPageStateAdjustment'] = any(p.get('expectedStateAdjustment') for p in plan.get('pageDefaults', []))
+        validation['comparisonNote'] = 'Source uses original defaults; candidate uses first bound Page in tree order. Expected page-state changes are not layout failures.'
+        write_json(out_root / 'render/validation.json', validation)
+        report['visualSummary'] = validation['metrics']
+        report['visualSummary']['expectedPageStateAdjustment'] = validation['expectedPageStateAdjustment']
+        report['visualSummary']['comparisonNote'] = validation['comparisonNote']
+        report['visualStateCoverage'] = 'default-state-only'
+        # Comparison metrics are evidence, not automatic acceptance of appearance or Lua behavior.
+        report.update(ok=True, status='needs_review')
+    except Exception as exc:
+        report['stages'][stage] = 'failed'
+        report.update(ok=False, status='failed', error=str(exc), errorType=type(exc).__name__)
+    write_json(report_path, report)
+    if progress and publication is None:
+        progress(('转换结束，请查看结果：' if report['ok'] else '转换失败，已保存诊断：') + str(report_path))
+    return ConversionResult(report['ok'], prefab, report_path, report)
+
+
+DEFAULT_PREFAB_ROOT = Path('G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/dx')
+DEFAULT_ATLAS_ROOT = Path('G:/HD/sword3-products/client/mui/UIAtlas2/dx')
+
+
+def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: Path | None = None,
+                      atlas_root: Path | None = None, imported_font_root: Path | None = None,
+                      prefab_root: Path | None = None, atlas_output_root: Path | None = None,
+                      lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
+                      preserve_hierarchy=False, canvas: tuple[int, int] | None = None,
+                      progress: Callable[[str], None] | None = None) -> ConversionResult:
+    if out_root is not None and (prefab_root is not None or atlas_output_root is not None):
+        raise ValueError('--out-root cannot be combined with final output directories')
+    kwargs = dict(client_root=client_root, atlas_root=atlas_root, imported_font_root=imported_font_root,
+                  lua_paths=lua_paths, identity_namespace=identity_namespace,
+                  preserve_hierarchy=preserve_hierarchy, canvas=canvas, progress=progress)
+    if out_root is not None:
+        if canvas is not None and (len(canvas) != 2 or min(canvas) <= 0):
+            raise ValueError('canvas dimensions must be positive')
+        if out_root.exists(): raise FileExistsError(out_root)
+        if not ini.is_file(): raise FileNotFoundError(ini)
+        from .workspace import scratch_directory, safe_remove_task
+        scratch = scratch_directory(PROJECT_ROOT / 'temp', 'package_')
+        result = _convert_package(ini, out_root=out_root, work_root=scratch, **kwargs)
+        if result.ok:
+            try:
+                safe_remove_task(scratch, PROJECT_ROOT / 'temp')
+            except Exception as exc:
+                result.report.update(cleanup='failed', cleanupError=str(exc), workDirectory=str(scratch))
+        else:
+            result.report['workDirectory'] = str(scratch)
+        write_json(result.report_path, result.report)
+        return result
+    if canvas is not None and (len(canvas) != 2 or min(canvas) <= 0):
+        raise ValueError('canvas dimensions must be positive')
+    ini = ini.resolve()
+    if not ini.is_file():
+        raise FileNotFoundError(ini)
+    from .workspace import scratch_directory, safe_remove_task
+    from .publication import Publication
+    prefab_root = (prefab_root or DEFAULT_PREFAB_ROOT).absolute()
+    atlas_output_root = (atlas_output_root or DEFAULT_ATLAS_ROOT).absolute()
+    final_prefab = prefab_root / (ini.stem + '.prefab')
+    task = scratch_directory(PROJECT_ROOT / 'temp', datetime.now().strftime('publish_%Y%m%d_%H%M%S_'))
+    token = uuid.uuid4().hex
+    write_json(task / 'owner.json', {'token': token})
+    report_dir = PROJECT_ROOT / 'reports' / task.name
+    report_path = report_dir / 'result.json'
+    report = {'kind': 'ini-final-conversion', 'ok': False, 'status': 'failed',
+              'input': str(ini), 'output': str(final_prefab), 'atlasOutput': str(atlas_output_root),
+              'report': str(report_path), 'workDirectory': str(task), 'stages': {}}
+    try:
+        assets = next((p for p in prefab_root.parents if p.name.lower() == 'assets'), None)
+        if assets is None:
+            raise ValueError('Prefab output must be inside a Creator assets directory')
+        if (assets / 'UIAtlas2/dx').resolve() != atlas_output_root.resolve():
+            raise ValueError('Creator assets/UIAtlas2/dx must point to the selected atlas output directory')
+        fonts = assets / 'Fonts'
+        publication = Publication(task, PROJECT_ROOT / 'state/publications',
+                                  [final_prefab, Path(str(final_prefab)+'.meta'), atlas_output_root, fonts])
+        publication.watch(final_prefab)
+        publication.watch(Path(str(final_prefab)+'.meta'))
+        if final_prefab.exists() and not Path(str(final_prefab)+'.meta').is_file():
+            raise ValueError('Existing prefab is missing its metadata; identity cannot be preserved')
+        kwargs.update(imported_font_root=fonts, atlas_destination=atlas_output_root,
+                      publication=publication, existing_prefab=final_prefab, work_root=task)
+        result = _convert_package(ini, out_root=task / 'package', **kwargs)
+        report.update({k: v for k, v in result.report.items() if k in
+                       {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications',
+                        'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'visualStateCoverage'}})
+        if not result.ok:
+            raise RuntimeError(result.report.get('error', 'Conversion failed'))
+        if result.report.get('resourceReferences', {}).get('unresolved'):
+            raise RuntimeError('Unresolved resource references; final files were not published')
+        visual = read_json(task / 'package/visual-assets.json')
+        if visual['unknowns']:
+            raise RuntimeError('Resource preparation has unresolved items; see temporary visual-assets.json')
+        metrics = dict(result.report.get('visualSummary', {}))
+        for key in ('reference', 'candidate'):
+            metrics.pop(key, None)
+        report['visualSummary'] = metrics
+        publication.add(result.prefab_path, final_prefab)
+        publication.add(Path(str(result.prefab_path)+'.meta'), Path(str(final_prefab)+'.meta'))
+        staged_assets = task / 'package/project/assets'
+        for sub, target_root in [('UIAtlas2/dx', atlas_output_root), ('Fonts', fonts)]:
+            source_root = staged_assets / sub
+            if source_root.exists():
+                for source in source_root.rglob('*'):
+                    if source.is_file():
+                        publication.add(source, target_root / source.relative_to(source_root))
+        from .asset_identity import verify_project_identities, verify_published_identities
+        identities = verify_project_identities(publication.files, assets)
+        if progress: progress('发布到最终目录，并检查最终资源引用')
+        report['stages']['publication'] = 'running'
+
+        def validate_final():
+            verify_published_identities(identities)
+            check = call_json('prefab_tool', 'validate', final_prefab)
+            if check.get('errors', 0): raise RuntimeError('Final prefab validation failed')
+            refs = call_json('prefab_tool', 'uuid', final_prefab, '--resolve')
+            from .core import SPRITE_MATERIAL_UUID
+            missing = [r for r in refs.get('refs', []) if r.get('asset') == '(未找到)' and r.get('uuid') != SPRITE_MATERIAL_UUID]
+            if missing: raise RuntimeError('Final Creator project cannot resolve published resources')
+            report['finalValidation'] = {'errors': check.get('errors', 0), 'references': refs.get('count', 0), 'unresolved': missing}
+
+        # Persist useful decisions before deleting any intermediate evidence.
+        report_dir.mkdir(parents=True, exist_ok=True)
+        write_json(report_dir / 'resource-identities.json', identities)
+        for name in ('simplification-review', 'decisions'):
+            write_json(report_dir / (name+'.json'), read_json(task / 'package' / (name+'.json')))
+        contract = read_json(task / 'package/runtime-contract.json')
+        write_json(report_dir / 'runtime-summary.json', {k: contract.get(k) for k in ('required', 'status', 'unknowns', 'bindings', 'targetRuntimeVerified')})
+        report['files'] = publication.commit(validate_final)
+        report['stages']['publication'] = 'success'
+        report.update(ok=True, status='needs_review', artifacts={
+            'prefab': str(final_prefab), 'atlas': str(atlas_output_root), 'fonts': str(fonts),
+            'report': str(report_path), 'simplificationReview': str(report_dir/'simplification-review.json')})
+        # No successful report points into storage that is about to be removed.
+        report.pop('workDirectory', None)
+        def scrub(value):
+            if isinstance(value, str): return value.replace(str(task), '<temporary>')
+            if isinstance(value, dict): return {k: scrub(v) for k, v in value.items()}
+            if isinstance(value, list): return [scrub(v) for v in value]
+            return value
+        report = scrub(report)
+        write_json(report_path, report)
+        try:
+            if read_json(task / 'owner.json')['token'] != token:
+                raise ValueError('Task ownership changed')
+            safe_remove_task(task, PROJECT_ROOT / 'temp')
+            report['cleanup'] = 'success'
+        except Exception as exc:
+            report['cleanup'] = 'failed'
+            report['cleanupError'] = str(exc)
+            report['workDirectory'] = str(task)
+        # Completed transaction indices are tiny durable records, not links to deleted journals.
+        write_json(publication.index, {'status': 'committed', 'report': str(report_path),
+                                      'destinations': [str(p) for p in publication.destinations]})
+    except Exception as exc:
+        report.update(ok=False, status='failed', error=str(exc), errorType=type(exc).__name__, workDirectory=str(task))
+        if report['stages'].get('publication') == 'running': report['stages']['publication'] = 'failed'
+    write_json(report_path, report)
+    if progress:
+        progress(('转换完成：' if report['ok'] else '转换失败，已保留现场：') + str(report_path))
+    return ConversionResult(report['ok'], final_prefab, report_path, report)

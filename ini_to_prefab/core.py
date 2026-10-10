@@ -1,0 +1,1133 @@
+from __future__ import annotations
+
+import json
+import copy
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import uuid
+from collections import OrderedDict, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .toolkit import read_ini, load_text_file, write_json, sha256, verify_tools
+from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, validate_ktx, png_size
+
+
+SPRITE_MATERIAL_UUID = "eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432"
+ALIGN = {"TOP": 1, "TOPCENTER": 1, "TOPLEFT": 1 | 8, "TOPRIGHT": 1 | 32,
+         "CENTER": 2 | 16, "LEFTCENTER": 2 | 8, "RIGHTCENTER": 2 | 32,
+         "BOTTOM": 4, "BOTTOMCENTER": 4, "BOTTOMLEFT": 4 | 8, "BOTTOMRIGHT": 4 | 32,
+         "LEFT": 2 | 8, "RIGHT": 2 | 32}
+
+
+@dataclass
+class ConversionOptions:
+    ini_path: Path
+    prefab_root: Path
+    client_root: Path
+    atlas_root: Path | None = None
+    merge_tga: Path | None = None
+    texture_packer: Path | None = None
+    report_path: Path | None = None
+    prepare_resources: bool = False
+    font_uuid: str | None = None
+    visual_assets: dict | None = None
+    identity_namespace: str = "legacy-ui"
+    work_root: Path | None = None
+
+    def resolve(self) -> "ConversionOptions":
+        self.ini_path = Path(self.ini_path).resolve()
+        self.prefab_root = Path(self.prefab_root).resolve()
+        self.client_root = Path(self.client_root).resolve()
+        self.atlas_root = (self.atlas_root or self.prefab_root.parent / "UIAtlas2" / "dx").resolve()
+        if self.merge_tga is None:
+            from .toolkit import tool
+            self.merge_tga = tool("MergeTgaCli")
+        if self.texture_packer is None:
+            self.texture_packer = self.client_root.parent / "tools" / "CocosCreator" / "project" / "Tools" / "TexturePacker" / "bin" / "TexturePacker.exe"
+        if self.report_path is None:
+            self.report_path = self.prefab_root / (self.ini_path.stem + ".conversion.report.json")
+        return self
+
+
+@dataclass
+class ConversionResult:
+    ok: bool
+    prefab_path: Path
+    report_path: Path
+    report: dict[str, Any]
+
+
+def _read_gbk(path: Path) -> str:
+    return load_text_file(path).text
+
+
+def parse_ini(path: Path) -> OrderedDict[str, dict[str, str]]:
+    return read_ini(path)
+
+
+def _num(value: str | None, default: float = 0.0) -> float:
+    try:
+        return float(str(value or "").strip())
+    except ValueError:
+        return default
+
+
+def _int(value: str | None, default: int = 0) -> int:
+    return int(_num(value, default))
+
+
+def _bool(value: str | None, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _vec2(x: float, y: float) -> dict[str, Any]:
+    return {"__type__": "cc.Vec2", "x": x, "y": y}
+
+
+def _vec3(x: float, y: float, z: float) -> dict[str, Any]:
+    return {"__type__": "cc.Vec3", "x": x, "y": y, "z": z}
+
+
+def _size(w: float, h: float) -> dict[str, Any]:
+    return {"__type__": "cc.Size", "width": w, "height": h}
+
+
+def _color(r: int, g: int, b: int, a: int = 255) -> dict[str, Any]:
+    return {"__type__": "cc.Color", "r": r, "g": g, "b": b, "a": a}
+
+
+def _trs(x: float, y: float, sx: float = 1.0, sy: float = 1.0, sz: float = 1.0) -> dict[str, Any]:
+    return {"__type__": "TypedArray", "ctor": "Float64Array",
+            "array": [x, y, 0, 0, 0, 0, 1, sx, sy, sz]}
+
+
+def _file_id() -> str:
+    raw = uuid.uuid4().bytes + uuid.uuid4().bytes
+    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/"
+    value = int.from_bytes(raw, "big")
+    out = ""
+    while value:
+        value, rem = divmod(value, len(alphabet))
+        out += alphabet[rem]
+    return (out or "0")[:22]
+
+
+class AtlasResolver:
+    def __init__(self, options: ConversionOptions, report: dict[str, Any]):
+        self.options = options
+        self.report = report
+        self.frames: dict[tuple[str, int], dict[str, Any]] = {}
+
+    def _target_base(self, image: str) -> Path:
+        normalized = image.replace("/", "\\")
+        match = re.search(r"ui\\Image\\(.*)", normalized, re.I)
+        relative = Path(match.group(1)) if match else Path(Path(normalized).name)
+        return self.options.atlas_root / relative.with_suffix("")
+
+    def resolve(self, image: str, frame: int, image_type: int = 0) -> dict[str, Any] | None:
+        key = (image.lower(), frame, image_type)
+        if key in self.frames:
+            return self.frames[key]
+        base = self._target_base(image)
+        png, plist, meta = Path(str(base) + ".png"), Path(str(base) + ".plist"), Path(str(base) + ".plist.meta")
+        if not (png.is_file() and plist.is_file() and meta.is_file()):
+            self.report["warnings"].append({"code": "atlas_missing", "image": image, "frame": frame,
+                                             "target": str(base)})
+            self.frames[key] = {}
+            return None
+        try:
+            data = check_texture_links(base)
+            for resource in [asset_file(base, s) for s in SUFFIXES if asset_file(base, s).is_file()]:
+                if not resource.is_file():
+                    self.report["warnings"].append({"code": "atlas_texture_meta_missing", "path": str(resource)})
+                    continue
+                self.report.setdefault("resourceInputs", {})[str(resource)] = sha256(resource)
+            sub = list(data.get("subMetas", {}).items())
+            matches = [item for item in sub if re.search(fr"_{frame:04d}\.(?:png|tga)$", item[0], re.I)]
+            chosen = matches[0][1] if len(matches) == 1 else None
+            if chosen and image_type in {10,11,12,17,18,19}:
+                original=Path(matches[0][0]);alias=original.stem+f"__slice{image_type}"+original.suffix
+                chosen=data.get("subMetas",{}).get(alias)
+                if not chosen:
+                    self.report["warnings"].append({"code":"atlas_slice_mapping_missing","image":image,"frame":frame,"imageType":image_type})
+            if not chosen:
+                self.report["warnings"].append({"code": "atlas_frame_missing", "image": image, "frame": frame})
+                self.frames[key] = {}
+                return None
+            result = {
+                "uuid": chosen["uuid"],
+                "atlas_uuid": data["uuid"],
+                "path": str(plist),
+                "width": int(chosen.get("rawWidth", chosen.get("width", 0)) or 0),
+                "height": int(chosen.get("rawHeight", chosen.get("height", 0)) or 0),
+            }
+            self.frames[key] = result
+            return result
+        except (OSError, ValueError, KeyError, IndexError) as exc:
+            self.report["warnings"].append({"code": "atlas_meta_invalid", "image": image, "error": str(exc)})
+            self.frames[key] = {}
+            return None
+
+
+def _source_uitex(client_root: Path, image: str) -> Path:
+    normalized = image.replace("/", "\\")
+    match = re.search(r"ui\\Image\\(.*)", normalized, re.I)
+    relative = Path(match.group(1)) if match else Path(Path(normalized).name)
+    return client_root / "ui" / "Image" / relative
+
+
+def _atlas_base(options: ConversionOptions, image: str) -> Path:
+    normalized = image.replace("/", "\\")
+    match = re.search(r"ui\\Image\\(.*)", normalized, re.I)
+    relative = Path(match.group(1)) if match else Path(Path(normalized).name)
+    return options.atlas_root / relative.with_suffix("")
+
+
+def _plist_size(value: Any) -> tuple[int, int]:
+    if isinstance(value, str):
+        parts = re.findall(r"-?\d+(?:\.\d+)?", value)
+        if len(parts) >= 2:
+            return int(float(parts[0])), int(float(parts[1]))
+    if isinstance(value, dict):
+        return int(value.get("width", 0)), int(value.get("height", 0))
+    return 0, 0
+
+
+def _frame_rect(value: Any) -> tuple[int, int, int, int]:
+    if isinstance(value, dict):
+        return int(value.get("x", 0)), int(value.get("y", 0)), int(value.get("width", 0)), int(value.get("height", 0))
+    parts = re.findall(r"-?\d+(?:\.\d+)?", str(value))
+    return tuple(int(float(x)) for x in (parts + ["0", "0", "0", "0"])[:4])  # type: ignore[return-value]
+
+
+def _write_atlas_meta(base: Path, plist_data: dict[str, Any], identity: str) -> None:
+    metadata = plist_data.get("metadata", {})
+    width, height = _plist_size(metadata.get("size"))
+    texture_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, identity + "/texture"))
+    atlas_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, identity + "/atlas"))
+    sub_metas: dict[str, Any] = {}
+    for key, raw in (plist_data.get("frames") or {}).items():
+        x, y, w, h = _frame_rect(raw.get("frame"))
+        source_w, source_h = _plist_size(raw.get("sourceSize"))
+        if not source_w:
+            source_w, source_h = w, h
+        sub_metas[key] = {
+            "ver": "1.0.6", "uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, identity + "/" + key)), "importer": "sprite-frame",
+            "rawTextureUuid": texture_uuid, "trimType": "auto", "trimThreshold": 1,
+            "rotated": bool(raw.get("rotated", False)),
+            "offsetX": _plist_size(raw.get("offset"))[0], "offsetY": _plist_size(raw.get("offset"))[1],
+            "trimX": x, "trimY": y, "width": w, "height": h,
+            "rawWidth": source_w, "rawHeight": source_h,
+            "borderTop": 0, "borderBottom": 0, "borderLeft": 0, "borderRight": 0,
+            "spriteType": "normal", "subMetas": {},
+        }
+    png_meta = {
+        "ver": "2.3.7", "uuid": texture_uuid, "importer": "texture", "type": "raw",
+        "wrapMode": "clamp", "filterMode": "bilinear", "premultiplyAlpha": False,
+        "genMipmaps": False, "packable": True, "width": width, "height": height,
+        "platformSettings": {}, "subMetas": {},
+    }
+    plist_meta = {"ver": "1.2.6", "uuid": atlas_uuid, "importer": "asset",
+                  "rawTextureUuid": texture_uuid, "size": {"width": width, "height": height},
+                  "type": "Texture Packer", "subMetas": sub_metas}
+    write_json(asset_file(base, ".png.meta"), png_meta)
+    write_json(asset_file(base, ".plist.meta"), plist_meta)
+
+
+def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[str, str]], report: dict[str, Any]) -> None:
+    images = sorted({cfg.get("Image", "") for cfg in sections.values() if cfg.get("Image", "").lower().endswith(".uitex")})
+    for image in images:
+        base = _atlas_base(options, image)
+        files = [asset_file(base, suffix) for suffix in SUFFIXES]
+        if all(path.is_file() for path in files):
+            try:
+                check_texture_links(base)
+                validate_ktx(asset_file(base, ".ktx"), *png_size(asset_file(base, ".png")))
+            except (OSError, ValueError, KeyError) as exc:
+                report["warnings"].append({"code": "atlas_bundle_invalid", "image": image, "error": str(exc)})
+                continue
+            report["resources"].append({"image": image, "status": "reused", "target": str(base)})
+            continue
+        if any(path.exists() for path in files):
+            report["warnings"].append({"code": "atlas_conflict", "image": image, "target": str(base)})
+            continue
+        source = _source_uitex(options.client_root, image)
+        if not source.is_file() or options.merge_tga is None or not options.merge_tga.is_file():
+            report["warnings"].append({"code": "atlas_source_missing", "image": image, "source": str(source)})
+            continue
+        try:
+            info = subprocess.run([str(options.merge_tga), "--json", "info", str(source)], capture_output=True, check=True)
+            frame_count = int(json.loads(info.stdout.decode("utf-8"))["frame_count"])
+            from .workspace import scratch_directory, ascii_path
+            scratch = scratch_directory(options.work_root, "extract_")
+            with ascii_path(scratch) as temp_name:
+                temp = Path(temp_name)
+                for index in range(frame_count):
+                    subprocess.run([str(options.merge_tga), "--json", "extract", str(source), str(temp), "--frame", str(index)],
+                                   capture_output=True, check=True)
+                    extracted = temp / f"frame_{index}.tga"
+                    renamed = temp / f"legacy_{uuid.uuid5(uuid.NAMESPACE_URL, image).hex[:12]}_{index:04d}.tga"
+                    if extracted.is_file():
+                        extracted.replace(renamed)
+                atlas_png = temp / "atlas.png"
+                atlas_plist = temp / "atlas.plist"
+                if options.texture_packer is None or not options.texture_packer.is_file():
+                    raise FileNotFoundError(f"TexturePacker not found: {options.texture_packer}")
+                subprocess.run([str(options.texture_packer), "--format", "cocos2d", "--texture-format", "png",
+                                "--disable-rotation", "--max-size", "2048", "--sheet", str(atlas_png),
+                                "--data", str(atlas_plist), str(temp)], capture_output=True, check=True)
+                plist_data = plistlib.loads(atlas_plist.read_bytes())
+                staged = temp / "atlas"
+                _write_atlas_meta(staged, plist_data, image.replace("\\","/").casefold())
+                publish_atlas(atlas_png, plist_data,
+                    json.loads(load_text_file(asset_file(staged, ".png.meta")).text),
+                    json.loads(load_text_file(asset_file(staged, ".plist.meta")).text), base, options.client_root, work_root=options.work_root)
+            report["resources"].append({"image": image, "status": "generated", "target": str(base), "frames": frame_count})
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
+            report["warnings"].append({"code": "atlas_generation_failed", "image": image, "error": str(exc)})
+class PrefabBuilder:
+    def __init__(self, root_name: str, sections: OrderedDict[str, dict[str, str]], report: dict[str, Any], resolver: AtlasResolver,
+                 strings: dict[str, str] | None = None,
+                 font_schemes: dict[int, dict[str, str]] | None = None,
+                 font_defs: dict[int, dict[str, str]] | None = None,
+                 colors: dict[str, tuple[int, int, int]] | None = None,
+                 scroll_specs: dict[str, dict] | None = None, font_uuid: str | None = None, layout_facts: dict | None = None, visual_facts: dict | None = None, visual_assets: dict | None = None):
+        self.root_name = root_name
+        self.sections = sections
+        self.report = report
+        self.resolver = resolver
+        self.strings = strings or {}
+        self.font_schemes = font_schemes or {}
+        self.font_defs = font_defs or {}
+        self.colors = colors or {}
+        self.scroll_specs = scroll_specs or {}
+        self.font_uuid = font_uuid
+        self.layout_facts = layout_facts
+        self.visual_facts = visual_facts
+        self.visual_assets = visual_assets or {"fonts":{},"images":{}}
+        self.sprite_targets: dict[str,int] = {}
+        self.visual_bindings: dict[str,dict] = {}
+        self.text_effect_ids: dict[int,list[int]] = {}
+        self._layout_unknown: set[str] = set()
+        self._unresolved_fonts: set[str] = set()
+        self.pending_widgets: list[tuple[int, str, str]] = []
+        self._reported_missing_strings: set[str] = set()
+        self.objects: list[dict[str, Any]] = []
+        self.node_ids: dict[str, int] = {}
+        self.component_ids: dict[tuple[str, str], int] = {}
+        self.children: dict[str, list[str]] = defaultdict(list)
+        self.page_defaults: list[dict] = []
+        self.page_groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for owner, cfg in sections.items():
+            for key, value in cfg.items():
+                if key.startswith("CheckBox_") and value:
+                    index = key.split("_", 1)[1]
+                    page = cfg.get(f"Page_{index}")
+                    if page:
+                        self.page_groups[owner].append((value, page))
+        for name, cfg in sections.items():
+            parent = cfg.get("._Parent")
+            if parent in sections:
+                self.children[parent].append(name)
+        self.objects.append({"__type__": "cc.Prefab", "_name": "", "_objFlags": 0, "_native": "",
+                            "data": {"__id__": 1}, "optimizationPolicy": 0, "asyncLoadAssets": False,
+                            "readonly": False})
+
+    def add(self, obj: dict[str, Any]) -> int:
+        self.objects.append(obj)
+        return len(self.objects) - 1
+
+    def _component(self, name: str, typ: str) -> int | None:
+        return self.component_ids.get((name, typ))
+
+    def _node_size(self, name: str) -> tuple[float, float]:
+        cfg = self.sections[name]
+        if self.layout_facts:
+            from .layout import rect_geometry
+            geometry = rect_geometry(self.layout_facts["nodes"][name], root=name == self.root_name)
+            if geometry is not None:return geometry[:2]
+            if name not in self._layout_unknown:
+                self._layout_unknown.add(name)
+                self.report["warnings"].append({"code":"layout_not_final", "node":name,
+                    "status":self.layout_facts["nodes"][name]["status"]})
+        return _num(cfg.get("Width")), _num(cfg.get("Height"))
+
+    def _node_pos(self, name: str, parent: str | None, width: float, height: float) -> tuple[float, float]:
+        cfg = self.sections[name]
+        if self.layout_facts:
+            from .layout import rect_geometry
+            geometry = rect_geometry(self.layout_facts["nodes"][name], root=parent is None)
+            if geometry is not None:return geometry[2:]
+        left, top = _num(cfg.get("Left")), _num(cfg.get("Top"))
+        if parent is None:
+            return 0.0, 0.0
+        pw, ph = self._node_size(parent)
+        return left + width / 2 - pw / 2, ph / 2 - top - height / 2
+
+    def _node(self, name: str, parent_id: int | None, parent_name: str | None) -> int:
+        cfg = self.sections[name]
+        width, height = self._node_size(name)
+        if (width <= 0 or height <= 0) and not (self.layout_facts and self.layout_facts["nodes"][name]["status"] == "final"):
+            image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
+            if image and frame >= 0:
+                frame_data = self.resolver.resolve(image, frame)
+                if frame_data:
+                    if width <= 0:
+                        width = float(frame_data.get("width", 0))
+                    if height <= 0:
+                        height = float(frame_data.get("height", 0))
+        x, y = self._node_pos(name, parent_name, width, height)
+        typ = cfg.get("._WndType", "")
+        locked = _bool(cfg.get("LockShowAndHide"))
+        active = True if typ.startswith("Wnd") else not locked
+        if typ.startswith("Wnd") and locked:
+            self.report["warnings"].append({"code": "wnd_visibility_lifecycle_review", "node": name,
+                "reason": "Wnd LockShowAndHide follows window lifecycle; candidate uses visible window state, not item hide semantics"})
+        node = {"__type__": "cc.Node", "_name": name, "_objFlags": 0,
+                "_migrationOrigin":{"kind":"source","section":name},
+                "_parent": {"__id__": parent_id} if parent_id is not None else None,
+                "_children": [], "_active": active, "_components": [],
+                "_prefab": None, "_opacity": _int(cfg.get("Alpha"), 255),
+                "_color": _color(255, 255, 255, _int(cfg.get("Alpha"), 255)),
+                "_contentSize": _size(width, height), "_anchorPoint": _vec2(0.5, 0.5),
+                "_trs": _trs(x, y), "_eulerAngles": _vec3(0, 0, 0), "_skewX": 0, "_skewY": 0,
+                "_is3DNode": False, "_groupIndex": 0, "groupIndex": 0, "_id": ""}
+        node_id = self.add(node)
+        self.node_ids[name] = node_id
+        component_ids: list[int] = []
+        typ = cfg.get("._WndType", "")
+        sprite_cfg=cfg
+        if typ=="Box" and self.visual_facts:
+            from .visual import path_key
+            resource=self.visual_facts["nodes"].get(name,{}).get("resource",{})
+            record=self.visual_assets["images"].get(path_key(resource["resolvedPath"])) if resource.get("resolvedPath") else None
+            if record and resource.get("kind")=="icon" and resource.get("status")=="resolved":
+                sprite_cfg=dict(cfg,Image=record["rawPath"],Frame=str(resource["selectedFrame"]))
+        if typ in {"Image", "WndButton", "WndCheckBox"} or (typ=="Box" and sprite_cfg is not cfg):
+            sprite = self._sprite(name, node_id, sprite_cfg)
+            if sprite is not None:
+                component_ids.append(sprite)
+        if typ == "WndButton":
+            component_ids.append(self._button(name, node_id, cfg))
+        elif typ in {"WndCheckBox", "WndPage"}:
+            component_ids.append(self._toggle(name, node_id, cfg))
+            component_ids.append(self._toggle_index(name, node_id))
+        elif typ == "Text":
+            component_ids.append(self._label(name, node_id, cfg))
+        elif typ == "WndEdit":
+            edit_components, edit_children = self._editbox(name, node_id, cfg)
+            component_ids.extend(edit_components)
+            node["_children"].extend({"__id__": child_id} for child_id in edit_children)
+        elif typ == "WndScroll" or (typ in {"WndList", "WndTreeList", "WndFlexContainer"} and name in self.scroll_specs):
+            component_ids.extend(self._scroll(name, node_id, cfg))
+        elif typ in {"WndList", "WndTreeList", "WndFlexContainer"}:
+            self.report["warnings"].append({"code": "container_mapping_requires_decision", "node": name, "type": typ})
+        elif typ in {"WndSFX", "SFX"}:
+            component_ids.append(self._sfx(name, node_id, cfg))
+        elif typ == "WndScene":
+            component_ids.append(self._miniscene(name, node_id, cfg))
+        elif typ in {"WndMovie"}:
+            component_ids.append(self._video(name, node_id))
+        elif typ in {"WndWebCef", "WndWebView2", "WndWebPage"}:
+            component_ids.append(self._webview(name, node_id, cfg))
+        elif typ in {"Mask", "WndMask"}:
+            component_ids.append(self._mask(name, node_id, cfg))
+        widget = self._widget(name, node_id, parent_name, cfg)
+        if widget is not None:
+            component_ids.append(widget)
+        component_ids.extend(self.text_effect_ids.get(node_id,[]))
+        node["_components"] = [{"__id__": cid} for cid in component_ids]
+        for child in self.children.get(name, []):
+            child_id = self._node(child, node_id, name)
+            node["_children"].append({"__id__": child_id})
+        prefab_id = self.add({"__type__": "cc.PrefabInfo", "root": {"__id__": 1}, "asset": {"__id__": 0},
+                              "fileId": _file_id(), "sync": False})
+        node["_prefab"] = {"__id__": prefab_id}
+        return node_id
+
+    def _sprite(self, name: str, node_id: int, cfg: dict[str, str]) -> int | None:
+        image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
+        fact=self.visual_facts["nodes"].get(name,{}) if self.visual_facts else {}
+        resource=fact.get("resource",{})
+        image_type=_int(str(resource.get("imageType",cfg.get("ImageType","0"))))
+        states=self._visual_states(name,cfg)
+        if states.get("normal"):frame=states["normal"][0]["frame_index"]
+        data = (self.resolver.resolve(image,frame,image_type) if self.visual_facts else self.resolver.resolve(image,frame)) if image and frame>=0 else None
+        owner_id=node_id
+        # A distinct background paint rectangle needs an internal renderer, while the original node keeps the hit rectangle.
+        paint=resource.get("stablePaintRect");fact_rect=self.layout_facts["nodes"].get(name,{}).get("rect") if self.layout_facts else None
+        if paint and fact_rect and paint!=fact_rect and cfg.get("._WndType") in {"WndButton","WndCheckBox"}:
+            child=copy.deepcopy(self.objects[node_id]);child["_name"]=name+"__background"
+            child["_parent"]={"__id__":node_id};child["_children"]=[];child["_components"]=[]
+            child["_migrationOrigin"]={"kind":"internal","owner":name,"role":"background"}
+            child["_contentSize"]=_size(paint["w"],paint["h"])
+            child["_trs"]=_trs(paint["x"]+paint["w"]/2-fact_rect["x"]-fact_rect["w"]/2,
+                                fact_rect["y"]+fact_rect["h"]/2-paint["y"]-paint["h"]/2)
+            child["_active"]=True;child["_opacity"]=255;child["_color"]=_color(255,255,255)
+            owner_id=self.add(child)
+            info=self.add({"__type__":"cc.PrefabInfo","root":{"__id__":1},"asset":{"__id__":0},"fileId":_file_id(),"sync":False})
+            child["_prefab"]={"__id__":info}
+            self.objects[node_id]["_children"].append({"__id__":owner_id})
+        self.sprite_targets[name]=owner_id
+        obj = {"__type__": "cc.Sprite", "_name": "", "_objFlags": 0, "node": {"__id__": owner_id},
+               "_enabled": True, "_materials": [{"__uuid__": SPRITE_MATERIAL_UUID}], "_srcBlendFactor": 770,
+               "_dstBlendFactor": 771, "_spriteFrame": {"__uuid__": data["uuid"]} if data else None,
+               "_type": 1 if image_type in {10,11,12,17,18,19} else 0, "_sizeMode": 0,
+               "_fillType": 0, "_fillCenter": _vec2(0, 0), "_fillStart": 0, "_fillRange": 0,
+               "_isTrimmedMode": True, "_atlas": {"__uuid__": data["atlas_uuid"]} if data else None, "_id": ""}
+        component_id=self.add(obj)
+        if owner_id!=node_id:
+            self.objects[owner_id]["_components"].append({"__id__":component_id})
+            return None
+        return component_id
+
+    def _label(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
+        text = "" if self.visual_facts and cfg.get("._WndType")=="Text" else self._text_value(cfg, "$Text")
+        font_size, text_color = self._text_style(cfg)
+        metadata=self.visual_facts["nodes"].get(name,{}).get("text",{}) if self.visual_facts else {}
+        from .visual import path_key
+        font_record=self.visual_assets["fonts"].get(path_key(metadata["fontPath"])) if metadata.get("fontPath") else None
+        target_font=font_record["uuid"] if font_record else self.font_uuid
+        if metadata:
+            font_size=metadata["fontSize"];text_color=tuple(metadata["color"][:3])
+            if cfg.get("._WndType")=="Text":
+                text=metadata["resolved"]
+                if metadata.get("raw") and not metadata.get("found") and cfg.get("OrgText")!="1":
+                    self.report["warnings"].append({"code":"string_missing","node":name,"source":metadata.get("source"),"key":metadata.get("lookupKey")})
+            if metadata.get("vertical") or re.search(r"<[^>]+>",text):
+                self.report["warnings"].append({"code":"text_special_layout_requires_adapter","node":name})
+        scheme = cfg.get("FontScheme", "")
+        if target_font is None and scheme not in self._unresolved_fonts:
+            self._unresolved_fonts.add(scheme)
+            self.report["warnings"].append({"code": "font_mapping_unresolved", "fontScheme": scheme,
+                                            "fallback": "system Arial for candidate preview only"})
+        obj = {"__type__": "cc.Label", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                "_enabled": True, "_materials": [{"__uuid__": SPRITE_MATERIAL_UUID}], "_srcBlendFactor": 770,
+                "_dstBlendFactor": 771, "_string": text, "_N$string": text,
+               "_fontSize": font_size, "_lineHeight": font_size+_int(cfg.get("RowSpacing")), "_enableWrapText": bool(metadata.get("multiLine",_bool(cfg.get("MultiLine")))),
+               "_clampSize": 0, "_N$file": {"__uuid__": target_font} if target_font else None, "_isSystemFontUsed": target_font is None,
+               "_spacingX": _int(cfg.get("FontSpacing")), "_batchAsBitmap": False, "_styleFlags": 0,
+               "_underlineHeight": 0, "_N$horizontalAlign": _int(cfg.get("HAlign")),
+               "_N$verticalAlign": _int(cfg.get("VAlign")), "_N$fontFamily": "Arial",
+               "_N$overflow": 1 if self.layout_facts or _bool(cfg.get("MultiLine")) else 0, "_N$cacheMode": 0, "_id": ""}
+        # Cocos Label stores text color on the node. The parent node already
+        # carries alpha; set RGB here without changing its alpha.
+        owner = self.objects[node_id]
+        owner["_color"] = _color(*text_color, owner.get("_opacity", 255))
+        effects=[]
+        if metadata.get("stroke",0)>0:
+            effects.append(self.add({"__type__":"cc.LabelOutline","_name":"","_objFlags":0,"node":{"__id__":node_id},
+                "_enabled":True,"_color":_color(*metadata["strokeColor"][:3],metadata["strokeColor"][3]),"_width":metadata["stroke"],"_id":""}))
+        if metadata.get("shadow",0)>0:
+            effects.append(self.add({"__type__":"cc.LabelShadow","_name":"","_objFlags":0,"node":{"__id__":node_id},
+                "_enabled":True,"_color":_color(*metadata["shadowColor"][:3],metadata["shadowColor"][3]),
+                "_offset":_vec2(metadata["shadow"],-metadata["shadow"]),"_blur":0,"_id":""}))
+        self.text_effect_ids[node_id]=effects
+        return self.add(obj)
+
+    def _text_style(self, cfg: dict[str, str]) -> tuple[int, tuple[int, int, int]]:
+        scheme = self.font_schemes.get(_int(cfg.get("FontScheme")), {})
+        font_id = _int(scheme.get("FontID"))
+        font = self.font_defs.get(font_id, {})
+        size = _int(font.get("Size"), 16) or 16
+        color_name = cfg.get("FontColor") or scheme.get("Color", "white")
+        rgb = self.colors.get(color_name, self.colors.get("white", (240, 240, 240)))
+        return size, rgb
+
+    def _text_value(self, cfg: dict[str, str], key: str) -> str:
+        raw = cfg.get(key, "")
+        if not raw or _bool(cfg.get("OrgText"), False):
+            return raw
+        value = self.strings.get(raw)
+        if value is None:
+            if raw not in self._reported_missing_strings:
+                self.report["warnings"].append({"code": "string_missing", "key": raw})
+                self._reported_missing_strings.add(raw)
+            return raw
+        # Legacy string tables can contain rich-text tags. Keep the source text
+        # intact for RichText-capable consumers; plain labels still show it.
+        return value
+
+    def _visual_states(self,name: str,cfg: dict, checked: bool | None = None) -> dict:
+        if not self.visual_facts or not cfg.get("Image"):return {}
+        from .visual import path_key,resource_frames,source_asset
+        image=cfg.get("Image","")
+        record=next((v for v in self.visual_assets["images"].values() if v["rawPath"].casefold()==image.casefold()),None)
+        if record and record.get("directImage"):
+            return {"normal":[{"frame_index":0,"interval_ms":0}]}
+        groups={int(k):v for k,v in record["groups"].items()} if record else {}
+        fact = self.visual_facts["nodes"].get(name,{})
+        if checked is None:
+            return resource_frames(cfg, fact, groups)
+        state = dict(fact.get("state", {}), checked=checked)
+        states = resource_frames(cfg, dict(fact, state=state), groups)
+        prefix = "checked" if checked else "unchecked"
+        for key, target in [(prefix + "_disabled", "disabled"),
+                            ("hover_" + prefix + ("_disabled" if state.get("disabled") else ""), "hover")]:
+            if key in states:
+                states[target] = states[key]
+        return states
+
+    def _button(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
+        component_id=self.add({"__type__": "cc.Button", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                         "_enabled": True, "_normalMaterial": None, "_grayMaterial": None, "duration": 0.1,
+                         "zoomScale": 1, "clickEvents": [], "_N$interactable": True,
+                         "_N$enableAutoGrayEffect": False, "_N$transition": 2, "transition": 2,
+                         "_N$normalColor": _color(230, 230, 230), "_N$pressedColor": _color(200, 200, 200),
+                         "_N$hoverColor": _color(255, 255, 255), "_N$disabledColor": _color(120, 120, 120, 200),
+                         "_N$normalSprite": None, "_N$pressedSprite": None, "pressedSprite": None,
+                         "_N$hoverSprite": None, "hoverSprite": None, "_N$disabledSprite": None,
+                         "_N$target": {"__id__": self.sprite_targets.get(name,node_id)}, "_id": ""})
+        self._apply_button_visual(name,cfg,component_id)
+        return component_id
+
+    def _apply_button_visual(self,name: str,cfg: dict,component_id: int, checked: bool | None = None) -> None:
+        node_id=self.node_ids[name]
+        if cfg.get("._WndType") not in {"WndButton","WndCheckBox"}:return
+        if self.visual_facts:
+            component=self.objects[component_id];states=self._visual_states(name,cfg,checked)
+            component["_N$transition"]=2;component["transition"]=2
+            fact=self.visual_facts["nodes"].get(name,{})
+            image_type=int(fact.get("resource",{}).get("imageType",cfg.get("ImageType","0")))
+            if checked is not None:
+                for field in ("_N$normalSprite", "_N$hoverSprite", "_N$pressedSprite", "_N$disabledSprite"):
+                    component[field] = None
+            mapped={}
+            for state,field in [("normal","_N$normalSprite"),("hover","_N$hoverSprite"),("pressed","_N$pressedSprite"),("disabled","_N$disabledSprite")]:
+                frames=states.get(state)
+                if not frames:
+                    if state in states:self.report["warnings"].append({"code":"button_state_group_unresolved","node":name,"state":state})
+                    continue
+                sequence=[]
+                for frame in frames:
+                    data=self.resolver.resolve(cfg["Image"],frame["frame_index"],image_type)
+                    sequence.append({**frame,"uuid":data["uuid"] if data else None})
+                mapped[state]=sequence
+                if sequence[0]["uuid"]:component[field]={"__uuid__":sequence[0]["uuid"]}
+                if len(sequence)>1:self.report["warnings"].append({"code":"button_state_animation_required","node":name,"state":state})
+            for field in ("_N$normalColor","_N$pressedColor","_N$hoverColor","_N$disabledColor"):component[field]=_color(255,255,255)
+            for state,field in [("hover","hoverSprite"),("pressed","pressedSprite")]:
+                component[field]=component.get("_N$"+field)
+            self.visual_bindings[name]={"spriteStates":mapped,"targetNode":self.objects[self.sprite_targets.get(name,node_id)]["_name"],
+                "fontStates":{k:cfg[k] for k in ("NormalFont","MouseOverFont","MouseDownFont","DisableFont","UncheckFont","CheckFont") if k in cfg},
+                "sourceState":fact.get("state",{})}
+            if checked is not None:
+                self.visual_bindings[name]["targetState"] = dict(fact.get("state", {}), checked=checked)
+            for state,frames in states.items():
+                if state in mapped:continue
+                mapped[state]=[{**frame,"uuid":(data["uuid"] if (data:=self.resolver.resolve(cfg["Image"],frame["frame_index"],image_type)) else None)} for frame in frames]
+    def _toggle(self, name: str, node_id: int, cfg: dict | None = None) -> int:
+        component_id=self.add({"__type__": "cc.Toggle", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                         "_enabled": True, "_normalMaterial": None, "_grayMaterial": None, "duration": 0.1,
+                         "zoomScale": 0.9, "clickEvents": [], "_N$interactable": True,
+                         "_N$enableAutoGrayEffect": False, "_N$transition": 0, "transition": 0,
+                         "_N$normalColor": _color(255, 255, 255), "_N$pressedColor": _color(211, 211, 211),
+                         "pressedColor": _color(211, 211, 211), "_N$hoverColor": _color(255, 255, 255),
+                         "hoverColor": _color(255, 255, 255), "_N$disabledColor": _color(124, 124, 124),
+                         "_N$normalSprite": None, "_N$pressedSprite": None, "pressedSprite": None,
+                         "_N$hoverSprite": None, "hoverSprite": None, "_N$disabledSprite": None,
+                         "_N$target": {"__id__": node_id}, "_N$isChecked": False, "toggleGroup": None,
+                         "checkMark": None, "checkEvents": [], "_id": ""})
+        if self.visual_facts:
+            self.objects[component_id]["_N$isChecked"]=bool(self.visual_facts["nodes"].get(name,{}).get("state",{}).get("checked"))
+            self.objects[component_id]["_N$target"]={"__id__":self.sprite_targets.get(name,node_id)}
+            self._apply_button_visual(name,cfg or self.sections[name],component_id)
+        return component_id
+
+    def _toggle_index(self, name: str, node_id: int) -> int:
+        return self.add({"__type__": "cc.ToggleGroupIndex", "_name": "", "_objFlags": 0,
+                         "node": {"__id__": node_id}, "_enabled": True, "groupIndex": -1, "_id": ""})
+
+    def _editbox(self, name: str, node_id: int, cfg: dict[str, str]) -> tuple[list[int], list[int]]:
+        child_ids: dict[str, int] = {}
+        child_object_ids: list[int] = []
+        for child_name, active in (("BACKGROUND_SPRITE", True), ("TEXT_LABEL", False), ("PLACEHOLDER_LABEL", True)):
+            child = {"__type__": "cc.Node", "_name": child_name, "_objFlags": 0,
+                     "_migrationOrigin":{"kind":"internal","owner":name,"role":child_name},
+                     "_parent": {"__id__": node_id}, "_children": [], "_active": active, "_components": [],
+                     "_prefab": None, "_opacity": 255, "_color": _color(255, 255, 255),
+                     "_contentSize": _size(_num(cfg.get("Width")), _num(cfg.get("Height"))),
+                     "_anchorPoint": _vec2(0, 0.5), "_trs": _trs(0, 0), "_eulerAngles": _vec3(0, 0, 0),
+                     "_skewX": 0, "_skewY": 0, "_is3DNode": False, "_groupIndex": 0,
+                     "groupIndex": 0, "_id": ""}
+            cid = self.add(child)
+            child_object_ids.append(cid)
+            child_ids[child_name] = cid
+            if child_name == "BACKGROUND_SPRITE":
+                comp = self._sprite(name, cid, {"Image": cfg.get("Image", ""), "Frame": cfg.get("Frame", "-1"), "ImageType": "10"})
+            else:
+                label_cfg = dict(cfg)
+                if child_name == "PLACEHOLDER_LABEL":
+                    label_cfg["$Text"] = cfg.get("$Placeholder", "")
+                    label_cfg["OrgText"] = cfg.get("OrgPlaceholder", cfg.get("PlaceholderTableType", "0"))
+                comp = self._label(name, cid, label_cfg)
+            child["_components"] = ([{"__id__": comp}] if comp is not None else [])+[{"__id__":i} for i in self.text_effect_ids.get(cid,[])]
+            pref = self.add({"__type__": "cc.PrefabInfo", "root": {"__id__": 1}, "asset": {"__id__": 0},
+                             "fileId": _file_id(), "sync": False})
+            child["_prefab"] = {"__id__": pref}
+        edit = {"__type__": "cc.EditBox", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                "_enabled": True, "_string": cfg.get("$Text", ""), "returnType": 0,
+                "maxLength": _int(cfg.get("MaxLen"), -1), "_tabIndex": 0, "editingDidBegan": [],
+                "textChanged": [], "editingDidEnded": [], "editingReturn": [],
+                "_N$textLabel": {"__id__": child_ids["TEXT_LABEL"]},
+                "_N$placeholderLabel": {"__id__": child_ids["PLACEHOLDER_LABEL"]},
+                "_N$background": {"__id__": child_ids["BACKGROUND_SPRITE"]},
+                "_N$inputFlag": 0 if _bool(cfg.get("Password")) else 5,
+                "_N$inputMode": 2 if _int(cfg.get("Type"), 0) == 2 else (0 if _bool(cfg.get("MultiLine")) else 6),
+                "_N$stayOnTop": False, "_id": ""}
+        return [self.add(edit)], child_object_ids
+
+    def _scroll(self, name: str, node_id: int, cfg: dict[str, str]) -> list[int]:
+        content_id = None
+        scroll = {"__type__": "cc.ScrollView", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                  "_enabled": True, "horizontal": _bool(cfg.get("Horizontal")), "vertical": not _bool(cfg.get("Horizontal")),
+                  "inertia": True, "brake": 0.5, "elastic": True, "bounceDuration": 1,
+                  "showScrollBar": False, "barMarginFromBoundary": 10, "barMarginForLength": 10,
+                  "scrollEvents": [], "cancelInnerEvents": True, "bounceWhenNeeded": True,
+                  "whiteSwallowTouches": True, "_N$content": {"__id__": content_id} if content_id else None,
+                  "content": {"__id__": content_id} if content_id else None, "_id": ""}
+        return [self.add(scroll)]
+
+    def _component_for_node(self, component_ids: list[int], typ: str) -> int | None:
+        for component_id in component_ids:
+            if self.objects[component_id].get("__type__") == typ:
+                return component_id
+        return None
+
+    def _layout(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
+        horizontal = _bool(cfg.get("Horizontal"))
+        return self.add({"__type__": "cc.Layout", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                         "_enabled": True, "_layoutSize": _size(_num(cfg.get("Width")), _num(cfg.get("Height"))),
+                         "_resize": 1, "_N$layoutType": 1 if horizontal else 2,
+                         "_N$cellSize": _size(_num(cfg.get("CellWidth"), 40), _num(cfg.get("CellHeight"), 40)),
+                         "_N$startAxis": 0, "_N$paddingLeft": _num(cfg.get("PaddingLeft")),
+                         "_N$paddingRight": _num(cfg.get("PaddingRight")), "_N$paddingTop": _num(cfg.get("PaddingTop")),
+                         "_N$paddingBottom": _num(cfg.get("PaddingBottom")), "_N$spacingX": _num(cfg.get("SpacingX")),
+                         "_N$spacingY": _num(cfg.get("RowSpacing")), "_N$verticalDirection": 1,
+                         "_N$horizontalDirection": 0, "_N$affectedByScale": False, "_id": ""})
+
+    def _content_widget(self, name: str, node_id: int, parent_name: str, cfg: dict[str, str]) -> int:
+        target_id = self.node_ids.get(parent_name)
+        return self.add({"__type__": "cc.Widget", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                         "_enabled": True, "alignMode": 1, "_target": {"__id__": target_id} if target_id else None,
+                         "_alignFlags": 45, "_left": 0, "_right": 0, "_top": 0, "_bottom": 0,
+                         "_verticalCenter": 0, "_horizontalCenter": 0, "_isAbsLeft": True,
+                         "_isAbsRight": True, "_isAbsTop": True, "_isAbsBottom": True,
+                         "_isAbsHorizontalCenter": True, "_isAbsVerticalCenter": True,
+                         "_originalWidth": _num(cfg.get("Width")), "_originalHeight": _num(cfg.get("Height")), "_id": ""})
+
+    def _sfx(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
+        return self.add({"__type__": "cc.SFX", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                         "_enabled": True, "pssPath": cfg.get("SFXFile", cfg.get("SFX", "")),
+                         "loop": _bool(cfg.get("Loop")), "z": 0.5, "isPerspective": False, "_id": ""})
+
+    def _miniscene(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
+        return self.add({"__type__": "cc.MiniScene", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                         "_enabled": True, "frameMove": _bool(cfg.get("EnableFrameMove")), "_id": ""})
+
+    def _video(self, name: str, node_id: int) -> int:
+        return self.add({"__type__": "cc.VideoPlayer", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                         "_enabled": True, "_resourceType": 0, "_remoteURL": "", "_clip": None,
+                         "_volume": 1, "_mute": False, "_isFullscreen": False, "_N$isFullscreen": False,
+                         "_stayOnBottom": False, "videoPlayerEvent": [], "_N$keepAspectRatio": True, "_id": ""})
+
+    def _webview(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
+        return self.add({"__type__": "cc.WebView", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                         "_enabled": True, "_url": cfg.get("$URL", ""), "webviewEvents": [], "_id": ""})
+
+    def _mask(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
+        return self.add({"__type__": "cc.Mask", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                         "_enabled": True, "_materials": [{"__uuid__": SPRITE_MATERIAL_UUID}],
+                         "_spriteFrame": None, "_type": 0, "_segments": 64, "_N$alphaThreshold": 0.7,
+                         "_N$inverted": False, "_id": ""})
+
+    def _widget(self, name: str, node_id: int, parent_name: str | None, cfg: dict[str, str]) -> int | None:
+        if self.layout_facts:
+            # Effective snapshot is authoritative. Preserve responsive source constraints in layoutContract,
+            # rather than emitting an approximate Widget that would overwrite the computed geometry.
+            return None
+        args = cfg.get("AnchorArgs") or cfg.get("StretchAnchorArgs")
+        target_name = cfg.get("AnchorDst") or cfg.get("StretchAnchorDst")
+        if not args and not target_name:
+            return None
+        parts = [p.strip().upper() for p in (args or "").split(",")]
+        flags = 0
+        if parts:
+            flags |= ALIGN.get(parts[0], 0)
+        if len(parts) > 1:
+            flags |= ALIGN.get(parts[1], 0)
+        target = None
+        component_id = self.add({"__type__": "cc.Widget", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                         "_enabled": True, "alignMode": 1, "_target": target, "_alignFlags": flags,
+                         "_left": _num(parts[2]) if len(parts) > 2 else 0, "_right": 0,
+                         "_top": _num(parts[3]) if len(parts) > 3 else 0, "_bottom": 0,
+                         "_verticalCenter": 0, "_horizontalCenter": 0, "_isAbsLeft": True,
+                         "_isAbsRight": True, "_isAbsTop": True, "_isAbsBottom": True,
+                         "_isAbsHorizontalCenter": True, "_isAbsVerticalCenter": True,
+                         "_originalWidth": _num(cfg.get("Width")), "_originalHeight": _num(cfg.get("Height")), "_id": ""})
+        if target_name and target_name not in {"client", "parent", parent_name}:
+            self.pending_widgets.append((component_id, name, target_name))
+        return component_id
+
+    def _finalize_references(self) -> None:
+        for component_id, name, target_name in self.pending_widgets:
+            target = self.node_ids.get(target_name)
+            if target is None:
+                self.report["warnings"].append({"code": "widget_target_missing", "node": name, "target": target_name})
+            else:
+                self.objects[component_id]["_target"] = {"__id__": target}
+        for name, node_id in list(self.node_ids.items()):
+            cfg = self.sections.get(name, {})
+            scroll_ids = [r["__id__"] for r in self.objects[node_id]["_components"]
+                          if self.objects[r["__id__"]]["__type__"] == "cc.ScrollView"]
+            if not scroll_ids: continue
+            spec = self.scroll_specs.get(name, {})
+            links = {cfg[k] for k in ("ScrollHandle", "ScrollContainer") if cfg.get(k)}
+            content_name = spec.get("content")
+            if not content_name and len(links) == 1: content_name = next(iter(links))
+            if not content_name and not links and len(self.children.get(name, [])) == 1:
+                content_name = self.children[name][0]
+                self.report["warnings"].append({"code": "scroll_content_inferred", "node": name, "target": content_name})
+            content_id = self.node_ids.get(content_name)
+            if content_id is None or content_name not in self._subtree_names(name) or content_name == name:
+                self.report["warnings"].append({"code": "scroll_content_missing", "node": name, "target": content_name})
+                continue
+            for component_id in scroll_ids:
+                self.objects[component_id]["content"] = {"__id__": content_id}
+                self.objects[component_id]["_N$content"] = {"__id__": content_id}
+            content = self.objects[content_id]
+            if content.get("_parent") != {"__id__": node_id}:
+                self.report["warnings"].append({"code": "scroll_nested_viewport_review", "node": name, "content": content_name})
+            elif not self.layout_facts:
+                mask = self._mask(name, node_id, {})
+                self.objects[node_id]["_components"].append({"__id__": mask})
+            layout = spec.get("layout", "none")
+            if layout != "none":
+                if layout not in {"horizontal", "vertical"}: raise ValueError("unsupported explicit scroll layout")
+                layout_cfg = dict(self.sections[content_name]); layout_cfg["Horizontal"] = str(int(layout == "horizontal"))
+                component_id = self._layout(content_name, content_id, layout_cfg)
+                content["_components"].append({"__id__": component_id})
+
+    def build(self) -> list[dict[str, Any]]:
+        root = self.root_name
+        root_id = self._node(root, None, None)
+        self.objects[0]["data"] = {"__id__": root_id}
+        self._finalize_pages()
+        self._finalize_references()
+        if self.layout_facts:
+            for name in self.layout_facts["clipOwners"]:
+                node_id=self.node_ids.get(name)
+                if node_id is None:continue
+                node=self.objects[node_id]
+                types={self.objects[r["__id__"]]["__type__"] for r in node["_components"]}
+                if "cc.Mask" in types:continue
+                if types & {"cc.Sprite","cc.Label","cc.RichText"}:
+                    self.report["warnings"].append({"code":"clip_render_node_required","node":name})
+                    continue
+                node["_components"].append({"__id__":self._mask(name,node_id,{})})
+            # Source probes materialize hidden pages only to measure geometry. They must not
+            # overwrite the original default visibility, and parent blocking must stay inherited.
+            base={n["name"]:n for n in self.layout_facts["snapshots"][0].get("nodes",[])}
+            for name,node_id in self.node_ids.items():
+                visibility=base.get(name,{}).get("visibility",{})
+                if visibility.get("blockingAncestor")==name and visibility.get("paintEligible") is False:
+                    self.objects[node_id]["_active"]=False
+                elif visibility.get("paintEligible") is True:
+                    self.objects[node_id]["_active"]=True
+        self._apply_page_defaults()
+        return self.objects
+
+    def _apply_page_defaults(self) -> None:
+        """Override only bound page roots after source visibility has been restored."""
+        order = {}
+        def visit(node_id):
+            order[node_id] = len(order)
+            for child in self.objects[node_id].get("_children", []):
+                visit(child["__id__"])
+        visit(self.objects[0]["data"]["__id__"])
+
+        def belongs_to(name, owner):
+            current = self.sections.get(name, {}).get("._Parent")
+            while current in self.sections:
+                if current == owner: return True
+                if self.sections[current].get("._WndType") == "WndPageSet": return False
+                current = self.sections[current].get("._Parent")
+            return False
+
+        for owner, cfg in self.sections.items():
+            if cfg.get("._WndType") != "WndPageSet":
+                continue
+            pairs = self.page_groups.get(owner, [])
+            valid = []
+            for toggle, page in dict.fromkeys(pairs):
+                page_id, toggle_id = self.node_ids.get(page), self.node_ids.get(toggle)
+                component = next((ref["__id__"] for ref in self.objects[toggle_id].get("_components", [])
+                                  if self.objects[ref["__id__"]].get("__type__") == "cc.Toggle"), None) if toggle_id is not None else None
+                if (page_id not in order or component is None or self.sections.get(page, {}).get("._WndType") != "WndPage"
+                        or not belongs_to(page, owner) or not belongs_to(toggle, owner)):
+                    self.report["warnings"].append({"code": "page_default_binding_invalid", "pageSet": owner,
+                                                    "page": page, "toggle": toggle})
+                    continue
+                valid.append((toggle, page, page_id, component))
+            if not valid:
+                self.report["warnings"].append({"code": "page_default_no_resolved_pages", "pageSet": owner})
+                self.page_defaults.append({"pageSet": owner, "status": "skipped", "reason": "no_resolved_pages"})
+                continue
+            if len({v[0] for v in valid}) != len(valid) or len({v[1] for v in valid}) != len(valid):
+                self.report["warnings"].append({"code": "page_default_binding_ambiguous", "pageSet": owner})
+                self.page_defaults.append({"pageSet": owner, "status": "skipped", "reason": "ambiguous_bindings"})
+                continue
+            valid.sort(key=lambda pair: order[pair[2]])
+            chosen = valid[0][1]
+            source_active = [page for _, page, node_id, _ in valid if self.objects[node_id]["_active"]]
+            source_checked = [page for _, page, _, component in valid if self.objects[component]["_N$isChecked"]]
+            source_default = source_active[0] if len(source_active) == 1 else None
+            declared_default = (self.visual_facts or {}).get("nodes", {}).get(owner, {}).get("state", {}).get("activePage")
+            if declared_default in {pair[1] for pair in valid}: source_default = declared_default
+            adjusted = source_active != [chosen] or source_checked != [chosen]
+            for toggle, page, node_id, component in valid:
+                checked = page == chosen
+                self.objects[node_id]["_active"] = checked
+                self.objects[component]["_N$isChecked"] = checked
+                self._apply_button_visual(toggle, self.sections[toggle], component, checked=checked)
+                sprite_owner = self.sprite_targets.get(toggle, self.node_ids[toggle])
+                for ref in self.objects[sprite_owner].get("_components", []):
+                    sprite = self.objects[ref["__id__"]]
+                    if sprite.get("__type__") == "cc.Sprite" and self.visual_facts:
+                        sprite["_spriteFrame"] = self.objects[component].get("_N$normalSprite")
+            self.page_defaults.append({"pageSet": owner, "status": "applied", "defaultPage": chosen,
+                "treeOrder": [page for _, page, _, _ in valid], "sourceDefaultPage": source_default,
+                "sourceActivePages": source_active, "sourceCheckedPages": source_checked,
+                "expectedStateAdjustment": adjusted, "reason": "first_bound_page_in_node_tree"})
+
+    def _subtree_names(self, name: str) -> list[str]:
+        result = [name]
+        for child in self.children.get(name, []):
+            result.extend(self._subtree_names(child))
+        return result
+
+    def _finalize_pages(self) -> None:
+        for owner, page_pairs in self.page_groups.items():
+            owner_id = self.node_ids.get(owner)
+            if owner_id is None:
+                continue
+            self._finalize_page_group(owner_id, page_pairs)
+
+    def _finalize_page_group(self, owner_id: int, page_pairs: list[tuple[str, str]]) -> None:
+        toggle_group_id = self.add({"__type__": "cc.ToggleGroup", "_name": "", "_objFlags": 0,
+                                    "node": {"__id__": owner_id}, "_enabled": True,
+                                    "allowSwitchOff": False, "_id": ""})
+        self.objects[owner_id]["_components"].append({"__id__": toggle_group_id})
+        all_page_names = [page for _, page in page_pairs if page in self.sections]
+        for toggle_name, page_name in page_pairs:
+            toggle_id = self.node_ids.get(toggle_name)
+            page_id = self.node_ids.get(page_name)
+            if toggle_id is None or page_id is None:
+                self.report["warnings"].append({"code": "page_mapping_unresolved",
+                                                 "toggle": toggle_name, "page": page_name})
+                continue
+            # Descendants inherit visibility and retain their own active state.
+            activate = [{"__id__": page_id}]
+            deactivate = [{"__id__": self.node_ids[other]} for other in all_page_names
+                          if other != page_name and other in self.node_ids]
+            toggle_component = next((cid for cid in self.objects[toggle_id].get("_components", [])
+                                     if self.objects[cid["__id__"]].get("__type__") == "cc.Toggle"), None)
+            if toggle_component is None:
+                continue
+            obj = {"__type__": "cc.ToggleObject", "_name": "", "_objFlags": 0,
+                   "node": {"__id__": toggle_id}, "_enabled": True,
+                   "_toggle": {"__id__": toggle_component["__id__"]},
+                   "activateList": activate, "deactivateList": deactivate, "_id": ""}
+            object_id = self.add(obj)
+            self.objects[toggle_id]["_components"].append({"__id__": object_id})
+            toggle_obj = self.objects[toggle_component["__id__"]]
+            toggle_obj["toggleGroup"] = {"__id__": toggle_group_id}
+
+
+def _find_root(sections: OrderedDict[str, dict[str, str]], stem: str) -> str:
+    if stem in sections:
+        return stem
+    for name, cfg in sections.items():
+        parent = cfg.get("._Parent")
+        if cfg.get("._WndType") in {"WndFrame", "WndWindow"} and parent not in sections:
+            return name
+    return next(iter(sections))
+
+
+def _load_string_table(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    result: dict[str, str] = {}
+    for line in _read_gbk(path).splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and parts[0].strip():
+            result.setdefault(parts[0].strip(), parts[2].strip())
+    return result
+
+
+def _load_strings(client_root: Path, root_cfg: dict[str, str]) -> dict[str, str]:
+    strings = _load_string_table(client_root / "ui" / "Scheme" / "Case" / "string.txt")
+    local = root_cfg.get("StringTable", "").strip()
+    if local:
+        local_path = Path(local.replace("/", "\\"))
+        if not local_path.is_absolute():
+            local_path = client_root / local_path
+        strings.update(_load_string_table(local_path))
+    return strings
+
+
+def _load_numeric_ini(path: Path) -> dict[int, dict[str, str]]:
+    if not path.is_file():
+        return {}
+    return {int(name): cfg for name, cfg in parse_ini(path).items() if name.isdigit()}
+
+
+def _load_colors(path: Path) -> dict[str, tuple[int, int, int]]:
+    if not path.is_file():
+        return {"white": (240, 240, 240), "black": (0, 0, 0)}
+    result: dict[str, tuple[int, int, int]] = {}
+    for raw in _read_gbk(path).splitlines():
+        parts = raw.strip().split("\t")
+        if len(parts) >= 4:
+            try:
+                result[parts[0]] = (int(parts[1]), int(parts[2]), int(parts[3]))
+            except ValueError:
+                pass
+    result.setdefault("white", (240, 240, 240))
+    result.setdefault("black", (0, 0, 0))
+    return result
+
+
+def _write_json(path: Path, data: Any) -> None:
+    write_json(path, data)
+
+
+def create_migration_plan(options: ConversionOptions, audit: dict, decisions: dict | None = None, *, automatic=False, preserve_hierarchy=False) -> dict:
+    from .planning import check_snapshot, simplify, symbolic_plan, logical_identity
+    options = options.resolve()
+    decisions = decisions or {}
+    auto_review = None
+    if automatic:
+        if decisions:
+            raise ValueError('automatic planning cannot be combined with explicit decisions')
+        from .automatic import automatic_decisions, automatic_scrolls
+        scrolls, scroll_review = automatic_scrolls(audit)
+        decisions = {'scrolls': scrolls}
+    allowed_decisions = {"collapseHandles", "buttonBackgrounds", "buttonLabels", "scrolls"}
+    if set(decisions) - allowed_decisions: raise ValueError("unknown decision fields")
+    if audit.get("kind") != "ini-migration-audit": raise ValueError("invalid audit kind")
+    if Path(audit["input"]).resolve() != options.ini_path: raise ValueError("audit input mismatch")
+    inputs = [{"path": audit["input"], "sha256": audit["sha256"]}, *audit["lua"]["files"]]
+    check_snapshot(inputs)
+    graph = audit["graph"]
+    if graph["cycles"] or graph["missingParents"] or len(graph["roots"]) != 1:
+        raise ValueError("source must have one root and no missing parents/cycles; review audit first")
+    sections = OrderedDict(audit["sections"])
+    layout = audit["layout"]
+    visual = audit["visual"]
+    root = graph["roots"][0]
+    report = {"warnings": [], "errors": [], "resources": []}
+    for name, spec in decisions.get("scrolls", {}).items():
+        if name not in sections or sections[name].get("._WndType") not in {"WndScroll", "WndList", "WndTreeList", "WndFlexContainer"}:
+            raise ValueError(f"unknown scroll decision: {name}")
+        if set(spec) - {"content", "layout", "reason", "structure", "dataMode", "scrollDriver", "virtualization"}:
+            raise ValueError("unknown scroll decision fields")
+        if spec.get("content") not in sections: raise ValueError(f"unknown scroll content: {name}")
+        if not spec.get("reason"): raise ValueError("scroll decision requires evidence/reason")
+    if options.prepare_resources:
+        raise ValueError("prepare resources separately before creating a read-only plan")
+    elem = options.client_root / "ui" / "Scheme" / "Elem"
+    resource_paths = [elem / "Font.ini", elem / "fontlist.ini", elem / "Color.txt",
+                      options.client_root / "ui" / "Scheme" / "Case" / "string.txt"]
+    local_table = sections[root].get("StringTable")
+    if local_table:
+        table = Path(local_table.replace("\\", "/"))
+        resource_paths.append(table if table.is_absolute() else options.client_root / table)
+    resources = [{"path": str(p.resolve()), "sha256": sha256(p)} for p in resource_paths if p.is_file()]
+    for p in resource_paths:
+        if not p.is_file(): report["warnings"].append({"code": "resource_input_missing", "path": str(p)})
+    resolver = AtlasResolver(options, report)
+    builder = PrefabBuilder(root, sections, report, resolver, _load_strings(options.client_root, sections[root]),
+        _load_numeric_ini(elem / "Font.ini"), _load_numeric_ini(elem / "fontlist.ini"),
+        _load_colors(elem / "Color.txt"), decisions.get("scrolls", {}), options.font_uuid, layout, visual, options.visual_assets)
+    objects = builder.build()
+    control_properties = {name: {"sourceType": cfg["._WndType"], "attributes": cfg}
+                          for name,cfg in sections.items() if cfg.get("._WndType") in {"WndButton", "WndCheckBox"}}
+    for name, props in control_properties.items():
+        cfg = props["attributes"]
+        if not options.visual_assets and any(k in cfg for k in ("NormalGroup", "MouseOverGroup", "MouseDownGroup", "DisableGroup")):
+            report["warnings"].append({"code": "button_state_mapping_partial", "section": name,
+                "reason": "source group/frame state semantics retained in controlProperties; target mapping requires review"})
+    if len(builder.node_ids) != len(sections): raise ValueError("source sections were omitted from output")
+    runtime_keys = {"DataBinding", "ExportToLua", "RefPath", "RefNode", "AreaFile", "MousePenetrable",
+                    "FollowMouse", "FollowMouseOffset", "EnableClearZ", "PopupMethod", "StateCount", "ViewMutexKey"}
+    supported = {"WndFrame", "WndWindow", "WndContainer", "Handle", "Image", "Text", "WndButton", "WndCheckBox",
+                 "WndPage", "WndPageSet", "WndEdit", "WndScroll", "WndList", "WndTreeList", "WndFlexContainer", "Mask", "WndMask"}
+    for name,cfg in sections.items():
+        for key in sorted(runtime_keys & set(cfg)):
+            report["warnings"].append({"code": "runtime_field_partial", "section": name, "field": key})
+        if cfg.get("._WndType") not in supported:
+            report["warnings"].append({"code": "runtime_semantics_partial", "section": name, "type": cfg.get("._WndType")})
+    if options.visual_assets:
+        resources.extend(options.visual_assets["inputs"])
+        resources.extend(options.visual_assets.get("outputs", []))
+        for entry in options.visual_assets["fonts"].values():
+            for path in (Path(entry["path"]),Path(entry["path"]+".meta")):
+                resources.append({"path":str(path),"sha256":sha256(path)})
+        report["warnings"].extend(options.visual_assets["unknowns"])
+    if automatic:
+        selected, auto_review = automatic_decisions(objects, audit, preserve_hierarchy=preserve_hierarchy)
+        decisions.update(selected)
+        auto_review['scrolls'] = scroll_review
+    objects, changes, bindings = simplify(objects, audit, decisions)
+    source_identity=logical_identity(options.identity_namespace,options.ini_path,options.client_root)
+    graph_plan = symbolic_plan(objects, source_identity)
+    resources.extend({"path": path, "sha256": digest} for path,digest in report.get("resourceInputs", {}).items())
+    check_snapshot(inputs); check_snapshot(resources)
+    tools = verify_tools()
+    if not tools["ok"]: raise ValueError("bundled tool hash mismatch")
+    required = bool(audit["lua"]["evidence"] or audit["scrolls"])
+    if audit["lua"]["coverage"] != "complete":
+        report["warnings"].append({"code": "lua_analysis_partial", "unknowns": audit["lua"]["unknowns"]})
+    adapter = {"required": required, "status": "needs_implementation" if required else "not_identified",
+               "luaEvidence": audit["lua"]["evidence"], "scrolls": audit["scrolls"],
+               "bindings": bindings, "unknowns": audit["lua"]["unknowns"],
+               "targetRuntimeVerified": False}
+    return {"kind": "ini-migration-plan", "inputs": inputs, "resources": resources,
+            "toolHashes": {r["path"]:r["actual"] for r in tools["files"]}, "decisions": decisions, "automaticReview": auto_review,
+            "graphPlan": graph_plan, "simplifications": changes, "bindings": bindings, "controlProperties": control_properties,
+            "warnings": report["warnings"], "adapterContract": adapter,
+            "sourceIdentity":source_identity,"sourceNodeCount": len(sections), "targetNodeCount": len(graph_plan["nodes"]),
+            "layoutContract":layout,"visualBindings":builder.visual_bindings,"visualFacts":visual,"pageDefaults":builder.page_defaults,"fontStyles":(options.visual_assets or {}).get("fontStyles",{})}
+
+
+def convert_ini(options: ConversionOptions) -> ConversionResult:
+    from .audit import audit_ini
+    from .planning import execute_plan
+    options = options.resolve()
+    prefab_path = options.prefab_root / (options.ini_path.stem + ".prefab")
+    report_path = options.report_path
+    if prefab_path.exists() or prefab_path.with_suffix(".prefab.meta").exists():
+        raise FileExistsError(prefab_path)
+    resource_report = None
+    if options.prepare_resources:
+        report = {"warnings": [], "errors": [], "resources": []}
+        prepare_atlases(options, parse_ini(options.ini_path), report)
+        resource_report = report
+        options.prepare_resources = False
+    audit = audit_ini(options.ini_path)
+    plan = create_migration_plan(options, audit)
+    if resource_report is not None:
+        plan["resourcePreparation"] = resource_report
+        plan["warnings"].extend(resource_report["warnings"])
+    plan_path = report_path.with_suffix(".plan.json")
+    write_json(plan_path, plan)
+    report = execute_plan(plan, prefab_path, report_path)
+    return ConversionResult(report["ok"], prefab_path, report_path, report)
