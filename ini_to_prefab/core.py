@@ -325,6 +325,7 @@ class PrefabBuilder:
         self.component_ids: dict[tuple[str, str], int] = {}
         self.children: dict[str, list[str]] = defaultdict(list)
         self.page_defaults: list[dict] = []
+        self.runtime_assets: list[dict] = []
         self.page_groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for owner, cfg in sections.items():
             for key, value in cfg.items():
@@ -408,7 +409,7 @@ class PrefabBuilder:
             record=self.visual_assets["images"].get(path_key(resource["resolvedPath"])) if resource.get("resolvedPath") else None
             if record and resource.get("kind")=="icon" and resource.get("status")=="resolved":
                 sprite_cfg=dict(cfg,Image=record["rawPath"],Frame=str(resource["selectedFrame"]))
-        if typ in {"Image", "WndButton", "WndCheckBox"} or (typ=="Box" and sprite_cfg is not cfg):
+        if typ in {"Image", "Animate", "WndButton", "WndCheckBox"} or (typ=="Box" and sprite_cfg is not cfg):
             sprite = self._sprite(name, node_id, sprite_cfg)
             if sprite is not None:
                 component_ids.append(sprite)
@@ -460,6 +461,10 @@ class PrefabBuilder:
         image_type=_int(str(resource.get("imageType",cfg.get("ImageType","0"))))
         states=self._visual_states(name,cfg)
         if states.get("normal"):frame=states["normal"][0]["frame_index"]
+        if cfg.get("._WndType") == "Animate":
+            self.visual_bindings[name] = {"defaultFrames": states.get("normal", []), "playbackImplemented": False}
+            self.report["warnings"].append({"code": "animate_static_frame_only", "node": name,
+                "reason": "Default frame is rendered; animation timing and playback require runtime adaptation"})
         data = (self.resolver.resolve(image,frame,image_type) if self.visual_facts else self.resolver.resolve(image,frame)) if image and frame>=0 else None
         owner_id=node_id
         # A distinct background paint rectangle needs an internal renderer, while the original node keeps the hit rectangle.
@@ -579,7 +584,7 @@ class PrefabBuilder:
     def _button(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
         component_id=self.add({"__type__": "cc.Button", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
                          "_enabled": True, "_normalMaterial": None, "_grayMaterial": None, "duration": 0.1,
-                         "zoomScale": 1, "clickEvents": [], "_N$interactable": True,
+                         "zoomScale": 1, "clickEvents": [], "_N$interactable": self._interactable(name, cfg, "ButtonDisable"),
                          "_N$enableAutoGrayEffect": False, "_N$transition": 2, "transition": 2,
                          "_N$normalColor": _color(230, 230, 230), "_N$pressedColor": _color(200, 200, 200),
                          "_N$hoverColor": _color(255, 255, 255), "_N$disabledColor": _color(120, 120, 120, 200),
@@ -588,6 +593,10 @@ class PrefabBuilder:
                          "_N$target": {"__id__": self.sprite_targets.get(name,node_id)}, "_id": ""})
         self._apply_button_visual(name,cfg,component_id)
         return component_id
+
+    def _interactable(self, name: str, cfg: dict, key: str) -> bool:
+        state = (self.visual_facts or {}).get("nodes", {}).get(name, {}).get("state", {})
+        return not (_bool(cfg.get(key)) or _bool(cfg.get("Disable")) or bool(state.get("disabled", False)))
 
     def _apply_button_visual(self,name: str,cfg: dict,component_id: int, checked: bool | None = None) -> None:
         node_id=self.node_ids[name]
@@ -625,19 +634,20 @@ class PrefabBuilder:
                 if state in mapped:continue
                 mapped[state]=[{**frame,"uuid":(data["uuid"] if (data:=self.resolver.resolve(cfg["Image"],frame["frame_index"],image_type)) else None)} for frame in frames]
     def _toggle(self, name: str, node_id: int, cfg: dict | None = None) -> int:
+        cfg = cfg or self.sections[name]
         component_id=self.add({"__type__": "cc.Toggle", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
                          "_enabled": True, "_normalMaterial": None, "_grayMaterial": None, "duration": 0.1,
-                         "zoomScale": 0.9, "clickEvents": [], "_N$interactable": True,
+                         "zoomScale": 0.9, "clickEvents": [], "_N$interactable": self._interactable(name, cfg, "DisableCheck"),
                          "_N$enableAutoGrayEffect": False, "_N$transition": 0, "transition": 0,
                          "_N$normalColor": _color(255, 255, 255), "_N$pressedColor": _color(211, 211, 211),
                          "pressedColor": _color(211, 211, 211), "_N$hoverColor": _color(255, 255, 255),
                          "hoverColor": _color(255, 255, 255), "_N$disabledColor": _color(124, 124, 124),
                          "_N$normalSprite": None, "_N$pressedSprite": None, "pressedSprite": None,
                          "_N$hoverSprite": None, "hoverSprite": None, "_N$disabledSprite": None,
-                         "_N$target": {"__id__": node_id}, "_N$isChecked": False, "toggleGroup": None,
+                         "_N$target": {"__id__": node_id}, "_N$isChecked": _bool(cfg.get("CheckedWhenCreate")), "toggleGroup": None,
                          "checkMark": None, "checkEvents": [], "_id": ""})
         if self.visual_facts:
-            self.objects[component_id]["_N$isChecked"]=bool(self.visual_facts["nodes"].get(name,{}).get("state",{}).get("checked"))
+            self.objects[component_id]["_N$isChecked"]=bool(self.visual_facts["nodes"].get(name,{}).get("state",{}).get("checked", _bool(cfg.get("CheckedWhenCreate"))))
             self.objects[component_id]["_N$target"]={"__id__":self.sprite_targets.get(name,node_id)}
             self._apply_button_visual(name,cfg or self.sections[name],component_id)
         return component_id
@@ -645,6 +655,47 @@ class PrefabBuilder:
     def _toggle_index(self, name: str, node_id: int) -> int:
         return self.add({"__type__": "cc.ToggleGroupIndex", "_name": "", "_objFlags": 0,
                          "node": {"__id__": node_id}, "_enabled": True, "groupIndex": -1, "_id": ""})
+
+    def _finalize_toggle_visuals(self) -> None:
+        from .runtime_assets import toggle_asset
+        from .visual import resource_frames
+        for name, node_id in self.node_ids.items():
+            cfg = self.sections[name]
+            if cfg.get('._WndType') != 'WndCheckBox' or not cfg.get('Image'): continue
+            node = self.objects[node_id]
+            toggle_id = next(r['__id__'] for r in node['_components']
+                             if self.objects[r['__id__']]['__type__'] == 'cc.Toggle')
+            record = next((v for v in self.visual_assets['images'].values()
+                           if v['rawPath'].casefold() == cfg['Image'].casefold()), {})
+            groups = {int(k): v for k, v in record.get('groups', {}).items()}
+            fact = (self.visual_facts or {}).get('nodes', {}).get(name, {})
+            image_type = int(fact.get('resource', {}).get('imageType', cfg.get('ImageType', 0)))
+            variants = []
+            for checked in (False, True):
+                states = resource_frames(cfg, dict(fact, state={'checked': checked, 'disabled': False}), groups)
+                prefix = 'checked' if checked else 'unchecked'
+                normal = states.get(prefix, states.get('normal', []))
+                sequences = [normal, states.get('hover_' + prefix, states.get('hover', normal)),
+                             states.get('pressed', normal), states.get(prefix + '_disabled', states.get('disabled', normal))]
+                frames = []
+                for sequence in sequences:
+                    data = self.resolver.resolve(cfg['Image'], sequence[0]['frame_index'], image_type) if sequence else None
+                    frames.append({'__uuid__': data['uuid']} if data else None)
+                if frames[0] is None: break
+                variants.append([frame or frames[0] for frame in frames])
+            if len(variants) != 2:
+                self.report['warnings'].append({'code': 'toggle_visual_states_unresolved', 'node': name,
+                    'reason': 'Both checked and unchecked default frames are required for runtime switching'})
+                continue
+            asset = toggle_asset()
+            if not self.runtime_assets: self.runtime_assets.append(asset)
+            component = self.add({'__type__': asset['classId'], '_name': '', '_objFlags': 0,
+                'node': {'__id__': node_id}, '_enabled': True, '_id': '',
+                'toggle': {'__id__': toggle_id}, 'uncheckedFrames': variants[0], 'checkedFrames': variants[1]})
+            node['_components'].append({'__id__': component})
+            self.visual_bindings.setdefault(name, {})['toggleVisualAdapter'] = {
+                'script': asset['path'], 'uncheckedFrames': variants[0], 'checkedFrames': variants[1],
+                'runtimeVerified': False}
 
     def _editbox(self, name: str, node_id: int, cfg: dict[str, str]) -> tuple[list[int], list[int]]:
         child_ids: dict[str, int] = {}
@@ -719,7 +770,7 @@ class PrefabBuilder:
         if cell_height is None:
             cell_height = _num(cfg.get("CellHeight"), 40)
         return self.add({"__type__": "cc.Layout", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
-                         "_enabled": True, "_layoutSize": _size(_num(cfg.get("Width")), _num(cfg.get("Height"))),
+                         "_enabled": True, "_layoutSize": copy.deepcopy(self.objects[node_id]["_contentSize"]),
                          "_resize": resize, "_N$layoutType": layout_type,
                          "_N$cellSize": _size(cell_width, cell_height),
                          "_N$startAxis": start_axis, "_N$paddingLeft": _num(cfg.get("PaddingLeft")),
@@ -744,21 +795,22 @@ class PrefabBuilder:
     def _auto_layout(self, name: str, node_id: int, cfg: dict[str, str]) -> int | None:
         """Emit the closest native Cocos Layout for legacy flow containers.
 
-        The source renderer already supplied the effective stableRect, so the
-        serialized node transforms remain authoritative for the initial state.
-        Layout is still emitted for runtime refreshes and its unsupported source
-        semantics are recorded as review warnings.
+        Preserve the source stableRect in serialized node transforms. Enabled
+        Layout can overwrite these at refresh; generation reports those changes.
         """
         typ = cfg.get("._WndType", "")
         if typ == "Handle":
             handle_type = _int(cfg.get("HandleType"))
             if handle_type == 0:
                 return None
+            if not _bool(cfg.get('IgnoreInvisibleChild')):
+                self._layout_warning(name, typ, ['IgnoreInvisibleChild'],
+                    'Source may reserve hidden item space; native Layout skips inactive children')
             if handle_type == 5:
                 layout_type = 2
                 start_axis = 0
                 vertical_direction = 1
-                unsupported = [key for key in ("HAlign", "VAlign", "ContentVAlign") if _int(cfg.get(key))]
+                unsupported = ['HandleType=5'] + [key for key in ("HAlign", "VAlign", "ContentVAlign") if _int(cfg.get(key))]
                 if _int(cfg.get("RowReverse")):
                     unsupported.append("RowReverse")
                 if cfg.get("RowSpacing") and _num(cfg.get("RowSpacing")):
@@ -780,6 +832,8 @@ class PrefabBuilder:
                 unsupported.extend(key for key in ("MinRowHeight", "MaxRowHeight") if _num(cfg.get(key)))
             if handle_type == 6:
                 unsupported.append("HandleType=6")
+            if handle_type in {1, 2, 3, 4}:
+                unsupported.append('HandleType row-height rules')
             if handle_type not in {1, 2, 3, 4, 6}:
                 unsupported.append("HandleType")
             self._layout_warning(name, typ, unsupported,
@@ -855,9 +909,14 @@ class PrefabBuilder:
 
     def _widget(self, name: str, node_id: int, parent_name: str | None, cfg: dict[str, str]) -> int | None:
         if self.layout_facts:
-            # Effective snapshot is authoritative. Preserve responsive source constraints in layoutContract,
-            # rather than emitting an approximate Widget that would overwrite the computed geometry.
-            return None
+            from .responsive import parent_widget
+            attrs, reason = parent_widget(name, parent_name, self.sections, self.layout_facts)
+            if reason:
+                self.report["warnings"].append({"code": "anchor_mapping_partial", "node": name, "reason": reason})
+            if attrs is None: return None
+            return self.add({"__type__": "cc.Widget", "_name": "", "_objFlags": 0,
+                "node": {"__id__": node_id}, "_enabled": True, "_target": {"__id__": self.node_ids[parent_name]},
+                "alignMode": 2, "_id": "", **attrs})
         args = cfg.get("AnchorArgs") or cfg.get("StretchAnchorArgs")
         target_name = cfg.get("AnchorDst") or cfg.get("StretchAnchorDst")
         if not args and not target_name:
@@ -918,7 +977,14 @@ class PrefabBuilder:
                 if layout not in {"horizontal", "vertical"}: raise ValueError("unsupported explicit scroll layout")
                 layout_cfg = dict(self.sections[content_name]); layout_cfg["Horizontal"] = str(int(layout == "horizontal"))
                 component_id = self._layout(content_name, content_id, layout_cfg)
-                content["_components"].append({"__id__": component_id})
+                existing = next((r["__id__"] for r in content["_components"]
+                                 if self.objects[r["__id__"]].get("__type__") == "cc.Layout"), None)
+                if existing is None:
+                    content["_components"].append({"__id__": component_id})
+                else:
+                    self.objects[existing] = self.objects.pop()
+                    self.report["warnings"].append({"code": "layout_explicit_override", "node": content_name,
+                        "scroll": name, "layout": layout, "reason": "Explicit scroll layout replaces source Layout"})
 
     def build(self) -> list[dict[str, Any]]:
         root = self.root_name
@@ -947,6 +1013,7 @@ class PrefabBuilder:
                 elif visibility.get("paintEligible") is True:
                     self.objects[node_id]["_active"]=not _bool(self.sections[name].get("LockShowAndHide"))
         self._apply_page_defaults()
+        self._finalize_toggle_visuals()
         return self.objects
 
     def _apply_page_defaults(self) -> None:
@@ -1172,7 +1239,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     if len(builder.node_ids) != len(sections): raise ValueError("source sections were omitted from output")
     runtime_keys = {"DataBinding", "ExportToLua", "RefPath", "RefNode", "AreaFile", "MousePenetrable",
                     "FollowMouse", "FollowMouseOffset", "EnableClearZ", "PopupMethod", "StateCount", "ViewMutexKey"}
-    supported = {"WndFrame", "WndWindow", "WndContainer", "Handle", "Image", "Text", "WndButton", "WndCheckBox",
+    supported = {"WndFrame", "WndWindow", "WndContainer", "Handle", "Image", "Animate", "Text", "WndButton", "WndCheckBox",
                  "WndPage", "WndPageSet", "WndEdit", "WndScroll", "WndList", "WndTreeList", "WndFlexContainer", "Mask", "WndMask"}
     for name,cfg in sections.items():
         for key in sorted(runtime_keys & set(cfg)):
@@ -1207,6 +1274,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     return {"kind": "ini-migration-plan", "inputs": inputs, "resources": resources,
             "toolHashes": {r["path"]:r["actual"] for r in tools["files"]}, "decisions": decisions, "automaticReview": auto_review,
             "graphPlan": graph_plan, "simplifications": changes, "bindings": bindings, "controlProperties": control_properties,
+            "runtimeAssets": builder.runtime_assets,
             "warnings": report["warnings"], "adapterContract": adapter,
             "sourceIdentity":source_identity,"sourceNodeCount": len(sections), "targetNodeCount": len(graph_plan["nodes"]),
             "layoutContract":layout,"visualBindings":builder.visual_bindings,"visualFacts":visual,"pageDefaults":builder.page_defaults,"fontStyles":(options.visual_assets or {}).get("fontStyles",{})}

@@ -4,6 +4,52 @@ from pathlib import Path
 from .toolkit import call_json, sha256, write_json
 
 
+def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
+    """Compare serialized geometry after simplification with evaluated geometry.
+
+    This is a static preview check, not a claim of Creator runtime acceptance.
+    Hidden branches are reported as unmeasured; they are not silently activated.
+    """
+    if not any(c['type'] in {'cc.Layout', 'cc.Widget'} for c in graph['components']):
+        return {'status': 'not_needed', 'checked': 0, 'differences': [], 'skipped': []}
+    from .workspace import ascii_path
+    prefab = prefab.resolve()
+    assets = next((p for p in prefab.parents if p.name.lower() == 'assets'), None)
+    root = assets.parent if assets else prefab.parent
+    with ascii_path(root) as mapped:
+        state = call_json('prefab_render', 'state', mapped / prefab.relative_to(root))
+    # A path plus occurrence disambiguates equal sibling names in source/internal nodes.
+    actual = {(n['path'], n.get('pathOccurrence', 0)): n for n in state['nodes']}
+    paths, occurrences = {}, {}
+    checked, differences, skipped = 0, [], []
+    for node in graph['nodes']:
+        path = paths[node['parent']] + '/' + node['name'] if node['parent'] else node['name']
+        paths[node['key']] = path
+        occurrence = occurrences.get(path, 0)
+        occurrences[path] = occurrence + 1
+        target = actual.get((path, occurrence))
+        if target is None:
+            differences.append({'node': node['name'], 'key': node['key'], 'reason': 'missing_target'})
+            continue
+        if not target.get('activeInHierarchy', True):
+            skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'inactive_branch'})
+            continue
+        attrs = node['attrs']
+        size = attrs.get('_contentSize', {})
+        xy = attrs.get('_trs', {}).get('array', [0, 0])[:2]
+        expected = [size.get('width', 0), size.get('height', 0), *xy]
+        after = [target['contentSize']['width'], target['contentSize']['height'],
+                 target['position']['x'], target['position']['y']]
+        delta = [a - b for a, b in zip(after, expected)]
+        checked += 1
+        if any(abs(d) > 1e-6 for d in delta):
+            differences.append({'node': node['name'], 'key': node['key'], 'path': path,
+                                'beforeWHXY': expected, 'afterWHXY': after, 'deltaWHXY': delta})
+    return {'status': 'needs_review' if differences else 'matched', 'checked': checked,
+            'differences': differences, 'skipped': skipped, 'runtimeVerified': False,
+            'basis': 'serialized_graph_vs_prefab_render_after_layout'}
+
+
 def validate_renders(ini: Path, prefab: Path, output_root: Path, *, canvas: tuple[int, int],
                      mode: str, reference_origin=None, candidate_origin=None) -> dict:
     from verify_render import compare_images

@@ -62,6 +62,8 @@ def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[di
             raise ValueError(f'{name}: root, component, or visibility semantics prevent folding')
         structural_only(node_id)
         parent_id = node['_parent']['__id__']; parent = objects[parent_id]
+        if any(objects[r['__id__']].get('__type__') == 'cc.Layout' for r in parent['_components']):
+            raise ValueError(f'{name}: parent Layout requires the original child boundary')
         # A pure Handle may translate its children; folding preserves their world transforms.
         trs = node['_trs']['array']
         if trs[3:] != [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0] or node.get('_skewX', 0) or node.get('_skewY', 0):
@@ -213,6 +215,8 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
     protected = {Path(r['path']).resolve() for r in plan['inputs'] + plan.get('resources', [])}
     if report_path.resolve() in protected | {output, output.with_suffix('.prefab.meta')}: raise ValueError('report path conflicts with output or source')
     if report_path.suffix.lower() != '.json': raise ValueError('report must use .json')
+    from .runtime_assets import materialize_runtime_assets
+    runtime_files = materialize_runtime_assets(plan.get('runtimeAssets', []), output, dry_run=dry_run)
     if not dry_run: output.parent.mkdir(parents=True, exist_ok=True)
     args = ['create', str(output), '--plan', '-', '--force', '--allow-unknown']
     if dry_run: args.append('--dry-run')
@@ -223,12 +227,28 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
     except RuntimeError as exc:
         validation_error = str(exc)
         validation = {'ok': False, 'error': validation_error}
-    report = {'ok': validation_error is None, 'kind': 'ini-migration-result', 'output': str(output), 'dryRun': dry_run,
+    warnings = list(plan['warnings'])
+    refresh = {'status': 'not_computed'}
+    refresh_error = None
+    if not dry_run and validation_error is None:
+        from .validation import inspect_layout_refresh
+        try:
+            refresh = inspect_layout_refresh(output, plan['graphPlan'])
+        except (RuntimeError, OSError, ValueError) as exc:
+            refresh_error = str(exc)
+            refresh = {'status': 'failed', 'error': refresh_error}
+        if refresh.get('differences'):
+            warnings.append({'code': 'layout_refresh_changes_geometry', 'count': len(refresh['differences']),
+                             'reason': 'See layoutRefresh for node-level position and size changes'})
+    report = {'ok': validation_error is None and refresh_error is None, 'kind': 'ini-migration-result', 'output': str(output), 'dryRun': dry_run,
+        'layoutRefresh': refresh, 'runtimeAssets': runtime_files,
         'generation': result, 'validation': validation, 'simplifications': plan['simplifications'],
-        'pageDefaults': plan.get('pageDefaults', []), 'bindings': plan['bindings'], 'layoutContract':plan.get('layoutContract'), 'visualBindings':plan.get('visualBindings',{}), 'controlProperties': plan.get('controlProperties', {}), 'warnings': plan['warnings'], 'adapterContract': plan['adapterContract'],
+        'pageDefaults': plan.get('pageDefaults', []), 'bindings': plan['bindings'], 'layoutContract':plan.get('layoutContract'), 'visualBindings':plan.get('visualBindings',{}), 'controlProperties': plan.get('controlProperties', {}), 'warnings': warnings, 'adapterContract': plan['adapterContract'],
         'stages': {'generation': 'checked' if dry_run else 'success',
                    'structuralValidation': 'not_computed' if dry_run else ('failed' if validation_error else 'success'),
+                   'layoutRefresh': refresh['status'],
                    'visualValidation': 'not_computed', 'runtimeValidation': 'not_computed'},
-        'status': 'failed' if validation_error else ('needs_review' if plan['warnings'] or plan['adapterContract']['required'] else 'static_generated')}
+        'status': 'failed' if validation_error or refresh_error else ('needs_review' if warnings or plan['adapterContract']['required'] else 'static_generated')}
+    if refresh_error: report['error'] = 'Layout refresh validation failed: ' + refresh_error
     if not dry_run: write_report(report_path, report, store=report_store)
     return report

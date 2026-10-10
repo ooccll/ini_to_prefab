@@ -61,6 +61,18 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 布局使用源工具的 final stableRect，隐藏分支和分页补查保留独立状态快照；未得到最终矩形的节点单独记录，不用预排冒充最终布局。文本、字体、描边、阴影、按钮状态组、九宫边距和单图按源事实映射。动态约束保存为 layoutContract，未完成的运行时行为仍标记 needs_review。
 
+**布局与交互适配：** Handle/WndContainer 自动布局生成 `cc.Layout`。显式滚动 content 布局覆盖同节点的自动 Layout，并记录 `layout_explicit_override`；自动简化保留 Layout 的直接子 Handle，避免改变排版单位。固定尺寸不会阻止 Layout 重排位置。生成报告及一键结果中的 `layoutRefresh` 比较最终序列化图与 `prefab_render` 刷新后的宽、高、X、Y，逐节点记录变化；隐藏分支记为 skipped，不宣称已验证。发现变化保留候选并标记 needs_review，检查执行失败则阻止一键发布。旧行高、对齐和隐藏项占位规则仍有近似映射，详见节点告警。
+
+有最终矩形证据时，直接父级、相同锚点的 `AnchorArgs` 可生成持续对齐的 Widget；支持匹配该锚点的父级宽高拉伸。声明关系必须与已测矩形一致；跨节点、client 锚点、不完整关系、父自动布局和尺寸控制冲突保留静态结果并告警。Widget 使用向下为正的源 Y 偏移换算，不将两个锚点标志简单叠加。
+
+`ButtonDisable`、`DisableCheck`、窗口 `Disable` 及源测量禁用状态影响 Button/Toggle 的 interactable；没有视觉测量时也读取 `CheckedWhenCreate`。Animate 现在生成默认帧 Sprite，并保留帧序列证据；播放、计时与循环尚未实现，报告 `animate_static_frame_only`。
+
+具有可解析选中/未选中图片的复选框会额外生成 `LegacyToggleVisual` 脚本组件，按状态更新 Toggle 的默认、悬停、按下、禁用图片；缺失的非默认图片退回该状态默认图。它不改变交互开关或分页显隐，不依赖本项目引擎启动时会清空的 checkMark。状态组只使用首帧，多帧动画、切换动画及字体状态仍需后续适配。脚本会响应 toggle 事件，并在 lateUpdate 检查未发事件的选中状态变化。
+
+脚本与 meta 随生成结果写入 `assets/Scripts/IniToPrefab/`，文件名、UUID 和脚本类 ID 由内容确定；一键模式纳入既有事务发布、冲突检查和回滚。独立 `run/convert` 带脚本时要求输出位于 Creator assets 内；dry-run 不写文件，同内容脚本复用，已有文件内容或 UUID 冲突时停止。脚本适用于 Creator 2.4 JavaScript 组件运行环境；`prefab_render` 不执行脚本，实际 Creator/游戏原生 Lua 端的运行验收仍单独标为未完成。
+
+内置 `prefab_tool` 已补充合法脚本 UUID（36 位及压缩 22/23 位）组件识别，继续校验节点引用，并拒绝任意未知类型名。补丁在 `ini_to_prefab/runtime/patches/script_component_predicate.cpp`。需要重建时使用 `python rebuild_prefab_tool.py --source <prefab_tool源码目录>`；要求 PATH 中有 zig，脚本复制源文件到临时目录后编译，只更新本项目内置 EXE 和哈希清单，不修改参考工程源码。
+
 **隐藏布局并行补查：** GUI、一键转换及分阶段审计默认使用最多 4 个独立 `ini_render` 进程。先查询默认状态，按原分节顺序构造并去重补查状态，再限量并行执行；快照编号、节点选用的快照、默认显隐和未完成布局的处理保持原串行语义。始终最多 4 个请求在途，工作线程只返回结果，由调用线程按提交顺序归档；失败时取消尚未开始的请求，等待已启动的请求结束并报错，不返回部分成功结果。分阶段 `audit --layout-workers 1` 可串行运行，允许值为 1–4；Python 的 `audit_ini(..., layout_workers=1)` / `collect_layout(..., workers=1)` 提供同样控制。每个快照的节点索引复用一次，避免逐节点重复建索引。
 
 本机 `CharacterPanel` 串行/4 路并行对照（前后各一次、图集缓存命中）：审计从 73.0 秒降至 32.3 秒，减少约 56%；完整转换至渲染校验从 84.4 秒降至 45.4 秒，减少约 46%。279 份布局快照、完整审计数据、364 个资源文件和三张对照 PNG 均一致。输出使用独立临时目录，未发布正式资源；具体收益取决于处理器、磁盘和隐藏状态数量。

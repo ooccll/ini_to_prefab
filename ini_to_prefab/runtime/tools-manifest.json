@@ -11,9 +11,20 @@
       "bytes": 2899456
     },
     "tools/prefab/prefab_tool.exe": {
-      "sha256": "8feb09a6c6c37f7f75462a1de602126fe71dfecd01bd1901fbadfc7e1af5be39",
+      "sha256": "25220b76826da78c5e60deb580655de5def2387644d90a97a9c6f5bdab755349",
       "source": "bundled runtime dependency",
-      "bytes": 1703936
+      "bytes": 1706496,
+      "patch": "patches/script_component_predicate.cpp",
+      "sourceFiles": {
+        "src\\commands_create.cpp": "97fcfeb5a7db242ea99489e8853f627739a544d83f1b9863b2a64c1e37b48426",
+        "src\\commands_edit.cpp": "42ab2861a8fcc840bf14068138e7e93f1a7c3a20ef330e577a1574c3178a891d",
+        "src\\commands_query.cpp": "9e7bb362eab4fd2fd6700da5a8cc31fd32e144a1f46539ed6d1d5af0dae9b123",
+        "src\\commands_struct.cpp": "bcfb2d3b94573a07a054f53a5e77e877982a2235b5a911a79124fc10c25eb7c8",
+        "src\\main.cpp": "4b885c1968c3798b0fe0083029d4027af49f0439a0216ef42b4beaf7c6936b5c",
+        "src\\prefab_cli.h": "4ea3d6ec9faa9d45ef98a290e0d432c3e71f71a6a30503c84a3c2a7e0e0a781d",
+        "src\\prefab_model.cpp": "7c770d63c84f143a123e3ef33aa9e4a6ac0f9eb0ca049ed23b530152100d53c7",
+        "src\\util.cpp": "680eea013e4b75453dbe8737607c67cf5367a7f75b002af78a1543d2c6a50c09"
+      }
     },
     "tools/prefab/prefab_render.exe": {
       "sha256": "c394e791a4291850603049367087403245105dc53ac6197675dceaf47625deba",
