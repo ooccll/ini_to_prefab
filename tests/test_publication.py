@@ -165,6 +165,7 @@ def test_fingerprint_rejects_changed_source_tools_or_target(tmp_path):
 def fake_package(ini, *, out_root, **kwargs):
     from ini_to_prefab.core import ConversionResult
     from ini_to_prefab.toolkit import call_json
+    from ini_to_prefab.report_io import ReportStore, write_report
     prefab=out_root/'project/assets/Prefab/Screen.prefab'
     prefab.parent.mkdir(parents=True)
     plan={'kind':'prefab-create-plan','root':'root','assetUuid':'2f8f31f8-e26f-4af2-946e-dea0c77b9a04',
@@ -174,6 +175,13 @@ def fake_package(ini, *, out_root, **kwargs):
     write_json(out_root/'simplification-review.json',{'candidates':[{'section':'Handle','status':'retained','reason':'lua_indirect_bindings_not_proven_safe'}]})
     write_json(out_root/'decisions.json',{})
     write_json(out_root/'runtime-contract.json',{'required':True,'status':'needs_implementation'})
+    evidence = {'snapshots': [{'nodes': []}], 'nodes': {}}
+    store = ReportStore()
+    for kind, field, name in [('ini-migration-audit', 'layout', 'audit'),
+                              ('ini-migration-plan', 'layoutContract', 'plan'),
+                              ('ini-migration-result', 'layoutContract', 'generation')]:
+        write_report(out_root/(name+'.json'), {'kind': kind, field: evidence}, store=store)
+    assert len(list(out_root.glob('layout-*.json.gz'))) == 1
     return ConversionResult(True,prefab,out_root/'result.json',{'ok':True,'stages':{},'warnings':[],
         'visualSummary':{'reference':str(out_root/'render/legacy.png'),'candidate':str(out_root/'render/prefab.png'),'alpha_iou':0.95}})
 
@@ -196,6 +204,7 @@ def test_final_pipeline_cleans_scratch_and_keeps_only_final_paths(tmp_path, monk
     assert read_json(result.report_path.parent/'simplification-review.json')['candidates'][0]['reason']
     assert not list((assets/'Prefab/dx').glob('*.json'))
     assert not list((assets/'Prefab/dx').glob('*/project'))
+    assert not list(assets.rglob('layout-*.json.gz'))
     before={p:(sha256(p),p.stat().st_mtime_ns) for p in assets.rglob('*') if p.is_file()}
     again=pipeline.automatic_convert(ini,prefab_root=assets/'Prefab/dx',atlas_output_root=assets/'UIAtlas2/dx')
     assert again.ok, again.report
@@ -214,6 +223,27 @@ def test_final_pipeline_preserves_failed_scene(tmp_path,monkeypatch):
     assert Path(result.report['workDirectory']).is_dir()
     assert not result.prefab_path.exists()
     assert result.report_path.is_file()
+
+
+def test_failed_pipeline_keeps_readable_shared_layout_evidence(tmp_path, monkeypatch):
+    import ini_to_prefab.pipeline as pipeline
+    from ini_to_prefab.report_io import read_report
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path/'tool')
+    def failed(ini, **kwargs):
+        result = fake_package(ini, **kwargs)
+        result.ok = False
+        result.report.update(ok=False, error='injected after reports')
+        return result
+    monkeypatch.setattr(pipeline, '_convert_package', failed)
+    ini = tmp_path/'Screen.ini'; ini.write_bytes(b'[Screen]')
+    assets = tmp_path/'project/assets'
+    result = pipeline.automatic_convert(ini, prefab_root=assets/'Prefab/dx',
+                                         atlas_output_root=assets/'UIAtlas2/dx')
+    assert not result.ok and not result.prefab_path.exists()
+    package = Path(result.report['workDirectory'])/'package'
+    assert len(list(package.glob('layout-*.json.gz'))) == 1
+    assert read_report(package/'audit.json')['layout'] == read_report(package/'plan.json')['layoutContract']
+    assert read_report(package/'generation.json')['layoutContract']['snapshots'] == [{'nodes': []}]
 
 
 def test_cleanup_failure_is_separate_from_successful_publication(tmp_path,monkeypatch):

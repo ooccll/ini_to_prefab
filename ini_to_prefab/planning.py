@@ -6,7 +6,8 @@ import re
 import uuid
 from pathlib import Path
 
-from .toolkit import call_json, sha256, verify_tools, write_json
+from .toolkit import call_json, sha256, verify_tools
+from .report_io import ReportStore, write_report
 
 
 def _walk_refs(value):
@@ -198,7 +199,8 @@ def check_snapshot(snapshot: list[dict]) -> None:
             raise ValueError(f'input changed since plan/audit: {path}')
 
 
-def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False) -> dict:
+def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
+                 report_store: ReportStore | None = None) -> dict:
     if plan.get('kind') != 'ini-migration-plan': raise ValueError('invalid migration plan kind')
     check_snapshot(plan['inputs'])
     check_snapshot(plan.get('resources', []))
@@ -228,5 +230,5 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False) 
                    'structuralValidation': 'not_computed' if dry_run else ('failed' if validation_error else 'success'),
                    'visualValidation': 'not_computed', 'runtimeValidation': 'not_computed'},
         'status': 'failed' if validation_error else ('needs_review' if plan['warnings'] or plan['adapterContract']['required'] else 'static_generated')}
-    if not dry_run: write_json(report_path, report)
+    if not dry_run: write_report(report_path, report, store=report_store)
     return report

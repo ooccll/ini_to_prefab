@@ -8,12 +8,21 @@ from pathlib import Path
 from .audit import audit_ini
 from .core import ConversionOptions, convert_ini, create_migration_plan
 from .planning import execute_plan
+from .report_io import ReportStore, read_report, write_report
 from .toolkit import read_json, verify_tools, write_json
 
 
 def json_output(path: Path) -> Path:
     if path.suffix.lower() != '.json': raise ValueError('audit, plan and report outputs must use .json')
     return path.resolve()
+
+
+def generation_summary(result: dict, report_path: Path) -> dict:
+    summary = {key: result[key] for key in ('ok', 'kind', 'output', 'dryRun', 'status',
+        'stages', 'warnings', 'simplifications', 'pageDefaults', 'validation') if key in result}
+    if not result.get('dryRun'):
+        summary['report'] = str(report_path.resolve())
+    return summary
 
 
 def main() -> int:
@@ -81,6 +90,7 @@ def main() -> int:
     convert.add_argument('--identity-namespace',default='legacy-ui')
     convert.add_argument('--prepare-resources', action='store_true', help='explicitly generate resources in the chosen staging atlas root')
     args = parser.parse_args()
+    report_store = ReportStore()
     try:
         if args.command == 'auto':
             from .pipeline import automatic_convert
@@ -98,28 +108,30 @@ def main() -> int:
             result = verify_tools()
         elif args.command == 'prepare-visual':
             from .visual import prepare_visual_assets
-            result=prepare_visual_assets([read_json(p) for p in args.audit],args.client_root,args.atlas_root,args.assets_root,args.imported_font_root)
+            result=prepare_visual_assets([read_report(p, store=report_store) for p in args.audit],args.client_root,args.atlas_root,args.assets_root,args.imported_font_root)
             write_json(json_output(args.out),result)
             result={'ok':True,'fonts':len(result['fonts']),'atlases':len(result['images']),'unknowns':result['unknowns'],'out':str(args.out)}
         elif args.command == 'audit':
             result = audit_ini(args.ini, args.lua, probe_hidden_layout=args.probe_hidden_layout)
-            write_json(json_output(args.out), result)
+            write_report(json_output(args.out), result, store=report_store)
             result = {'ok': True, 'out': str(args.out.resolve()), 'sectionCount': result['sectionCount'],
                       'scrollCount': len(result['scrolls']), 'luaCoverage': result['lua']['coverage'], 'graph': {k:v for k,v in result['graph'].items() if k != 'children'}}
         elif args.command == 'plan':
-            source = read_json(args.audit)
+            source = read_report(args.audit, store=report_store)
             out = json_output(args.out)
             visual_assets=read_json(args.visual_assets) if args.visual_assets else None
             atlas_root=Path(visual_assets['assetsRoot'])/'UIAtlas2/dx' if visual_assets else args.atlas_root
             options = ConversionOptions(Path(source['input']), out.parent / 'project/assets/Prefab', args.client_root, atlas_root, font_uuid=args.font_uuid,visual_assets=visual_assets,identity_namespace=args.identity_namespace)
             result = create_migration_plan(options, source, read_json(args.decisions) if args.decisions else {})
-            write_json(out, result)
+            write_report(out, result, store=report_store)
             result = {'ok': True, 'out': str(out), 'sourceNodes': result['sourceNodeCount'],
                       'targetNodes': result['targetNodeCount'], 'simplifications': result['simplifications'],
                       'warnings': len(result['warnings']), 'adapterRequired': result['adapterContract']['required']}
         elif args.command == 'run':
             if args.plan.resolve() == json_output(args.report): raise ValueError('report would overwrite the plan')
-            result = execute_plan(read_json(args.plan), args.prefab, json_output(args.report), dry_run=args.dry_run)
+            result = execute_plan(read_report(args.plan, store=report_store), args.prefab,
+                                  json_output(args.report), dry_run=args.dry_run, report_store=report_store)
+            result = generation_summary(result, args.report)
         elif args.command == 'validate':
             from .validation import validate_renders
             result = validate_renders(args.ini,args.prefab,args.out_root,canvas=(args.canvas_width,args.canvas_height),
@@ -129,7 +141,8 @@ def main() -> int:
             options = ConversionOptions(ini_path=args.ini, prefab_root=args.prefab_root, client_root=args.client_root,
                 atlas_root=args.atlas_root, merge_tga=args.merge_tga, texture_packer=args.texture_packer,
                 report_path=json_output(args.report) if args.report else None, prepare_resources=args.prepare_resources, font_uuid=args.font_uuid,identity_namespace=args.identity_namespace)
-            result = convert_ini(options).report
+            converted = convert_ini(options)
+            result = generation_summary(converted.report, converted.report_path)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get('ok', True) else 1
     except (OSError, ValueError, RuntimeError) as exc:

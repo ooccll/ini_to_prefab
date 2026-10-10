@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .toolkit import read_ini, read_json, write_json, sha256, verify_tools
+from .report_io import ReportStore, write_report
 from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, validate_ktx, png_size
 
 
@@ -1125,6 +1126,7 @@ def convert_ini(options: ConversionOptions) -> ConversionResult:
         plan["resourcePreparation"] = resource_report
         plan["warnings"].extend(resource_report["warnings"])
     plan_path = report_path.with_suffix(".plan.json")
-    write_json(plan_path, plan)
-    report = execute_plan(plan, prefab_path, report_path)
+    report_store = ReportStore()
+    write_report(plan_path, plan, store=report_store)
+    report = execute_plan(plan, prefab_path, report_path, report_store=report_store)
     return ConversionResult(report["ok"], prefab_path, report_path, report)

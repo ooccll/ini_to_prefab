@@ -47,6 +47,12 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 检查计划后去掉 --dry-run 生成候选。没有结构简化时省略 --decisions。--imported-font-root 可选；仅在源字体字节完全一致时复用该目录中的既有 UUID，否则按源字体身份暂存导入。资源准备是明确的写入步骤；audit 与 plan 保持只读，报告写入调用方指定位置。
 
+**中间报告存储：** `audit.json` 的 `layout`、`plan.json` 和生成报告的 `layoutContract` 使用共享文件引用，包含 `format: gzip-json-v1`、相对路径及压缩文件 SHA-256。完整布局证据保存为同目录的 `layout-<sha256>.json.gz`，使用紧凑 UTF-8 JSON 和 gzip 一级压缩，按快照分块编码；一键任务内只编码一次。小报告仍使用缩进 JSON，资源 JSON、Creator `.meta` 和发布日志格式不变。
+
+移动或复制报告时，一起携带引用的 `.json.gz` 文件；分阶段命令把报告写到其他目录时会自动复制共享文件。现有 CLI 自动读取新版引用和旧版内嵌布局报告；缺少文件、压缩损坏、格式不支持或哈希不符时停止并报错。Python 调用 `from ini_to_prefab.report_io import read_report`，再用 `read_report(Path('plan.json'))` 获取与旧版一致的完整字典。`write_report` 保存新版格式；用同一个 `ReportStore` 复用布局时，注册后的布局应保持只读。`run`、`convert` 的终端输出为状态、告警、阶段和报告路径摘要，完整结果从报告读取；`--dry-run` 仅输出摘要，不创建报告或压缩文件。成功发布的临时清理、失败现场和独立结果包的保留规则不变。
+
+本机 `CharacterPanel` 对照（953 个源节点、279 份布局快照，优化前后各一次）：三份报告及共享文件从 2.26 GB 降至 23.9 MB；报告保存耗时从 49.5 秒降至 2.49 秒，减少约 95%；转换至渲染校验从 211.6 秒降至 168.8 秒，减少约 20%。两次使用相同的正式资源作为只读复用来源，结果写入独立临时目录，不发布正式资源；完整布局数据、其余报告字段（归一化任务路径后）、Prefab 和三张对照 PNG 均一致。该结果是本机单轮测量，其他界面和机器的收益取决于报告体积和磁盘速度。
+
 布局使用源工具的 final stableRect，隐藏分支和分页补查保留独立状态快照；未得到最终矩形的节点单独记录，不用预排冒充最终布局。文本、字体、描边、阴影、按钮状态组、九宫边距和单图按源事实映射。动态约束保存为 layoutContract，未完成的运行时行为仍标记 needs_review。
 
 节点 key/fileId 由源分节身份与所属源界面的相对路径决定；内部渲染节点由所属控件与角色决定。对象数组下标和暂存目录不参与身份。多个源项目共用目标工程时，显式指定不同的 --identity-namespace。

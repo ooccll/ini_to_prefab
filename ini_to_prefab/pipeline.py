@@ -10,6 +10,7 @@ from typing import Callable
 from .audit import audit_ini
 from .core import ConversionOptions, ConversionResult, create_migration_plan
 from .planning import execute_plan
+from .report_io import ReportStore, write_report
 from .toolkit import PROJECT_ROOT, call_json, read_json, verify_tools, write_json
 from .validation import validate_renders
 from .visual import prepare_visual_assets
@@ -53,6 +54,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
               'input': str(ini), 'output': str(prefab), 'artifacts': artifacts,
               'stages': {}, 'runtimeValidation': 'not_computed', 'acceptance': 'not_evaluated'}
     stage = 'preflight'
+    report_store = ReportStore()
 
     def begin(name, message):
         nonlocal stage
@@ -64,7 +66,10 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
 
     def save(name, data):
         path = out_root / (name + '.json')
-        write_json(path, data)
+        if name in {'audit', 'plan'}:
+            write_report(path, data, store=report_store)
+        else:
+            write_json(path, data)
         artifacts[name] = str(path)
 
     try:
@@ -106,8 +111,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         report['stages'][stage] = 'success'
         begin('generation', '预检计划并生成 Prefab')
         generation_path = out_root / 'generation.json'
-        execute_plan(plan, prefab, generation_path, dry_run=True)
-        generated = execute_plan(plan, prefab, generation_path)
+        execute_plan(plan, prefab, generation_path, dry_run=True, report_store=report_store)
+        generated = execute_plan(plan, prefab, generation_path, report_store=report_store)
         artifacts['generation'] = str(generation_path)
         if not generated['ok']:
             raise RuntimeError('prefab structural validation failed; see generation.json')
