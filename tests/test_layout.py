@@ -103,3 +103,37 @@ def test_layout_probes_do_not_make_hidden_pages_and_dialogs_visible():
     assert nodes['Hidden']['_active'] is False
     assert nodes['Child']['_active'] is True  # its invisibility is inherited, not a permanent own hide
     assert nodes['Shown']['_active'] is True
+
+
+@pytest.mark.parametrize('base_visibility', [
+    {'paintEligible': False, 'blockingAncestor': 'HiddenPage'},
+    {'paintEligible': False, 'blockingAncestor': 'Wnd_Shadow'},
+    {'paintEligible': True, 'blockingAncestor': None},
+    {},
+])
+def test_declared_window_hide_survives_parent_blocking_and_visible_probes(base_visibility):
+    s = OrderedDict({
+        'Root': {'._WndType': 'WndFrame'},
+        'HiddenPage': {'._WndType': 'WndPage', '._Parent': 'Root'},
+        'Wnd_Shadow': {'._WndType': 'WndWindow', '._Parent': 'HiddenPage', 'LockShowAndHide': '1'},
+        'Handle_Shadow': {'._WndType': 'Handle', '._Parent': 'Wnd_Shadow'},
+        'OrdinaryWindow': {'._WndType': 'WndWindow', '._Parent': 'HiddenPage'},
+    })
+    rectangle = {'x': 0, 'y': 0, 'w': 100, 'h': 100}
+    base = [{'name': name, 'visibility': {'paintEligible': False, 'blockingAncestor': 'HiddenPage'}}
+            for name in s if name != 'Root']
+    next(n for n in base if n['name'] == 'Wnd_Shadow')['visibility'] = base_visibility
+    visible = {'paintEligible': True, 'blockingAncestor': None}
+    layout = {'clipOwners': [], 'snapshots': [{'nodes': base}, {
+        'request': {'state': [{'section': 'HiddenPage', 'field': 'visible', 'value': '1'},
+                              {'section': 'Wnd_Shadow', 'field': 'visible', 'value': '1'}]},
+        'nodes': [{'name': name, 'visibility': visible} for name in s]}],
+        'nodes': {name: {'status': 'final', 'rect': rectangle,
+                        'parentRect': rectangle if name != 'Root' else None,
+                        'snapshot': 1, 'visibility': visible} for name in s}}
+    objects = PrefabBuilder('Root', s, {'warnings': [], 'errors': []}, Resolver(), layout_facts=layout).build()
+    nodes = {o['_name']: o for o in objects if o.get('__type__') == 'cc.Node'}
+    assert nodes['HiddenPage']['_active'] is False
+    assert nodes['Wnd_Shadow']['_active'] is False
+    assert nodes['Handle_Shadow']['_active'] is True
+    assert nodes['OrdinaryWindow']['_active'] is True

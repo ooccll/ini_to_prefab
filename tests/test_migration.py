@@ -186,13 +186,31 @@ def test_default_label_font_is_an_explicit_preview_fallback():
     assert any(w['code']=='font_mapping_unresolved' for w in report['warnings'])
 
 
-def test_lockshowandhide_distinguishes_window_lifecycle_from_item_hiding():
-    sections=OrderedDict({'Root':{'._WndType':'WndFrame','LockShowAndHide':'1'},
-        'Image':{'._WndType':'Image','._Parent':'Root','LockShowAndHide':'1'}})
-    objects,report=build(sections)
-    assert next(o for o in objects if o.get('_name')=='Root')['_active'] is True
-    assert next(o for o in objects if o.get('_name')=='Image')['_active'] is False
-    assert any(w['code']=='wnd_visibility_lifecycle_review' for w in report['warnings'])
+@pytest.mark.parametrize('declared,expected', [('1', False), ('0', True), (None, True)])
+def test_initial_visibility_survives_prefab_serialization(tmp_path, declared, expected):
+    sections = OrderedDict({
+        'Root': {'._WndType': 'WndFrame'},
+        'Window': {'._WndType': 'WndWindow', '._Parent': 'Root'},
+        'Button': {'._WndType': 'WndButton', '._Parent': 'Window'},
+        'CheckBox': {'._WndType': 'WndCheckBox', '._Parent': 'Window'},
+        'Handle': {'._WndType': 'Handle', '._Parent': 'Window'},
+        'Image': {'._WndType': 'Image', '._Parent': 'Handle'},
+        'Text': {'._WndType': 'Text', '._Parent': 'Handle'},
+    })
+    if declared is not None:
+        for cfg in sections.values():
+            cfg['LockShowAndHide'] = declared
+    objects, report = build(sections)
+    assert not any(w['code'] == 'wnd_visibility_lifecycle_review' for w in report['warnings'])
+    path = tmp_path / 'Visibility.prefab'
+    call_json('prefab_tool', 'create', path, '--force', '--allow-unknown', '--plan', '-',
+              request=symbolic_plan(objects, 'visibility-fixture'))
+    assert call_json('prefab_tool', 'validate', path)['errors'] == 0
+    matches = call_json('prefab_tool', 'find', path, '--name', '.*')['matches']
+    assert {n['name'] for n in matches} == set(sections)
+    for match in matches:
+        node = call_json('prefab_tool', 'info', path, '--id', match['id'])['object']
+        assert node['_active'] is expected, match['name']
 
 
 def test_render_validation_requires_explicit_coordinate_origins(tmp_path):

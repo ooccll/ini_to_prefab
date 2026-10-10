@@ -384,12 +384,9 @@ class PrefabBuilder:
                     if height <= 0:
                         height = float(frame_data.get("height", 0))
         x, y = self._node_pos(name, parent_name, width, height)
-        typ = cfg.get("._WndType", "")
-        locked = _bool(cfg.get("LockShowAndHide"))
-        active = True if typ.startswith("Wnd") else not locked
-        if typ.startswith("Wnd") and locked:
-            self.report["warnings"].append({"code": "wnd_visibility_lifecycle_review", "node": name,
-                "reason": "Wnd LockShowAndHide follows window lifecycle; candidate uses visible window state, not item hide semantics"})
+        # Preserve each source node's own initial visibility, including windows.
+        # Runtime show/hide locking is not implemented by the active flag.
+        active = not _bool(cfg.get("LockShowAndHide"))
         node = {"__type__": "cc.Node", "_name": name, "_objFlags": 0,
                 "_migrationOrigin":{"kind":"source","section":name},
                 "_parent": {"__id__": parent_id} if parent_id is not None else None,
@@ -840,7 +837,7 @@ class PrefabBuilder:
                 if visibility.get("blockingAncestor")==name and visibility.get("paintEligible") is False:
                     self.objects[node_id]["_active"]=False
                 elif visibility.get("paintEligible") is True:
-                    self.objects[node_id]["_active"]=True
+                    self.objects[node_id]["_active"]=not _bool(self.sections[name].get("LockShowAndHide"))
         self._apply_page_defaults()
         return self.objects
 

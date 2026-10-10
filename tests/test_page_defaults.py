@@ -44,7 +44,11 @@ def build(s, **kwargs):
 
 def test_nested_groups_follow_tree_order_and_only_page_roots_change(tmp_path):
     s = sections()
+    for name in ['First', 'InnerFirst']:
+        s[name]['LockShowAndHide'] = '1'
+    s['HiddenWindow'] = {'._WndType': 'WndWindow', '._Parent': 'InnerFirst', 'LockShowAndHide': '1'}
     builder, objects, nodes, toggles, _ = build(s)
+    assert nodes['HiddenWindow']['_active'] is False
     assert nodes['First']['_active'] and not nodes['Later']['_active']
     assert nodes['InnerFirst']['_active'] and not nodes['InnerLater']['_active']
     assert toggles['TabFirst']['_N$isChecked'] and not toggles['TabLater']['_N$isChecked']

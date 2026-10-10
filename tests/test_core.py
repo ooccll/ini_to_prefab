@@ -1,6 +1,8 @@
 from collections import OrderedDict
 from pathlib import Path
 
+import pytest
+
 from ini_to_prefab.core import ConversionOptions, PrefabBuilder, parse_ini
 
 
@@ -85,7 +87,8 @@ def test_image_dimensions_fall_back_to_sprite_frame():
     assert node["_contentSize"]["height"] == 32
 
 
-def test_page_switch_preserves_descendant_visibility_and_nested_selection():
+@pytest.mark.parametrize('hidden_type', ['Handle', 'WndWindow'])
+def test_page_switch_preserves_descendant_visibility_and_nested_selection(hidden_type):
     sections = OrderedDict({
         "Root": {"._WndType": "WndFrame", "Page_0": "PageA", "CheckBox_0": "TabA",
                  "Page_1": "PageB", "CheckBox_1": "TabB"},
@@ -93,7 +96,7 @@ def test_page_switch_preserves_descendant_visibility_and_nested_selection():
         "TabB": {"._WndType": "WndCheckBox", "._Parent": "Root"},
         "PageA": {"._WndType": "WndWindow", "._Parent": "Root"},
         "PageB": {"._WndType": "WndWindow", "._Parent": "Root"},
-        "HiddenChild": {"._WndType": "Handle", "._Parent": "PageA", "LockShowAndHide": "1"},
+        "HiddenChild": {"._WndType": hidden_type, "._Parent": "PageA", "LockShowAndHide": "1"},
         "Grandchild": {"._WndType": "WndWindow", "._Parent": "HiddenChild"},
         "Nested": {"._WndType": "WndWindow", "._Parent": "PageA",
                    "Page_0": "InnerA", "CheckBox_0": "InnerTabA",

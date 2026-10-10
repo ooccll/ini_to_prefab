@@ -78,6 +78,10 @@ python -m ini_to_prefab.cli repair-references --prefab '<Screen.prefab>' --repor
 
 没有身份记录、资源/帧已删除、身份存在歧义或 UUID 冲突时停止修复并报告；旧版本报告缺少身份记录时需要重新转换。修复通过 prefab_tool 在临时副本进行，校验通过后发布，失败回滚；结果保存到 reports/，失败现场保留在 temp/。修复后重新打开 Cocos 中已加载的 Prefab。该入口执行一次检查，不持续监控编辑器，也不代表完成交互运行验收。
 
-## 默认显示页
+## 初始显隐与默认显示页
+
+所有源节点（含 Wnd 窗口和根节点）的 `LockShowAndHide=1` 映射为 Prefab 的 `_active=false`；缺省或 `0` 默认显示。祖先隐藏由层级继承，不改写子节点自身 active。默认快照恢复和隐藏布局补查不会重新激活声明隐藏的节点。这里仅转换初始显隐，不实现旧引擎的显示锁定机制。
+
+分页默认选择是下述显式例外，仅调整已绑定的 Page 根节点，不改变页内控件自身的隐藏状态。
 
 每个 WndPageSet（包括内层组）默认只激活生成节点树中最靠上的已绑定 Page，其余绑定 Page 默认隐藏；普通子控件自身 active 不递归修改。对应页签选中状态及初始图片同步更新，规则统一适用于 GUI、一键 CLI 和分阶段生成。CharacterPanel 默认主组 Equipment、装备内组 StrengthenPage、阵营内组 Zhanjie；阵营父页隐藏时，其内层组仍保持自身默认状态。报告 pageDefaults 记录这些选择，截图比较中单独说明与源默认页不同的预期状态差异。
