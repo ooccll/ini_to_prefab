@@ -299,12 +299,14 @@ class PrefabBuilder:
                  font_schemes: dict[int, dict[str, str]] | None = None,
                  font_defs: dict[int, dict[str, str]] | None = None,
                  colors: dict[str, tuple[int, int, int]] | None = None,
-                 scroll_specs: dict[str, dict] | None = None, font_uuid: str | None = None, layout_facts: dict | None = None, visual_facts: dict | None = None, visual_assets: dict | None = None):
+                 scroll_specs: dict[str, dict] | None = None, font_uuid: str | None = None, layout_facts: dict | None = None, visual_facts: dict | None = None, visual_assets: dict | None = None,
+                 string_tables: dict[int, dict[str, str]] | None = None):
         self.root_name = root_name
         self.sections = sections
         self.report = report
         self.resolver = resolver
         self.strings = strings or {}
+        self.string_tables = string_tables
         self.font_schemes = font_schemes or {}
         self.font_defs = font_defs or {}
         self.colors = colors or {}
@@ -494,13 +496,23 @@ class PrefabBuilder:
             return None
         return component_id
 
-    def _label(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
+    def _label(self, name: str, node_id: int, cfg: dict[str, str], *, use_visual=True) -> int:
         text = "" if self.visual_facts and cfg.get("._WndType")=="Text" else self._text_value(cfg, "$Text")
         font_size, text_color = self._text_style(cfg)
-        metadata=self.visual_facts["nodes"].get(name,{}).get("text",{}) if self.visual_facts else {}
+        metadata=self.visual_facts["nodes"].get(name,{}).get("text",{}) if self.visual_facts and use_visual else {}
         from .visual import path_key
         font_record=self.visual_assets["fonts"].get(path_key(metadata["fontPath"])) if metadata.get("fontPath") else None
         target_font=font_record["uuid"] if font_record else self.font_uuid
+        if not use_visual:
+            style = self.visual_assets.get('fontStyles', {}).get(cfg.get('FontScheme', '0'), {})
+            if style:
+                target_font = style.get('fontUuid') or target_font
+                font_size = style['fontSize']
+                if not cfg.get('FontColor'): text_color = tuple(style['color'][:3])
+                metadata = {'fontSize': font_size, 'color': [*text_color, 255],
+                    'stroke': style.get('stroke', 0), 'shadow': style.get('shadow', 0),
+                    'strokeColor': [*style.get('strokeColor', [0,0,0])[:3], 255],
+                    'shadowColor': [*style.get('shadowColor', [0,0,0])[:3], 255]}
         if metadata:
             font_size=metadata["fontSize"];text_color=tuple(metadata["color"][:3])
             if cfg.get("._WndType")=="Text":
@@ -522,7 +534,9 @@ class PrefabBuilder:
                "_spacingX": _int(cfg.get("FontSpacing")), "_batchAsBitmap": False, "_styleFlags": 0,
                "_underlineHeight": 0, "_N$horizontalAlign": _int(cfg.get("HAlign")),
                "_N$verticalAlign": _int(cfg.get("VAlign")), "_N$fontFamily": "Arial",
-               "_N$overflow": 1 if self.layout_facts or _bool(cfg.get("MultiLine")) else 0, "_N$cacheMode": 0, "_id": ""}
+               "_N$overflow": 0 if not self.layout_facts and cfg.get('._WndType') == 'Text' and self._layout_resize(cfg) and not _bool(cfg.get('AutoEtc')) else 1,
+               "_N$cacheMode": 0, "_id": ""}
+        if obj['_N$overflow'] == 0: obj['_enableWrapText'] = False
         # Cocos Label stores text color on the node. The parent node already
         # carries alpha; set RGB here without changing its alpha.
         owner = self.objects[node_id]
@@ -551,7 +565,8 @@ class PrefabBuilder:
         raw = cfg.get(key, "")
         if not raw or _bool(cfg.get("OrgText"), False):
             return raw
-        value = self.strings.get(raw)
+        table = self.string_tables.get(_int(cfg.get('TableType')), {}) if self.string_tables is not None else self.strings
+        value = table.get(raw)
         if value is None:
             if raw not in self._reported_missing_strings:
                 self.report["warnings"].append({"code": "string_missing", "key": raw})
@@ -562,14 +577,14 @@ class PrefabBuilder:
         return value
 
     def _visual_states(self,name: str,cfg: dict, checked: bool | None = None) -> dict:
-        if not self.visual_facts or not cfg.get("Image"):return {}
+        if not cfg.get("Image"):return {}
         from .visual import path_key,resource_frames,source_asset
         image=cfg.get("Image","")
         record=next((v for v in self.visual_assets["images"].values() if v["rawPath"].casefold()==image.casefold()),None)
         if record and record.get("directImage"):
             return {"normal":[{"frame_index":0,"interval_ms":0}]}
         groups={int(k):v for k,v in record["groups"].items()} if record else {}
-        fact = self.visual_facts["nodes"].get(name,{})
+        fact = (self.visual_facts or {}).get("nodes", {}).get(name,{})
         if checked is None:
             return resource_frames(cfg, fact, groups)
         state = dict(fact.get("state", {}), checked=checked)
@@ -688,7 +703,7 @@ class PrefabBuilder:
                     'reason': 'Both checked and unchecked default frames are required for runtime switching'})
                 continue
             asset = toggle_asset()
-            if not self.runtime_assets: self.runtime_assets.append(asset)
+            if not any(s['path'] == asset['path'] for s in self.runtime_assets): self.runtime_assets.append(asset)
             component = self.add({'__type__': asset['classId'], '_name': '', '_objFlags': 0,
                 'node': {'__id__': node_id}, '_enabled': True, '_id': '',
                 'toggle': {'__id__': toggle_id}, 'uncheckedFrames': variants[0], 'checkedFrames': variants[1]})
@@ -699,14 +714,25 @@ class PrefabBuilder:
 
     def _editbox(self, name: str, node_id: int, cfg: dict[str, str]) -> tuple[list[int], list[int]]:
         child_ids: dict[str, int] = {}
+        label_ids = {}
         child_object_ids: list[int] = []
+        text = self._text_value(cfg, '$Text')
+        placeholder_cfg = dict(cfg, OrgText=cfg.get('OrgPlaceholder', '0'), TableType=cfg.get('PlaceholderTableType', '0'))
+        placeholder = self._text_value(placeholder_cfg, '$Placeholder')
+        width, height = self._node_size(name)
+        left, right, top, bottom = (_num(cfg.get('Padding'+s)) for s in ('Left','Right','Top','Bottom'))
         for child_name, active in (("BACKGROUND_SPRITE", True), ("TEXT_LABEL", False), ("PLACEHOLDER_LABEL", True)):
+            background = child_name == 'BACKGROUND_SPRITE'
+            is_placeholder = child_name == 'PLACEHOLDER_LABEL'
+            if not background: active = not bool(text) if is_placeholder else bool(text)
             child = {"__type__": "cc.Node", "_name": child_name, "_objFlags": 0,
                      "_migrationOrigin":{"kind":"internal","owner":name,"role":child_name},
                      "_parent": {"__id__": node_id}, "_children": [], "_active": active, "_components": [],
                      "_prefab": None, "_opacity": 255, "_color": _color(255, 255, 255),
-                     "_contentSize": _size(_num(cfg.get("Width")), _num(cfg.get("Height"))),
-                     "_anchorPoint": _vec2(0, 0.5), "_trs": _trs(0, 0), "_eulerAngles": _vec3(0, 0, 0),
+                     "_contentSize": _size(width if background else max(0,width-left-right), height if background else max(0,height-top-bottom)),
+                     "_anchorPoint": _vec2(.5,.5) if background else _vec2(0,1),
+                     "_trs": _trs(0,0) if background else _trs(-width/2+left+(_num(cfg.get('PlaceholderLeft')) if is_placeholder else 0),
+                         height/2-top-(_num(cfg.get('PlaceholderTop')) if is_placeholder else 0)), "_eulerAngles": _vec3(0, 0, 0),
                      "_skewX": 0, "_skewY": 0, "_is3DNode": False, "_groupIndex": 0,
                      "groupIndex": 0, "_id": ""}
             cid = self.add(child)
@@ -716,24 +742,28 @@ class PrefabBuilder:
                 comp = self._sprite(name, cid, {"Image": cfg.get("Image", ""), "Frame": cfg.get("Frame", "-1"), "ImageType": "10"})
             else:
                 label_cfg = dict(cfg)
+                label_cfg.update(OrgText='1', **{'$Text': '\u25cf' * len(text) if _bool(cfg.get('Password')) else text})
                 if child_name == "PLACEHOLDER_LABEL":
-                    label_cfg["$Text"] = cfg.get("$Placeholder", "")
-                    label_cfg["OrgText"] = cfg.get("OrgPlaceholder", cfg.get("PlaceholderTableType", "0"))
-                comp = self._label(name, cid, label_cfg)
+                    label_cfg.update({'$Text': placeholder, 'FontScheme': cfg.get('PlaceholderFontScheme','0'),
+                        'FontColor':cfg.get('PlaceholderFontColor',''), 'HAlign':cfg.get('PlaceholderHAlign','0'),
+                        'VAlign':cfg.get('PlaceholderVAlign','1')})
+                    child['_opacity']=_int(cfg.get('PlaceholderAlpha'),255)
+                comp = self._label(name, cid, label_cfg, use_visual=False)
+            label_ids[child_name] = comp
             child["_components"] = ([{"__id__": comp}] if comp is not None else [])+[{"__id__":i} for i in self.text_effect_ids.get(cid,[])]
             pref = self.add({"__type__": "cc.PrefabInfo", "root": {"__id__": 1}, "asset": {"__id__": 0},
                              "fileId": _file_id(), "sync": False})
             child["_prefab"] = {"__id__": pref}
         edit = {"__type__": "cc.EditBox", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
-                "_enabled": True, "_string": cfg.get("$Text", ""), "returnType": 0,
-                "maxLength": _int(cfg.get("MaxLen"), -1), "_tabIndex": 0, "editingDidBegan": [],
+                "_enabled": True, "_string": text, 'placeholder': placeholder, "returnType": 0,
+                "maxLength": _int(cfg.get("MaxLen"), 0), "_tabIndex": 0, "editingDidBegan": [],
                 "textChanged": [], "editingDidEnded": [], "editingReturn": [],
-                "_N$textLabel": {"__id__": child_ids["TEXT_LABEL"]},
-                "_N$placeholderLabel": {"__id__": child_ids["PLACEHOLDER_LABEL"]},
-                "_N$background": {"__id__": child_ids["BACKGROUND_SPRITE"]},
-                "_N$inputFlag": 0 if _bool(cfg.get("Password")) else 5,
-                "_N$inputMode": 2 if _int(cfg.get("Type"), 0) == 2 else (0 if _bool(cfg.get("MultiLine")) else 6),
-                "_N$stayOnTop": False, "_id": ""}
+                "textLabel": {"__id__": label_ids["TEXT_LABEL"]},
+                "placeholderLabel": {"__id__": label_ids["PLACEHOLDER_LABEL"]},
+                "background": {"__id__": label_ids["BACKGROUND_SPRITE"]} if label_ids['BACKGROUND_SPRITE'] is not None else None,
+                "inputFlag": 0 if _bool(cfg.get("Password")) else 5,
+                "inputMode": 2 if _int(cfg.get("Type"), 0) == 2 else (0 if _bool(cfg.get("MultiLine")) else 6),
+                "_id": ""}
         return [self.add(edit)], child_object_ids
 
     def _scroll(self, name: str, node_id: int, cfg: dict[str, str]) -> list[int]:
@@ -1014,6 +1044,8 @@ class PrefabBuilder:
                     self.objects[node_id]["_active"]=not _bool(self.sections[name].get("LockShowAndHide"))
         self._apply_page_defaults()
         self._finalize_toggle_visuals()
+        from .behaviors import finalize
+        finalize(self)
         return self.objects
 
     def _apply_page_defaults(self) -> None:
@@ -1228,6 +1260,10 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     builder = PrefabBuilder(root, sections, report, resolver, _load_strings(options.client_root, sections[root]),
         _load_numeric_ini(elem / "Font.ini"), _load_numeric_ini(elem / "fontlist.ini"),
         _load_colors(elem / "Color.txt"), decisions.get("scrolls", {}), options.font_uuid, layout, visual, options.visual_assets)
+    private_table = sections[root].get('StringTable', '')
+    private_path = options.client_root / private_table.replace('\\','/') if private_table else None
+    builder.string_tables = {0: _load_string_table(options.client_root / 'ui/Scheme/Case/string.txt'),
+                             1: _load_string_table(private_path) if private_path else {}}
     objects = builder.build()
     control_properties = {name: {"sourceType": cfg["._WndType"], "attributes": cfg}
                           for name,cfg in sections.items() if cfg.get("._WndType") in {"WndButton", "WndCheckBox"}}
@@ -1240,7 +1276,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     runtime_keys = {"DataBinding", "ExportToLua", "RefPath", "RefNode", "AreaFile", "MousePenetrable",
                     "FollowMouse", "FollowMouseOffset", "EnableClearZ", "PopupMethod", "StateCount", "ViewMutexKey"}
     supported = {"WndFrame", "WndWindow", "WndContainer", "Handle", "Image", "Animate", "Text", "WndButton", "WndCheckBox",
-                 "WndPage", "WndPageSet", "WndEdit", "WndScroll", "WndList", "WndTreeList", "WndFlexContainer", "Mask", "WndMask"}
+                 "WndPage", "WndPageSet", "WndEdit", "WndScroll", "WndList", "WndTreeList", "WndFlexContainer", "FlexHandle", "WndNewScrollBar", "Mask", "WndMask"}
     for name,cfg in sections.items():
         for key in sorted(runtime_keys & set(cfg)):
             report["warnings"].append({"code": "runtime_field_partial", "section": name, "field": key})

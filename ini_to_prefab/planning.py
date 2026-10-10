@@ -240,6 +240,10 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
         if refresh.get('differences'):
             warnings.append({'code': 'layout_refresh_changes_geometry', 'count': len(refresh['differences']),
                              'reason': 'See layoutRefresh for node-level position and size changes'})
+        if refresh.get('customComponentsNotExecuted'):
+            warnings.append({'code': 'runtime_components_require_validation',
+                'count': len(refresh['customComponentsNotExecuted']),
+                'reason': 'prefab_render does not execute generated JavaScript components; Creator runtime verification is required'})
     report = {'ok': validation_error is None and refresh_error is None, 'kind': 'ini-migration-result', 'output': str(output), 'dryRun': dry_run,
         'layoutRefresh': refresh, 'runtimeAssets': runtime_files,
         'generation': result, 'validation': validation, 'simplifications': plan['simplifications'],

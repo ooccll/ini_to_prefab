@@ -61,17 +61,33 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 布局使用源工具的 final stableRect，隐藏分支和分页补查保留独立状态快照；未得到最终矩形的节点单独记录，不用预排冒充最终布局。文本、字体、描边、阴影、按钮状态组、九宫边距和单图按源事实映射。动态约束保存为 layoutContract，未完成的运行时行为仍标记 needs_review。
 
-**布局与交互适配：** Handle/WndContainer 自动布局生成 `cc.Layout`。显式滚动 content 布局覆盖同节点的自动 Layout，并记录 `layout_explicit_override`；自动简化保留 Layout 的直接子 Handle，避免改变排版单位。固定尺寸不会阻止 Layout 重排位置。生成报告及一键结果中的 `layoutRefresh` 比较最终序列化图与 `prefab_render` 刷新后的宽、高、X、Y，逐节点记录变化；隐藏分支记为 skipped，不宣称已验证。发现变化保留候选并标记 needs_review，检查执行失败则阻止一键发布。旧行高、对齐和隐藏项占位规则仍有近似映射，详见节点告警。
+**布局与交互适配：** WndContainer 自动布局生成 `cc.Layout`；Handle 1–5 使用随包生成的 `LegacyHandleLayout`，并禁用同节点的原生 Layout，避免两个组件争抢位置。显式滚动 content 布局仍优先使用用户选择的原生 Layout，并记录 `layout_explicit_override`；自动简化保留布局参与节点，避免改变排版单位。固定尺寸不会阻止 Layout 重排位置。生成报告及一键结果中的 `layoutRefresh` 比较最终序列化图与 `prefab_render` 刷新后的宽、高、X、Y，逐节点记录变化；隐藏分支记为 skipped。自定义脚本列在 `customComponentsNotExecuted`，无静态差异时仍标记 static_only/runtime_required，不能视为脚本行为已通过。发现变化保留候选并标记 needs_review，检查执行失败则阻止一键发布。
 
 有最终矩形证据时，直接父级、相同锚点的 `AnchorArgs` 可生成持续对齐的 Widget；支持匹配该锚点的父级宽高拉伸。声明关系必须与已测矩形一致；跨节点、client 锚点、不完整关系、父自动布局和尺寸控制冲突保留静态结果并告警。Widget 使用向下为正的源 Y 偏移换算，不将两个锚点标志简单叠加。
 
-`ButtonDisable`、`DisableCheck`、窗口 `Disable` 及源测量禁用状态影响 Button/Toggle 的 interactable；没有视觉测量时也读取 `CheckedWhenCreate`。Animate 现在生成默认帧 Sprite，并保留帧序列证据；播放、计时与循环尚未实现，报告 `animate_static_frame_only`。
+`ButtonDisable`、`DisableCheck`、窗口 `Disable` 及源测量禁用状态影响 Button/Toggle 的 interactable；没有视觉测量时也读取 `CheckedWhenCreate`。Animate 使用动画组完整帧序列生成 `LegacyAnimate`，保留逐帧毫秒间隔，支持 LoopCount=-1 无限循环、0 停止、正数有限次数及 Reverse。逆向只改变方向，起始帧保留源事实；每次刷新至多推进一帧，结束停在末次显示帧。缺失资源时保留静态帧并告警；隐藏/停用时遵循 Cocos 组件暂停规则，旧引擎后台全局动画时钟尚未适配。
 
 具有可解析选中/未选中图片的复选框会额外生成 `LegacyToggleVisual` 脚本组件，按状态更新 Toggle 的默认、悬停、按下、禁用图片；缺失的非默认图片退回该状态默认图。它不改变交互开关或分页显隐，不依赖本项目引擎启动时会清空的 checkMark。状态组只使用首帧，多帧动画、切换动画及字体状态仍需后续适配。脚本会响应 toggle 事件，并在 lateUpdate 检查未发事件的选中状态变化。
 
 脚本与 meta 随生成结果写入 `assets/Scripts/IniToPrefab/`，文件名、UUID 和脚本类 ID 由内容确定；一键模式纳入既有事务发布、冲突检查和回滚。独立 `run/convert` 带脚本时要求输出位于 Creator assets 内；dry-run 不写文件，同内容脚本复用，已有文件内容或 UUID 冲突时停止。脚本适用于 Creator 2.4 JavaScript 组件运行环境；`prefab_render` 不执行脚本，实际 Creator/游戏原生 Lua 端的运行验收仍单独标为未完成。
 
 内置 `prefab_tool` 已补充合法脚本 UUID（36 位及压缩 22/23 位）组件识别，继续校验节点引用，并拒绝任意未知类型名。补丁在 `ini_to_prefab/runtime/patches/script_component_predicate.cpp`。需要重建时使用 `python rebuild_prefab_tool.py --source <prefab_tool源码目录>`；要求 PATH 中有 zig，脚本复制源文件到临时目录后编译，只更新本项目内置 EXE 和哈希清单，不修改参考工程源码。
+
+**第二批适配范围：**
+
+| 功能 | 转换行为 | 保留的边界 |
+| --- | --- | --- |
+| WndNewScrollBar | 按 ScrollView 的 VerScrollBar/HorScrollBar、方向按钮和 SlideBtn 显式引用生成联动组件；支持拖动、按钮步进、轨道翻页、无范围时隐藏滑块及按步数比例调整滑块大小 | 仅绑定可确认的直接滑块；未绑定或 Lua 动态驱动的滚动条告警，不猜测内容。默认步长沿用旧引擎 10 像素，运行时可调整组件 stepSize。 |
+| Text | 无布局快照时将 AutoSize 映射为 Label 自动尺寸；有快照时保持初始矩形，文字/字号等改变后由 LegacyTextSizing 重新测量。AutoEtc 用同字体 Label 测量并生成省略号，保留 fullText，空间变大时恢复全文 | 竖排、富文本片段和 AutoTip 的提示服务尚需专门适配；不得当作普通字符省略。 |
+| WndEdit | 正确引用 Label/Sprite 组件；正文和占位文字分别解析字符串表，独立处理字号、字体、颜色、透明度、对齐、偏移；内边距在 EditBox 初始化及尺寸变化后重新应用 | 原生 HTML 输入覆盖层、选区/光标样式和数值过滤细则需要目标运行端验收。 |
+| Handle | 保留原节点层级，支持块级换行、固定/可变行高、间距、行内和整体对齐、反向排列、自动尺寸以及隐藏项是否占位；树容器仅排列 TreeLeaf | RichText 文本内联片段、制表符和树展开/缩进不等价于普通节点排版，继续记录节点级告警；HandleType=6 保留近似原生 Grid。 |
+| Flex | WndFlexContainer/FlexHandle/WndList/WndTreeList 通过 Yoga 处理行列、换行、主轴/交叉轴对齐、内外边距、grow/shrink/basis、宽高约束、宽高比、嵌套容器及 AutoLength 的交叉轴增长 | 不自动推断列表数据源或虚拟化。运行期新增排版项需登记组件 items，并同步 itemSettings；旧引擎 Yoga 版本与所带版本的边界差异须通过真实场景验证。 |
+
+Yoga 使用随工具分发的 `yoga-layout-prebuilt@1.10.0` 浏览器构建，转换和运行不需要联网安装 npm 包。原始 tarball 的 SHA-512、源文件 SHA-256、打包变换和许可证来源记录在 `ini_to_prefab/runtime/vendor/provenance.json`，两份 MIT 许可证保留在生成模块头部。Flex 适配组件与 Yoga 模块一起按内容生成文件名与 UUID，并作为同一发布事务的资源；缺少依赖时拒绝生成。
+
+完整回归使用 `python -m pytest -q`，需要 Python/pytest 和 PATH 中的 Node.js；Node.js 仅运行 JavaScript 逻辑测试，不是转换器或 Cocos 游戏运行时的依赖。
+
+本机 CharacterPanel 第二批暂存检查保留 953 个源节点，生成 6 个动画、26 个 Handle、1 个 Flex、1 个滚动条和 8 个自动文本尺寸组件；255 个激活节点静态几何一致、700 个隐藏节点跳过、资源引用缺失为 0。另一个滚动条缺少可确认的绑定，6 个 Handle 涉及文本片段，仍有明确告警。此检查复用经哈希核实的源审计，资源从历史暂存基线只读准备，未覆盖正式工程，也未执行 Creator/原生 Lua 端交互验收。
 
 **隐藏布局并行补查：** GUI、一键转换及分阶段审计默认使用最多 4 个独立 `ini_render` 进程。先查询默认状态，按原分节顺序构造并去重补查状态，再限量并行执行；快照编号、节点选用的快照、默认显隐和未完成布局的处理保持原串行语义。始终最多 4 个请求在途，工作线程只返回结果，由调用线程按提交顺序归档；失败时取消尚未开始的请求，等待已启动的请求结束并报错，不返回部分成功结果。分阶段 `audit --layout-workers 1` 可串行运行，允许值为 1–4；Python 的 `audit_ini(..., layout_workers=1)` / `collect_layout(..., workers=1)` 提供同样控制。每个快照的节点索引复用一次，避免逐节点重复建索引。
 

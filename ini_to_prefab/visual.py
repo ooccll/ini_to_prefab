@@ -58,6 +58,12 @@ def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]]) -> dict
         frames=groups.get(int(raw))
         return copy.deepcopy(frames) if frames else []
     states={}
+    if cfg.get('._WndType') == 'Animate':
+        # The probe's selectedFrame is only the current image, not the animation.
+        raw = cfg.get('Group', '0')
+        if int(raw) >= 0:
+            frames = groups.get(int(raw), [])
+            if frames: return {'normal': copy.deepcopy(frames)}
     for state,key in [('normal','NormalGroup'),('hover','MouseOverGroup'),('pressed','MouseDownGroup'),('disabled','DisableGroup')]:
         frames=group(key)
         if frames is not None:states[state]=frames
@@ -91,6 +97,9 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     manifest={'kind':'ini-visual-assets','assetsRoot':str(assets_root),'fonts':{},'images':{},'inputs':[], 'outputs':[], 'unknowns':[],
               'cacheSummary':{'packedReused':0,'metadataRefreshed':0,'rebuilt':0}}
     font_paths=set();images={}
+    from .toolkit import read_ini
+    elem=client/'ui/Scheme/Elem'
+    schemes=read_ini(elem/'Font.ini');definitions=read_ini(elem/'fontlist.ini')
     from .resource_identity import (cache_file, packing_fingerprint, reusable, preserve_atlas,
                                     atlas_cache_record, prepare_cached_atlas, metadata_reusable)
     fingerprint_options = packing_fingerprint(client) if atlas_destination else None
@@ -103,6 +112,11 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             text=fact.get('text',{})
             if text.get('fontPath') and (cfg.get('._WndType')=='Text' or cfg.get('$Text')):
                 font_paths.add(Path(text['fontPath']))
+            if cfg.get('._WndType') == 'WndEdit':
+                for key in ('FontScheme','PlaceholderFontScheme'):
+                    scheme=schemes.get(cfg.get(key,'0'),{})
+                    raw_font=definitions.get(scheme.get('FontID','0'),{}).get('File')
+                    if raw_font: font_paths.add(source_asset(client,raw_font))
             raw=cfg.get('Image')
             effective=cfg
             resource=fact.get('resource',{})
@@ -271,12 +285,13 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     from .toolkit import read_ini
     from .core import _load_colors
     elem=client/'ui/Scheme/Elem'
-    schemes=read_ini(elem/'Font.ini');definitions=read_ini(elem/'fontlist.ini');colors=_load_colors(elem/'Color.txt')
+    colors=_load_colors(elem/'Color.txt')
     used_schemes=set()
     for audit in audits:
         for cfg in audit['sections'].values():
-            for key in ('FontScheme','NormalFont','MouseOverFont','MouseDownFont','DisableFont','UncheckFont','CheckFont'):
+            for key in ('FontScheme','PlaceholderFontScheme','NormalFont','MouseOverFont','MouseDownFont','DisableFont','UncheckFont','CheckFont'):
                 if cfg.get(key):used_schemes.add(cfg[key])
+            if cfg.get('._WndType') == 'WndEdit': used_schemes.add(cfg.get('PlaceholderFontScheme','0'))
     manifest['fontStyles']={}
     for key in sorted(used_schemes):
         scheme=schemes.get(key,{})

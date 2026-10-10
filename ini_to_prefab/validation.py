@@ -10,8 +10,10 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
     This is a static preview check, not a claim of Creator runtime acceptance.
     Hidden branches are reported as unmeasured; they are not silently activated.
     """
+    custom = [{'node': c['node'], 'type': c['type']} for c in graph['components'] if not c['type'].startswith('cc.')]
     if not any(c['type'] in {'cc.Layout', 'cc.Widget'} for c in graph['components']):
-        return {'status': 'not_needed', 'checked': 0, 'differences': [], 'skipped': []}
+        return {'status': 'runtime_required' if custom else 'not_needed', 'checked': 0,
+                'differences': [], 'skipped': [], 'customComponentsNotExecuted': custom, 'runtimeVerified': False}
     from .workspace import ascii_path
     prefab = prefab.resolve()
     assets = next((p for p in prefab.parents if p.name.lower() == 'assets'), None)
@@ -45,8 +47,9 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
         if any(abs(d) > 1e-6 for d in delta):
             differences.append({'node': node['name'], 'key': node['key'], 'path': path,
                                 'beforeWHXY': expected, 'afterWHXY': after, 'deltaWHXY': delta})
-    return {'status': 'needs_review' if differences else 'matched', 'checked': checked,
+    return {'status': 'needs_review' if differences else ('static_only' if custom else 'matched'), 'checked': checked,
             'differences': differences, 'skipped': skipped, 'runtimeVerified': False,
+            'customComponentsNotExecuted': custom,
             'basis': 'serialized_graph_vs_prefab_render_after_layout'}
 
 
