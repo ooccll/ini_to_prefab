@@ -88,3 +88,17 @@ def test_broken_plan_evidence_stops_cli_before_creating_prefab(tmp_path):
     assert not output['ok'] and 'missing' in output['error']
     assert not (tmp_path / 'output.prefab').exists()
     assert not (tmp_path / 'result.json').exists()
+
+
+def test_audit_cli_serial_and_parallel_layouts_are_identical(tmp_path):
+    client,ini=client_fixture(tmp_path)
+    with ini.open('ab') as stream:
+        for i in range(3):
+            stream.write(f'[Hidden{i}]\r\n._WndType=WndWindow\r\n._Parent=Screen\r\nWidth=30\r\nHeight=20\r\nLockShowAndHide=1\r\n'.encode('ascii'))
+    before=ini.read_bytes()
+    serial=tmp_path/'serial/audit.json';parallel=tmp_path/'parallel/audit.json'
+    invoke('audit','--ini',ini,'--probe-hidden-layout','--layout-workers','1','--out',serial)
+    invoke('audit','--ini',ini,'--probe-hidden-layout','--out',parallel)
+    assert read_report(serial)==read_report(parallel)
+    assert read_json(serial)['layout']==read_json(parallel)['layout']
+    assert ini.read_bytes()==before

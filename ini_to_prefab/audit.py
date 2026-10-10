@@ -81,12 +81,13 @@ def lua_facts(ini: Path, sections: dict, explicit: list[Path]) -> dict:
             'dependencies': dependencies, 'coverage': 'partial', 'unknowns': unresolved}
 
 
-def audit_ini(path: Path, lua_paths: list[Path] | None = None, *, probe_hidden_layout=False, discover_dependencies=False) -> dict:
+def audit_ini(path: Path, lua_paths: list[Path] | None = None, *, probe_hidden_layout=False,
+              discover_dependencies=False, layout_workers=4) -> dict:
     path = path.resolve()
     sections = read_ini(path)
     graph = graph_facts(sections)
     from .layout import collect_layout
-    layout = collect_layout(path, sections, probe_hidden=probe_hidden_layout)
+    layout = collect_layout(path, sections, probe_hidden=probe_hidden_layout, workers=layout_workers)
     from .visual import collect_visual
     visual = collect_visual(path, sections)
     lua = discover_lua_facts(path, sections, lua_paths or []) if discover_dependencies else lua_facts(path, sections, lua_paths or [])

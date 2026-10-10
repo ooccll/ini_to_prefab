@@ -59,6 +59,8 @@ def main() -> int:
     audit.add_argument('--lua', action='append', type=Path, default=[])
     audit.add_argument('--out', required=True, type=Path)
     audit.add_argument('--probe-hidden-layout', action='store_true', help='materialize explicitly recorded hidden/page layout snapshots without editing INI')
+    audit.add_argument('--layout-workers', type=int, choices=range(1,5), default=4,
+                       help='parallel hidden layout queries (1-4, default 4; 1 runs serially)')
     plan = commands.add_parser('plan')
     plan.add_argument('--audit', required=True, type=Path)
     plan.add_argument('--client-root', required=True, type=Path)
@@ -112,7 +114,8 @@ def main() -> int:
             write_json(json_output(args.out),result)
             result={'ok':True,'fonts':len(result['fonts']),'atlases':len(result['images']),'unknowns':result['unknowns'],'out':str(args.out)}
         elif args.command == 'audit':
-            result = audit_ini(args.ini, args.lua, probe_hidden_layout=args.probe_hidden_layout)
+            result = audit_ini(args.ini, args.lua, probe_hidden_layout=args.probe_hidden_layout,
+                               layout_workers=args.layout_workers)
             write_report(json_output(args.out), result, store=report_store)
             result = {'ok': True, 'out': str(args.out.resolve()), 'sectionCount': result['sectionCount'],
                       'scrollCount': len(result['scrolls']), 'luaCoverage': result['lua']['coverage'], 'graph': {k:v for k,v in result['graph'].items() if k != 'children'}}

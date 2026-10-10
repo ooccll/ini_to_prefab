@@ -1,26 +1,57 @@
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from itertools import islice
 from pathlib import Path
 from .toolkit import call_json
 
 
-def collect_layout(ini: Path, sections: dict, *, probe_hidden=False) -> dict:
+DEFAULT_LAYOUT_WORKERS = 4
+
+
+def _ordered_queries(query, states, workers):
+    """Keep at most workers requests outstanding and consume in source order."""
+    if workers == 1:
+        yield from map(query, states)
+        return
+    executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='ini-layout')
+    pending = deque()
+    states = iter(states)
+    try:
+        for state in islice(states, workers):
+            pending.append(executor.submit(query, state))
+        while pending:
+            yield pending.popleft().result()
+            for state in islice(states, 1):
+                pending.append(executor.submit(query, state))
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
+def collect_layout(ini: Path, sections: dict, *, probe_hidden=False, workers=DEFAULT_LAYOUT_WORKERS) -> dict:
+    if type(workers) is not int or not 1 <= workers <= DEFAULT_LAYOUT_WORKERS:
+        raise ValueError('layout workers must be an integer between 1 and 4')
     request={'ini':str(ini.resolve()),'select':{'all':[{'field':'name','op':'exists'}]},
              'include':['layout','layoutSources','visibility']}
-    snapshots=[]
     def query(state):
         current=dict(request)
         if state:current['state']=state
         response=call_json('ini_render','query','--request','-',request=current)
         data=response['data']
         if data['coordinateSpace']['origin']!='layout-world':raise ValueError('unexpected source coordinate system')
-        snapshots.append({'request':current,'coordinateSpace':data['coordinateSpace'],
-                          'nodes':data['nodes'],'diagnostics':response['diagnostics']})
-        return len(snapshots)-1,{n['name']:n for n in data['nodes']}
-    base_id,base=query([])
-    selected={name:base_id for name in sections}
+        return {'request':current,'coordinateSpace':data['coordinateSpace'],
+                'nodes':data['nodes'],'diagnostics':response['diagnostics']}
+    # The default snapshot is always first; it is the only source of visibility
+    # blockers used to construct independent transient state requests.
+    snapshots=[query([])]
+    by_snapshot=[{n['name']:n for n in snapshots[0]['nodes']}]
+    base=by_snapshot[0]
+    selected={name:0 for name in sections}
     probes={}
+    states={}
+    node_probes={}
     if probe_hidden:
         for name in sections:
             if base.get(name,{}).get('layoutStatus')=='final':continue
@@ -37,12 +68,22 @@ def collect_layout(ini: Path, sections: dict, *, probe_hidden=False) -> dict:
                     if sections.get(parent,{}).get('._WndType')=='WndPageSet':
                         state.append({'section':parent,'field':'page','value':cur})
             key=tuple((s['section'],s['field'],s['value']) for s in state)
-            if key not in probes:probes[key]=query(state)
+            states.setdefault(key,state)
+            node_probes[name]=key
+        if states:
+            with closing(_ordered_queries(query,states.values(),min(workers,len(states)))) as results:
+                for key,snapshot in zip(states,results):
+                    snapshot_id=len(snapshots)
+                    snapshots.append(snapshot)
+                    by_name={n['name']:n for n in snapshot['nodes']}
+                    by_snapshot.append(by_name)
+                    probes[key]=(snapshot_id,by_name)
+        for name,key in node_probes.items():
             snapshot_id,nodes=probes[key]
             if nodes.get(name,{}).get('layoutStatus')=='final':selected[name]=snapshot_id
     nodes={};clips=set()
     for name in sections:
-        sid=selected[name];by_name={n['name']:n for n in snapshots[sid]['nodes']}
+        sid=selected[name];by_name=by_snapshot[sid]
         node=by_name.get(name)
         if node is None:
             nodes[name]={'status':'missing','snapshot':sid};continue
