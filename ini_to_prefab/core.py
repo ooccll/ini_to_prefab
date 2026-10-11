@@ -519,7 +519,7 @@ class PrefabBuilder:
                "_dstBlendFactor": 771, "_spriteFrame": {"__uuid__": data["uuid"]} if data else None,
                "_type": 1 if image_type in {10,11,12,17,18,19} else 0, "_sizeMode": 0,
                "_fillType": 0, "_fillCenter": _vec2(0, 0), "_fillStart": 0, "_fillRange": 0,
-               "_isTrimmedMode": True, "_atlas": {"__uuid__": data["atlas_uuid"]} if data else None, "_id": ""}
+               "_isTrimmedMode": False, "_atlas": {"__uuid__": data["atlas_uuid"]} if data else None, "_id": ""}
         if image_type in {1,2,3,4}:
             percent=max(0,min(1,_num(cfg.get('AnimatePercent',cfg.get('ImagePercent')),1)))
             obj.update(_type=3,_fillType=0 if image_type in {1,2} else 1,
