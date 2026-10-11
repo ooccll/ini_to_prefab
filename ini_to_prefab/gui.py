@@ -4,6 +4,7 @@ import os
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -26,6 +27,7 @@ class App(tk.Tk):
         self.client = tk.StringVar(value=saved['client_root'])
         self.atlas = tk.StringVar(value=saved['atlas_output_root'])
         self.preserve = tk.BooleanVar(value=saved['preserve_hierarchy'])
+        self.generation_time = tk.StringVar(value='生成耗时：未生成')
         self.events = queue.Queue()
         self.running = False
         self.result_dir = None
@@ -63,6 +65,7 @@ class App(tk.Tk):
         self.repair_button = ttk.Button(root, text='检查/修复资源引用', command=self._repair)
         self.repair_button.grid(row=8, column=0, sticky='w', pady=8)
         ttk.Label(root, text='Cocos 完成导入后，可检查当前 INI 对应的 Prefab。').grid(row=8, column=1, columnspan=2, sticky='w')
+        ttk.Label(root, textvariable=self.generation_time).grid(row=9, column=0, columnspan=3, sticky='w')
 
     def _browse(self, var, kind):
         value = filedialog.askopenfilename(filetypes=[('INI', '*.ini')]) if kind == 'file' else filedialog.askdirectory()
@@ -87,6 +90,8 @@ class App(tk.Tk):
                       preserve_hierarchy=self.preserve.get(),
                       progress=lambda message: self.events.put(('log', message)))
         self.running = True
+        started = time.perf_counter()
+        self.generation_time.set('生成耗时：生成中…')
         self.result_dir = None
         self.open_button.configure(state='disabled')
         self.prefab_button.configure(state='disabled')
@@ -98,9 +103,10 @@ class App(tk.Tk):
         def worker():
             try:
                 from ini_to_prefab.pipeline import automatic_convert
-                self.events.put(('result', automatic_convert(ini, **kwargs)))
+                result = automatic_convert(ini, **kwargs)
+                self.events.put(('result', (result, time.perf_counter() - started)))
             except Exception as exc:
-                self.events.put(('error', str(exc)))
+                self.events.put(('generation-error', (str(exc), time.perf_counter() - started)))
         threading.Thread(target=worker, daemon=True).start()
 
     def _repair(self):
@@ -130,6 +136,10 @@ class App(tk.Tk):
         try:
             while True:
                 kind, payload = self.events.get_nowait()
+                duration_text = None
+                if kind in ('result', 'generation-error'):
+                    payload, elapsed = payload
+                    duration_text = f'生成耗时：{elapsed:.2f} 秒'
                 if kind == 'log':
                     self.log.insert('end', payload + '\n')
                 else:
@@ -153,7 +163,7 @@ class App(tk.Tk):
                         self.log.insert('end', '报告：' + str(payload.report_path) + '\n')
                         self.log.see('end')
                         continue
-                    if kind == 'error':
+                    if kind in ('error', 'generation-error'):
                         self.log.insert('end', '转换失败：' + payload + '\n')
                     else:
                         self.result_dir = payload.report_path.parent
@@ -168,6 +178,9 @@ class App(tk.Tk):
                             self.log.insert('end', f"\nPrefab：{payload.prefab_path}\n自动简化操作：{review.get('selected', 0)}；保留项：{review.get('retained', 0)}\n静态转换已完成；外观差异和运行时待确认项见报告。\n")
                         else:
                             self.log.insert('end', '转换失败：' + payload.report.get('error', '') + '\n现场：' + payload.report.get('workDirectory', '') + '\n')
+                    if duration_text:
+                        self.generation_time.set(duration_text)
+                        self.log.insert('end', duration_text + '\n')
                 self.log.see('end')
         except queue.Empty:
             pass
