@@ -581,7 +581,7 @@ class PrefabBuilder:
                "_spacingX": math.floor(_num(cfg.get('FontSpacing'))*spacing_scale+.5), "_batchAsBitmap": False, "_styleFlags": 0,
                "_underlineHeight": 0, "_N$horizontalAlign": _int(cfg.get("HAlign")),
                "_N$verticalAlign": _int(cfg.get("VAlign")), "_N$fontFamily": "Arial",
-               "_N$overflow": 0 if not self.layout_facts and cfg.get('._WndType') == 'Text' and self._layout_resize(cfg) and not _bool(cfg.get('AutoEtc')) else 1,
+               "_N$overflow": 0 if cfg.get('._WndType') == 'Text' and _bool(cfg.get('ShowAll'), True) else 1,
                "_N$cacheMode": 0, "_id": ""}
         if obj['_N$overflow'] == 0: obj['_enableWrapText'] = False
         # Cocos Label stores text color on the node. The parent node already

@@ -69,7 +69,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 | 锚点 / 拉伸 | 有最终矩形证据时，将直接父级、相同锚点且与测量结果一致的关系映射为已有 Widget | 跨节点、client 锚点、不完整关系及与父布局冲突时保留静态结果并告警 |
 | 按钮 / 复选框 | 映射禁用、默认选中、初始图片及已有 Button 状态字段；分页继续复用工程已有 ToggleObject/ToggleGroup | 选中/未选中整套换图、状态字体及多帧过渡不新增脚本实现，保留源状态证据和告警 |
 | Animate | 复用现有 cc.Animation，生成原生 .anim 序列帧资源；按毫秒间隔生成离散 SpriteFrame 关键帧，支持无限循环、有限次数和从源起始帧反向播放；LoopCount=0 保持静止 | 缺帧、零间隔或展开超过 10000 帧时保留静态图并告警；原生连续时间/隐藏时暂停与旧引擎时钟不同，仍需运行验收 |
-| Text | 使用 Label；有布局快照时保留初始矩形，无快照时按已有 Label 自动尺寸能力设置 | 动态尺寸、省略号、AutoTip、竖排和富文本片段没有等价原生映射时告警，不添加行为组件 |
+| Text | 使用 Label；`ShowAll=1` 或缺省时设为 `Overflow.NONE`，`ShowAll=0` 时设为 `CLAMP`；有布局快照时保留序列化初始矩形，NONE 刷新后的自动尺寸变化记录在 layoutRefresh | 动态尺寸、省略号、AutoTip、竖排和富文本片段没有等价原生映射时告警，不添加行为组件 |
 | WndEdit | 按目标工程实际存储格式使用 _N$textLabel/_N$placeholderLabel/_N$background 组件引用及 _N$inputFlag/_N$inputMode；保留独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox，不能等价的设置告警 |
 | WndNewScrollBar | 仅在方向、层级、叶子 Sprite 滑块、自动尺寸比例及初始几何匹配时绑定已有 cc.Scrollbar 与 ScrollView | 原生 Scrollbar 只同步显示；滑块拖动和方向按钮事件不生成处理器。固定尺寸、不匹配的步数比例及复杂滑块保留静态结果并告警 |
 | Flex | 保留源最终布局及已有 ScrollView 内容引用 | 不引入 Yoga 或新的布局组件，无法表达的动态行为报告未映射 |

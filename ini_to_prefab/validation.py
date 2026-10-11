@@ -11,7 +11,10 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
     Hidden branches are reported as unmeasured; they are not silently activated.
     """
     custom = [{'node': c['node'], 'type': c['type']} for c in graph['components'] if not c['type'].startswith('cc.')]
-    if not any(c['type'] in {'cc.Layout', 'cc.Widget'} for c in graph['components']):
+    needs_refresh = any(c['type'] in {'cc.Layout', 'cc.Widget'} or
+        (c['type'] == 'cc.Label' and c['attrs'].get('_N$overflow', c['attrs'].get('_overflow', 0)) in {0, 3})
+        for c in graph['components'])
+    if not needs_refresh:
         return {'status': 'runtime_required' if custom else 'not_needed', 'checked': 0,
                 'differences': [], 'skipped': [], 'customComponentsNotExecuted': custom, 'runtimeVerified': False}
     from .workspace import ascii_path

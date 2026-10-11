@@ -104,6 +104,37 @@ def test_font_fallback_keeps_hidden_text_and_applies_font_scale_once():
     assert label['_string']=='literal' and label['_fontSize']==24 and label['_spacingX']==3
 
 
+@pytest.mark.parametrize('show_all', [None, '1', '0'])
+@pytest.mark.parametrize('measured_layout', [False, True])
+def test_text_show_all_preserves_full_render_and_unchecked_clips(tmp_path, show_all, measured_layout):
+    from PIL import Image
+    cfg = {'._WndType': 'Text', '._Parent': 'Root', 'Width': '24', 'Height': '24',
+           'Left': '80', 'Top': '20', 'OrgText': '1', '$Text': 'MMMMMMMMMM', 'AutoSize': '1'}
+    if show_all is not None:
+        cfg['ShowAll'] = show_all
+    root = {'._WndType': 'WndFrame', 'Width': '400', 'Height': '120'}
+    rect = {'x': 0, 'y': 0, 'w': 400, 'h': 120}
+    layout = {'clipOwners': [], 'snapshots': [{'nodes': []}], 'nodes': {
+        'Root': {'status': 'final', 'rect': rect, 'parentRect': None},
+        'Text': {'status': 'final', 'rect': {'x': 80, 'y': 20, 'w': 24, 'h': 24}, 'parentRect': rect}}}
+    _, objects, _ = build({'Text': cfg}, root=root, layout_facts=layout if measured_layout else None)
+    assert node(objects, 'Text')['_contentSize'] == {'__type__': 'cc.Size', 'width': 24, 'height': 24}
+    prefab = tmp_path / 'text.prefab'
+    call_json('prefab_tool', 'create', prefab, '--force', '--plan', '-', request=symbolic_plan(objects, 'show-all'))
+    generated = read_json(prefab)
+    assert component(generated, 'cc.Label')['_N$overflow'] == (1 if show_all == '0' else 0)
+    output = tmp_path / 'text.png'
+    call_json('prefab_render', 'render', prefab, '--out', output, '--canvas-w', '400', '--canvas-h', '120')
+    with Image.open(output) as image:
+        bounds = image.convert('RGBA').getchannel('A').getbbox()
+    assert bounds is not None
+    visible_width = bounds[2] - bounds[0]
+    if show_all == '0':
+        assert visible_width <= 24
+    else:
+        assert visible_width > 72
+
+
 @pytest.mark.parametrize('loop,reverse,values,duration,wrap',[
     (-1,False,[1,2,3,1],.6,2),(1,False,[1,2,3,3],.6,1),(2,False,[1,2,3,1,2,3,3],1.2,1),
     (1,True,[1,1],.1,1),(2,True,[1,3,2,1,1],.7,1),(-1,True,[1,3,2,1],.6,2)])

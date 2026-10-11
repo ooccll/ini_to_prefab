@@ -7,6 +7,7 @@ from ini_to_prefab.core import PrefabBuilder
 from ini_to_prefab.layout import collect_layout,rect_geometry,compare_local_layout
 from ini_to_prefab.planning import symbolic_plan
 from ini_to_prefab.toolkit import call_json
+from ini_to_prefab.validation import inspect_layout_refresh
 
 
 class Resolver:
@@ -75,15 +76,25 @@ def test_probe_records_page_and_visibility_state_without_editing_source(monkeypa
     assert not (tmp_path/'root.ini').exists()
 
 
-def test_label_renderer_does_not_resize_effective_layout_rect(tmp_path):
+@pytest.mark.parametrize('show_all', ['0', '1'])
+def test_label_show_all_size_changes_are_reported_after_refresh(tmp_path, show_all):
     report={'warnings':[],'errors':[]}
     s=sections();s['Content']['._WndType']='Text';s['Content']['OrgText']='1';s['Content']['$Text']='Short'
+    s['Content']['ShowAll']=show_all
     f=facts();f['clipOwners']=[]
     objects=PrefabBuilder('Root',s,report,Resolver(),layout_facts=f).build()
+    graph=symbolic_plan(objects,'label-fixture')
     path=tmp_path/'label.prefab'
-    call_json('prefab_tool','create',str(path),'--plan','-','--force','--allow-unknown',request=symbolic_plan(objects,'label-fixture'))
+    call_json('prefab_tool','create',str(path),'--plan','-','--force','--allow-unknown',request=graph)
     state=call_json('prefab_render','state',str(path),'--canvas-w','1000','--canvas-h','600')
-    assert compare_local_layout(f,state)['ok']
+    refresh=inspect_layout_refresh(path,graph)
+    if show_all=='0':
+        assert compare_local_layout(f,state)['ok']
+        assert refresh['status']=='not_needed'
+    else:
+        assert not compare_local_layout(f,state)['ok']
+        assert refresh['status']=='needs_review'
+        assert {d['node'] for d in refresh['differences']}=={'Content'}
 
 
 def test_layout_probes_do_not_make_hidden_pages_and_dialogs_visible():
