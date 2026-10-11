@@ -33,7 +33,7 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/a
 
 临时数据位于工具根目录 `temp/<任务ID>/`。原生工具通过临时 ASCII 盘符访问中文目录，实际数据仍在本任务目录中；无法建立映射时直接报告错误。成功保存 `reports/<任务ID>/result.json`、简化/保留原因、决策和运行时摘要，然后清理本次临时数据；失败保留现场。清理失败单独提示，不清理历史任务，也不沿目录链接删除其他资源。GUI 提供打开 Prefab 和报告目录的按钮。
 
-**自动精简边界：** 工具逐项检查结构、变换、显隐、组件和引用；发现关联 Lua 而无法证明间接绑定安全时保留节点并说明原因，不调用模型、不伪造 `luaReviewed=true`。动态 Lookup、Lua 移植和引擎交互验收仍需人工处理。静态成功的 `needs_review` 不等于运行时通过；默认状态截图不证明所有分页均已像素验收。
+**自动精简边界：** 工具逐项检查结构、变换、显隐、组件和引用；发现节点的直接 Lua 引用时保留节点并说明原因。仅发现关联 Lua、未发现该节点直接引用时，允许通过全部静态检查的 Handle 折叠和按钮背景合并，并在精简审查及转换报告中记录 `lua_indirect_access_unverified` 告警。不调用模型、不伪造 `luaReviewed=true`；“保留原层级”、最终布局、INI/组件引用、父 Layout 等检查继续生效。动态 Lookup、Lua 移植和引擎交互验收仍需人工处理。静态成功的 `needs_review` 不等于运行时通过；默认状态截图不证明所有分页均已像素验收。
 
 兼容原独立结果包模式：显式传入 `--out-root <尚不存在的目录>`，保留完整中间报告与对照图，不发布最终目录。该参数不能与 `--prefab-root` / `--atlas-output-root` 同用；此模式的 `--atlas-root`、`--imported-font-root` 指定复用来源。
 

@@ -3,11 +3,12 @@ from pathlib import Path
 import pytest
 
 from ini_to_prefab.automatic import automatic_decisions, automatic_scrolls
-from ini_to_prefab.audit import discover_lua_facts, graph_facts
-from ini_to_prefab.core import PrefabBuilder
-from ini_to_prefab.planning import simplify
+from ini_to_prefab.audit import audit_ini, discover_lua_facts, graph_facts
+from ini_to_prefab.core import ConversionOptions, PrefabBuilder, create_migration_plan
+from ini_to_prefab.planning import execute_plan, simplify
 from ini_to_prefab.pipeline import automatic_convert, infer_client
 from ini_to_prefab.toolkit import read_json
+from ini_to_prefab.report_io import read_report
 
 
 class Resolver:
@@ -48,35 +49,114 @@ def test_automatic_fold_preserves_text_position_and_records_label():
     assert bindings['Text']['target'] == 'Btn'
     assert [c['operation'] for c in changes] == ['collapse_handle', 'bind_button_label_property']
     assert review['runtimeVerified'] is False
+    assert review['warnings'] == []
     assert 'luaReviewed' not in decisions['collapseHandles'][0]
 
 
 @pytest.mark.parametrize('properties', [{'HandleType': '3'}, {'LockShowAndHide': '1'}, {'EventID': '1'}, {'AnchorDst': 'Btn'}])
-def test_automatic_retains_behavioral_handles(properties):
+@pytest.mark.parametrize('associated_lua', [False, True])
+def test_automatic_retains_behavioral_handles(properties, associated_lua):
     sections = fixture()
     sections['Handle'].update(properties)
     objects, audit = build(sections)
+    if associated_lua:
+        audit['lua']['files'] = [{'path': 'screen.lua'}]
     decisions, review = automatic_decisions(objects, audit)
     assert decisions['collapseHandles'] == []
     assert review['candidates'][0]['status'] == 'retained'
     assert review['candidates'][0]['reason']
+    assert review['warnings'] == []
 
 
-def test_automatic_does_not_treat_absent_direct_lua_hits_as_proof():
+@pytest.mark.parametrize('lua', [
+    {'files': [{'path': 'screen.lua'}]},
+    {'dependencies': [{'source': 'require(moduleName)'}]},
+    {'evidence': [{'sections': ['Btn'], 'apis': ['Lookup']}]},
+])
+def test_automatic_folds_without_direct_lua_hits_and_records_unknown_access(lua):
+    objects, audit = build(fixture())
+    audit['lua'].update(lua)
+    decisions, review = automatic_decisions(objects, audit)
+    result, _, _ = simplify(objects, audit, decisions)
+    assert not any(o.get('_name') == 'Handle' for o in result)
+    assert position(objects, 'Text') == position(result, 'Text')
+    assert review['candidates'][0]['status'] == 'selected'
+    assert review['candidates'][0]['warnings'] == review['warnings']
+    assert [(w['code'], w['node'], w['operation']) for w in review['warnings']] == [
+        ('lua_indirect_access_unverified', 'Handle', 'collapse_handle')]
+    assert review['runtimeVerified'] is False
+    assert 'luaReviewed' not in decisions['collapseHandles'][0]
+
+
+def test_direct_lua_reference_still_blocks_automatic_and_explicit_folding():
     objects, audit = build(fixture())
     audit['lua']['files'] = [{'path': 'screen.lua'}]
+    audit['lua']['evidence'] = [{'sections': ['Handle'], 'source': 'frame:Lookup("Handle")'}]
     decisions, review = automatic_decisions(objects, audit)
     assert not decisions['collapseHandles']
-    assert review['candidates'][0]['reason'] == 'lua_indirect_bindings_not_proven_safe'
-    with pytest.raises(ValueError, match='luaReviewed'):
-        simplify(objects, audit, {'collapseHandles': [{'section': 'Handle', 'reason': 'test', 'staticReviewed': True}]})
+    assert review['candidates'][0]['reason'] == 'lua_direct_reference'
+    assert review['warnings'] == []
+    for approval in ({'staticReviewed': True}, {'luaReviewed': True}):
+        with pytest.raises(ValueError):
+            simplify(objects, audit, {'collapseHandles': [{'section': 'Handle', 'reason': 'test', **approval}]})
+
+
+@pytest.mark.parametrize('direct_background_reference', [False, True])
+def test_button_background_lua_rule_and_warning(direct_background_reference):
+    sections = fixture()
+    sections['Handle']['Height'] = '23'
+    sections['Bg'] = {'._WndType': 'Image', '._Parent': 'Handle', 'Width': '37', 'Height': '23'}
+    objects, audit = build(sections)
+    audit['lua']['files'] = [{'path': 'screen.lua'}]
+    if direct_background_reference:
+        audit['lua']['evidence'] = [{'sections': ['Bg'], 'source': 'handle:Lookup("Bg")'}]
+    decisions, review = automatic_decisions(objects, audit)
+    result, _, _ = simplify(objects, audit, decisions)
+    assert position(objects, 'Text') == position(result, 'Text')
+    candidate = next(c for c in review['candidates'] if c['section'] == 'Bg')
+    warnings = [w for w in review['warnings'] if w['node'] == 'Bg']
+    if direct_background_reference:
+        assert not decisions['buttonBackgrounds']
+        assert candidate['reason'] == 'lua_direct_reference'
+        assert any(o.get('_name') == 'Bg' for o in result)
+        assert warnings == []
+    else:
+        assert decisions['buttonBackgrounds']
+        assert not any(o.get('_name') == 'Bg' for o in result)
+        assert warnings[0]['operation'] == 'merge_button_background'
+        assert warnings[0]['code'] == 'lua_indirect_access_unverified'
+
+
+def test_plan_and_generated_report_keep_indirect_lua_warning(tmp_path):
+    client = tmp_path / 'client'
+    ini = client / 'ui/Config/Default/Screen.ini'
+    ini.parent.mkdir(parents=True)
+    ini.write_text(''.join(f'[{name}]\n' + ''.join(f'{k}={v}\n' for k, v in cfg.items())
+                           for name, cfg in fixture().items()), encoding='ascii')
+    ini.with_suffix('.lua').write_text('local handle = this:Lookup("", "")\n', encoding='ascii')
+    audit = audit_ini(ini, discover_dependencies=True)
+    prefab = tmp_path / 'project/assets/Prefab/Screen.prefab'
+    plan = create_migration_plan(ConversionOptions(ini, prefab.parent, client), audit, automatic=True)
+    warnings = [w for w in plan['warnings'] if w['code'] == 'lua_indirect_access_unverified']
+    assert [(w['node'], w['operation']) for w in warnings] == [('Handle', 'collapse_handle')]
+    assert plan['automaticReview']['warnings'] == warnings
+    assert not any(n['name'] == 'Handle' for n in plan['graphPlan']['nodes'])
+    report_path = tmp_path / 'generation.json'
+    report = execute_plan(plan, prefab, report_path)
+    assert report['ok']
+    assert report['status'] == 'needs_review'
+    assert all(w in report['warnings'] for w in warnings)
+    assert all(w in read_report(report_path)['warnings'] for w in warnings)
+    assert not any(o.get('_name') == 'Handle' for o in read_json(prefab))
 
 
 def test_preserve_hierarchy_disables_automatic_deletions():
     objects, audit = build(fixture())
+    audit['lua']['files'] = [{'path': 'screen.lua'}]
     decisions, review = automatic_decisions(objects, audit, preserve_hierarchy=True)
     assert not decisions['collapseHandles']
     assert review['candidates'][0]['reason'] == 'preserve_hierarchy_requested'
+    assert review['warnings'] == []
 
 
 def test_explicit_scroll_content_is_not_folded():
@@ -84,6 +164,7 @@ def test_explicit_scroll_content_is_not_folded():
     sections['Btn']['._WndType'] = 'WndScroll'
     sections['Btn']['ScrollHandle'] = 'Handle'
     objects, audit = build(sections)
+    audit['lua']['files'] = [{'path': 'screen.lua'}]
     audit['scrolls'] = [{'section': 'Btn'}]
     scrolls, _ = automatic_scrolls(audit)
     assert scrolls['Btn']['content'] == 'Handle'
@@ -151,6 +232,7 @@ def test_pipeline_validates_canvas_before_starting(tmp_path):
 
 def test_unmeasured_handle_is_retained():
     objects, audit = build(fixture())
+    audit['lua']['files'] = [{'path': 'screen.lua'}]
     audit['layout'] = {'nodes': {'Handle': {'status': 'hidden-prepass'}}}
     decisions, review = automatic_decisions(objects, audit)
     assert not decisions['collapseHandles']

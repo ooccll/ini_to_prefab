@@ -1244,6 +1244,7 @@ def _write_json(path: Path, data: Any) -> None:
 
 def create_migration_plan(options: ConversionOptions, audit: dict, decisions: dict | None = None, *, automatic=False, preserve_hierarchy=False) -> dict:
     from .planning import check_snapshot, simplify, symbolic_plan, logical_identity
+    from .automatic import lua_simplification_warnings
     options = options.resolve()
     decisions = decisions or {}
     auto_review = None
@@ -1324,6 +1325,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         decisions.update(selected)
         auto_review['scrolls'] = scroll_review
     objects, changes, bindings = simplify(objects, audit, decisions)
+    report['warnings'].extend(lua_simplification_warnings(audit, changes))
     source_identity=logical_identity(options.identity_namespace,options.ini_path,options.client_root)
     graph_plan = symbolic_plan(objects, source_identity)
     resources.extend({"path": path, "sha256": digest} for path,digest in report.get("resourceInputs", {}).items())

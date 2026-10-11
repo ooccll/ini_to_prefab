@@ -4,20 +4,30 @@ from .planning import simplify
 
 
 def automatic_lua_blockers(audit: dict, name: str) -> list[str]:
-    """Do not turn a partial text scan into a claim of complete Lua review."""
+    """Only direct Lua evidence blocks static structural simplification."""
     lua = audit.get('lua', {})
     direct = [e for e in lua.get('evidence', []) if name in e.get('sections', [])]
     if direct:
         return ['lua_direct_reference']
-    if lua.get('files') or lua.get('dependencies') or lua.get('evidence'):
-        return ['lua_indirect_bindings_not_proven_safe']
     return []
+
+
+def lua_simplification_warnings(audit: dict, changes: list[dict]) -> list[dict]:
+    """Keep indirect Lua access explicitly unverified after structural removal."""
+    lua = audit.get('lua', {})
+    if not (lua.get('files') or lua.get('dependencies') or lua.get('evidence')):
+        return []
+    return [{'code': 'lua_indirect_access_unverified', 'node': change['source'],
+             'operation': change['operation'],
+             'reason': '静态结构精简未发现该节点的直接 Lua 引用；匿名、索引或动态路径访问尚未验证。'}
+            for change in changes if change['operation'] in {'collapse_handle', 'merge_button_background'}]
 
 
 def automatic_decisions(objects: list[dict], audit: dict, *, preserve_hierarchy=False) -> tuple[dict, dict]:
     """Try the actual simplifier, preserving every rejected candidate and its reason."""
     decisions = {'collapseHandles': [], 'buttonBackgrounds': [], 'buttonLabels': []}
-    review = {'mode': 'conservative-static', 'runtimeVerified': False, 'candidates': []}
+    review = {'mode': 'static-with-direct-lua-protection', 'runtimeVerified': False,
+              'candidates': [], 'warnings': []}
     current = objects
 
     def attempt(kind, operation, name):
@@ -34,19 +44,23 @@ def automatic_decisions(objects: list[dict], audit: dict, *, preserve_hierarchy=
                 record.update(status='retained', reason=blockers[0])
             else:
                 try:
-                    result, _, _ = simplify(current, audit, {kind: [operation]})
+                    result, changes, _ = simplify(current, audit, {kind: [operation]})
                 except ValueError as exc:
                     record.update(status='retained', reason=str(exc))
                 else:
                     current = result
                     decisions[kind].append(operation)
                     record.update(status='selected', reason=operation['reason'])
+                    warnings = lua_simplification_warnings(audit, changes)
+                    if warnings:
+                        record['warnings'] = warnings
+                        review['warnings'].extend(warnings)
         review['candidates'].append(record)
 
     for name, cfg in audit['sections'].items():
         if cfg.get('._WndType') == 'Handle':
             attempt('collapseHandles', {'section': name, 'staticReviewed': True,
-                'reason': 'Automatic structural checks: pure translation, no behavior or known references; no associated Lua discovered.'}, name)
+                'reason': 'Automatic structural checks: pure translation, no behavior or direct Lua/INI references.'}, name)
     for name, cfg in audit['sections'].items():
         if cfg.get('._WndType') != 'WndButton':
             continue
