@@ -1059,14 +1059,18 @@ class PrefabBuilder:
             from .responsive import parent_widget
             attrs, reason = parent_widget(name, parent_name, self.sections, self.layout_facts)
             if reason:
-                self.report["warnings"].append({"code": "anchor_mapping_partial", "node": name, "reason": reason})
+                code = "anchor_measurement_mismatch" if reason == "anchor_measurement_mismatch" else "anchor_mapping_partial"
+                self.report["warnings"].append({"code": code, "node": name, "reason": reason})
             if attrs is None: return None
             return self.add({"__type__": "cc.Widget", "_name": "", "_objFlags": 0,
                 "node": {"__id__": node_id}, "_enabled": True, "_target": {"__id__": self.node_ids[parent_name]},
                 "alignMode": WIDGET_ALIGN_MODE, "_id": "", **attrs})
         args = cfg.get("AnchorArgs") or cfg.get("StretchAnchorArgs")
         target_name = cfg.get("AnchorDst") or cfg.get("StretchAnchorDst")
-        if not args and not target_name:
+        # AnchorDst without AnchorArgs is only a source-side path marker; it
+        # does not describe a Cocos alignment constraint.  Let the deferred
+        # text-alignment pass (or ordinary Left/Top pass) choose the Widget.
+        if not args:
             return None
         parts = [p.strip().upper() for p in (args or "").split(",")]
         flags = 0
@@ -1382,6 +1386,87 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
         cfg.get("SlideBtn") for cfg in sections.values() if cfg.get("SlideBtn")
     }
 
+    def prepare_text_anchor(name: str, cfg: dict[str, str], node: dict[str, Any]) -> dict[str, Any] | None:
+        """Make a Text node's anchor agree with its legacy content alignment."""
+        if cfg.get("._WndType") != "Text":
+            return None
+        h_align = max(0, min(2, _int(cfg.get("HAlign"))))
+        v_align = max(0, min(2, _int(cfg.get("VAlign"))))
+        old_anchor = node.get("_anchorPoint", {})
+        old_x, old_y = float(old_anchor.get("x", 0.5)), float(old_anchor.get("y", 0.5))
+        explicit_pivot = (
+            abs(_num(cfg.get("PivotX"), 0.5) - 0.5) > 1e-9
+            or abs(_num(cfg.get("PivotY"), 0.5) - 0.5) > 1e-9)
+        new_x = (0.0, 0.5, 1.0)[h_align]
+        new_y = (1.0, 0.5, 0.0)[v_align]
+        adjusted = False
+        if not explicit_pivot and (abs(old_x - new_x) > 1e-9 or abs(old_y - new_y) > 1e-9):
+            size = node.get("_contentSize", {})
+            width, height = float(size.get("width", 0)), float(size.get("height", 0))
+            arr = node.get("_trs", {}).get("array", [])
+            if len(arr) >= 2 and all(math.isfinite(value) for value in (width, height, old_x, old_y)):
+                # Keep the same rectangle while moving the node's local
+                # position from its old anchor to the alignment-derived one.
+                arr[0] += (new_x - old_x) * width
+                arr[1] += (new_y - old_y) * height
+                node["_anchorPoint"].update(x=new_x, y=new_y)
+                adjusted = True
+        return {
+            "hAlign": h_align, "vAlign": v_align,
+            "anchorPoint": {
+                "x": float(node.get("_anchorPoint", {}).get("x", old_x)),
+                "y": float(node.get("_anchorPoint", {}).get("y", old_y)),
+            },
+            "anchorAdjusted": adjusted,
+            "pivotPreserved": explicit_pivot,
+        }
+
+    def text_widget_geometry(cfg: dict[str, str], node: dict[str, Any], parent: dict[str, Any]) -> dict[str, Any] | None:
+        """Return Widget flags/offsets matching Text HAlign and VAlign."""
+        if cfg.get("._WndType") != "Text":
+            return None
+        h_align = max(0, min(2, _int(cfg.get("HAlign"))))
+        v_align = max(0, min(2, _int(cfg.get("VAlign"))))
+        size, parent_size = node.get("_contentSize", {}), parent.get("_contentSize", {})
+        anchor, parent_anchor = node.get("_anchorPoint", {}), parent.get("_anchorPoint", {})
+        arr = node.get("_trs", {}).get("array", [])
+        try:
+            width, height = float(size.get("width", 0)), float(size.get("height", 0))
+            parent_width, parent_height = float(parent_size.get("width", 0)), float(parent_size.get("height", 0))
+            x, y = float(arr[0]), float(arr[1])
+            ax, ay = float(anchor.get("x", 0.5)), float(anchor.get("y", 0.5))
+            pax, pay = float(parent_anchor.get("x", 0.5)), float(parent_anchor.get("y", 0.5))
+            values = (width, height, parent_width, parent_height, x, y, ax, ay, pax, pay)
+            if not all(math.isfinite(value) for value in values):
+                raise ValueError("non-finite geometry")
+        except (TypeError, ValueError, IndexError, KeyError):
+            return None
+
+        flags = 0
+        offsets = {"_left": 0, "_right": 0, "_top": 0, "_bottom": 0,
+                   "_horizontalCenter": 0, "_verticalCenter": 0}
+        if h_align == 0:
+            flags |= 8
+            offsets["_left"] = x + pax * parent_width - ax * width
+        elif h_align == 1:
+            flags |= 16
+            offsets["_horizontalCenter"] = x + (0.5 - ax) * width - (0.5 - pax) * parent_width
+        else:
+            flags |= 32
+            offsets["_right"] = (1.0 - pax) * parent_width - x - (1.0 - ax) * width
+        if v_align == 0:
+            flags |= 1
+            offsets["_top"] = (1.0 - pay) * parent_height - y - (1.0 - ay) * height
+        elif v_align == 1:
+            flags |= 2
+            offsets["_verticalCenter"] = y + (0.5 - ay) * height - (0.5 - pay) * parent_height
+        else:
+            flags |= 4
+            offsets["_bottom"] = y - ay * height + pay * parent_height
+        offsets["_alignFlags"] = flags
+        offsets["sourceAlignment"] = {"hAlign": h_align, "vAlign": v_align}
+        return offsets
+
     for name, cfg in sections.items():
         node_id = source_nodes.get(name)
         if node_id is None:
@@ -1421,9 +1506,14 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
         if node.get("_migrationOrigin", {}).get("kind") != "source":
             record.update({"mode": "internal_static", "reason": "Internal component child is controlled by its owner"})
             continue
+        text_alignment = prepare_text_anchor(name, cfg, node)
+        if text_alignment is not None:
+            record["sourceAlignment"] = text_alignment
         existing = widget_component(node)
         if existing is not None:
-            record.update({"mode": "widget_constraint", "reason": "Existing source anchor or stretch relation"})
+            record.update({"mode": "widget_constraint", "reason": "Existing source anchor or stretch relation",
+                           "alignFlags": existing.get("_alignFlags", 0),
+                           "anchorPoint": node.get("_anchorPoint")})
             continue
 
         arr = node.get("_trs", {}).get("array", [])
@@ -1469,13 +1559,25 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
             })
             continue
 
+        text_geometry = text_widget_geometry(cfg, node, parent)
+        if text_geometry is not None:
+            flags = text_geometry.pop("_alignFlags")
+            record["sourceAlignment"] = {
+                **record.get("sourceAlignment", {}),
+                **text_geometry.pop("sourceAlignment"),
+            }
+            offset_values = text_geometry
+            mode = "widget_text_alignment"
+        else:
+            flags = 1 | 8
+            offset_values = {"_left": left, "_right": 0, "_top": top, "_bottom": 0,
+                             "_horizontalCenter": 0, "_verticalCenter": 0}
+            mode = "widget_left_top"
         widget = {
             "__type__": "cc.Widget", "_name": "", "_objFlags": 0,
             "node": {"__id__": node_id}, "_enabled": True,
             "alignMode": WIDGET_ALIGN_MODE, "_target": {"__id__": parent_id},
-            "_alignFlags": 1 | 8, "_left": left, "_right": 0,
-            "_top": top, "_bottom": 0, "_verticalCenter": 0,
-            "_horizontalCenter": 0, "_isAbsLeft": True, "_isAbsRight": True,
+            "_alignFlags": flags, **offset_values, "_isAbsLeft": True, "_isAbsRight": True,
             "_isAbsTop": True, "_isAbsBottom": True,
             "_isAbsHorizontalCenter": True, "_isAbsVerticalCenter": True,
             "_originalWidth": width, "_originalHeight": height, "_id": "",
@@ -1483,7 +1585,9 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
         widget_id = len(objects)
         objects.append(widget)
         node.setdefault("_components", []).append({"__id__": widget_id})
-        record.update({"mode": "widget_left_top", "left": left, "top": top})
+        record.update({"mode": mode, "alignFlags": flags, "anchorPoint": node.get("_anchorPoint")})
+        if mode == "widget_left_top":
+            record.update({"left": left, "top": top})
 
     report["positioning"] = positioning
     return positioning

@@ -49,9 +49,15 @@ def parent_widget(name, parent, sections, layout):
         return None, 'Invalid anchor offsets'
     # The source uses a downward Y axis. Require the declared relation to match
     # the measured rectangle instead of guessing corrections from a screenshot.
-    if (abs(r['x'] - p['x'] + ax * r['w'] - ax * p['w'] - dx) > 1e-6
-            or abs(r['y'] - p['y'] + ay * r['h'] - ay * p['h'] - dy) > 1e-6):
+    measurement_mismatch = (
+        abs(r['x'] - p['x'] + ax * r['w'] - ax * p['w'] - dx) > 1e-6
+        or abs(r['y'] - p['y'] + ay * r['h'] - ay * p['h'] - dy) > 1e-6)
+    if measurement_mismatch and cfg.get('._WndType') != 'Text':
         return None, 'Declared anchor differs from final source rectangle'
+    # Text size is font-dependent and can differ between the legacy probe and
+    # the imported Cocos font.  The explicit parent relation remains the
+    # source of truth; retain the constraint and report the size discrepancy.
+    measurement_reason = 'anchor_measurement_mismatch' if measurement_mismatch else None
     attrs = {'_alignFlags': 0, '_left': 0, '_right': 0, '_top': 0, '_bottom': 0,
              '_horizontalCenter': 0, '_verticalCenter': 0,
              '_originalWidth': r['w'], '_originalHeight': r['h']}
@@ -84,4 +90,4 @@ def parent_widget(name, parent, sections, layout):
             attrs[lead] = offset - a * delta
             attrs[trail] = -delta - attrs[lead]
             attrs['_alignFlags'] = (attrs['_alignFlags'] & ~clear) | flags
-    return attrs, None
+    return attrs, measurement_reason

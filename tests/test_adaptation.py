@@ -137,6 +137,80 @@ def test_ordinary_nodes_get_window_resize_left_top_widget():
     assert record['mode'] == 'widget_left_top'
 
 
+@pytest.mark.parametrize('h_align, v_align, expected_anchor, expected_flags', [
+    (0, 0, (0, 1), 9), (1, 0, (.5, 1), 17), (2, 0, (1, 1), 33),
+    (0, 1, (0, .5), 10), (1, 1, (.5, .5), 18), (2, 1, (1, .5), 34),
+    (0, 2, (0, 0), 12), (1, 2, (.5, 0), 20), (2, 2, (1, 0), 36),
+])
+def test_text_alignment_maps_anchor_and_widget_flags(h_align, v_align, expected_anchor, expected_flags):
+    builder, objects, report = build({
+        'Text': {'._WndType': 'Text', '._Parent': 'Root', 'Left': '12', 'Top': '8',
+                 'Width': '20', 'Height': '10', 'HAlign': str(h_align),
+                 'VAlign': str(v_align), '$Text': 'Test', 'OrgText': '1'},
+    })
+    positioning = add_position_widgets(objects, builder.sections, 'Root', report)
+    text = next(o for o in objects if o.get('__type__') == 'cc.Node' and o['_name'] == 'Text')
+    widget = next(objects[r['__id__']] for r in text['_components']
+                  if objects[r['__id__']].get('__type__') == 'cc.Widget')
+    assert (text['_anchorPoint']['x'], text['_anchorPoint']['y']) == expected_anchor
+    assert widget['alignMode'] == 1 and widget['_alignFlags'] == expected_flags
+    record = next(item for item in positioning['nodes'] if item['node'] == 'Text')
+    assert record['mode'] == 'widget_text_alignment'
+    assert record['sourceAlignment']['hAlign'] == h_align
+    assert record['sourceAlignment']['vAlign'] == v_align
+
+
+def test_text_alignment_center_widget_survives_parent_resize(tmp_path):
+    builder, objects, report = build({
+        'Text': {'._WndType': 'Text', '._Parent': 'Root', 'Left': '12', 'Top': '8',
+                 'Width': '20', 'Height': '10', 'HAlign': '1', 'VAlign': '1',
+                 '$Text': 'Test', 'OrgText': '1'},
+    })
+    add_position_widgets(objects, builder.sections, 'Root', report)
+    root = next(o for o in objects if o.get('__type__') == 'cc.Node' and o['_name'] == 'Root')
+    root['_contentSize'].update(width=140, height=110)
+    path = tmp_path / 'text-center-resize.prefab'
+    call_json('prefab_tool', 'create', path, '--force', '--plan', '-',
+              request=symbolic_plan(objects, 'text-center-resize'))
+    text = next(n for n in call_json('prefab_render', 'state', path)['nodes'] if n['name'] == 'Text')
+    assert text['position']['x'] == pytest.approx(-28)
+    assert text['position']['y'] == pytest.approx(27)
+
+
+def test_text_parent_anchor_args_win_over_measurement_mismatch():
+    cfg = {'._WndType': 'Text', '._Parent': 'Root', 'AnchorDst': 'Root',
+           'AnchorArgs': 'CENTER,CENTER,0,0', 'HAlign': '1', 'VAlign': '1',
+           'Width': '20', 'Height': '10', '$Text': 'Test', 'OrgText': '1'}
+    facts = {'clipOwners': [], 'snapshots': [{'nodes': []}], 'nodes': {
+        'Root': {'status': 'final', 'rect': {'x': 0, 'y': 0, 'w': 100, 'h': 80}, 'parentRect': None},
+        'Text': {'status': 'final', 'rect': {'x': 12, 'y': 8, 'w': 20, 'h': 10},
+                 'parentRect': {'x': 0, 'y': 0, 'w': 100, 'h': 80}},
+    }}
+    _, objects, report = build({'Text': cfg}, layout_facts=facts)
+    widget = component(objects, 'cc.Widget')
+    assert widget['_alignFlags'] == 18
+    assert widget['_horizontalCenter'] == 0 and widget['_verticalCenter'] == 0
+    assert any(w['code'] == 'anchor_measurement_mismatch' for w in report['warnings'])
+
+
+def test_text_anchor_path_without_args_uses_inline_alignment():
+    builder, objects, report = build({
+        'Handle': {'._WndType': 'Handle', '._Parent': 'Root', 'Width': '111', 'Height': '28'},
+        'Text_Enchant_SwitchEquip': {
+            '._WndType': 'Text', '._Parent': 'Handle', 'AnchorDst': '../',
+            'HAlign': '1', 'VAlign': '1', 'Width': '111', 'Height': '28',
+            '$Text': 'Test', 'OrgText': '1', 'AutoSize': '1',
+        },
+    })
+    add_position_widgets(objects, builder.sections, 'Root', report)
+    text = next(o for o in objects if o.get('__type__') == 'cc.Node'
+                and o['_name'] == 'Text_Enchant_SwitchEquip')
+    widget = next(objects[r['__id__']] for r in text['_components']
+                  if objects[r['__id__']].get('__type__') == 'cc.Widget')
+    assert widget['_alignFlags'] == 18
+    assert widget['_left'] == 0 and widget['_top'] == 0
+
+
 def test_ordinary_widget_reanchors_after_parent_resize(tmp_path):
     builder, objects, report = build({
         'Child': {'._WndType': 'WndWindow', '._Parent': 'Root',
