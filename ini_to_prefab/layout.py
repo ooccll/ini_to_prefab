@@ -130,7 +130,10 @@ def compare_local_layout(layout: dict, state: dict) -> dict:
         if name not in target:
             differences.append({'node':name,'reason':'missing target node'});continue
         n=target[name];w,h,x,y=geometry
-        actual=(n['contentSize']['width'],n['contentSize']['height'],n['position']['x'],n['position']['y'])
+        anchor=n.get('anchorPoint', {'x': 0.5, 'y': 0.5})
+        actual=(n['contentSize']['width'],n['contentSize']['height'],
+                n['position']['x'] + (0.5-anchor.get('x', 0.5))*n['contentSize']['width'],
+                n['position']['y'] + (0.5-anchor.get('y', 0.5))*n['contentSize']['height'])
         delta=[float(a-b) for a,b in zip(actual,(w,h,x,y))]
         checked.append(name)
         if any(abs(d)>1e-6 for d in delta):differences.append({'node':name,'deltaWHXY':delta})

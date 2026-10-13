@@ -42,9 +42,18 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
         attrs = node['attrs']
         size = attrs.get('_contentSize', {})
         xy = attrs.get('_trs', {}).get('array', [0, 0])[:2]
-        expected = [size.get('width', 0), size.get('height', 0), *xy]
-        after = [target['contentSize']['width'], target['contentSize']['height'],
-                 target['position']['x'], target['position']['y']]
+        # Compare the visual rectangle center.  A left-anchored AutoSize
+        # Handle intentionally stores its position at the left edge, while
+        # the source layout contract is expressed as a rectangle.
+        anchor = attrs.get('_anchorPoint', {'x': 0.5, 'y': 0.5})
+        expected = [size.get('width', 0), size.get('height', 0),
+                    xy[0] + (0.5 - anchor.get('x', 0.5)) * size.get('width', 0),
+                    xy[1] + (0.5 - anchor.get('y', 0.5)) * size.get('height', 0)]
+        target_anchor = target.get('anchorPoint', {'x': 0.5, 'y': 0.5})
+        target_size = target['contentSize']
+        after = [target_size['width'], target_size['height'],
+                 target['position']['x'] + (0.5 - target_anchor.get('x', 0.5)) * target_size['width'],
+                 target['position']['y'] + (0.5 - target_anchor.get('y', 0.5)) * target_size['height']]
         delta = [a - b for a, b in zip(after, expected)]
         checked += 1
         if any(abs(d) > 1e-6 for d in delta):

@@ -118,6 +118,56 @@ def test_layout_keeps_baked_stable_rect_transform_when_component_is_added():
     assert _layout_for(objects, "Handle")["_resize"] == 0
 
 
+def test_autosize_single_row_handle_uses_horizontal_container_and_left_anchor():
+    report = {"warnings": [], "errors": []}
+    sections = OrderedDict({
+        "Root": {"._WndType": "WndFrame", "Width": "200", "Height": "100"},
+        "Handle": {"._WndType": "Handle", "._Parent": "Root", "Left": "20",
+                    "Top": "30", "Width": "100", "Height": "30", "HandleType": "3",
+                    "AutoSize": "1", "IgnoreInvisibleChild": "1", "HAlign": "0", "VAlign": "1", "ContentVAlign": "1"},
+        "A": {"._WndType": "Text", "._Parent": "Handle", "Width": "40", "Height": "20"},
+        "B": {"._WndType": "Text", "._Parent": "Handle", "Width": "30", "Height": "20"},
+    })
+    facts = {"clipOwners": [], "snapshots": [{"nodes": []}], "nodes": {
+        "Root": {"status": "final", "rect": {"x": 0, "y": 0, "w": 200, "h": 100}, "parentRect": None},
+        "Handle": {"status": "final", "rect": {"x": 20, "y": 30, "w": 70, "h": 30},
+                   "parentRect": {"x": 0, "y": 0, "w": 200, "h": 100}},
+        "A": {"status": "final", "rect": {"x": 20, "y": 35, "w": 40, "h": 20}, "parentRect": {"x": 20, "y": 30, "w": 70, "h": 30}},
+        "B": {"status": "final", "rect": {"x": 60, "y": 35, "w": 30, "h": 20}, "parentRect": {"x": 20, "y": 30, "w": 70, "h": 30}},
+    }}
+    objects = PrefabBuilder("Root", sections, report, Resolver(), layout_facts=facts).build()
+    handle = next(o for o in objects if o.get("__type__") == "cc.Node" and o.get("_name") == "Handle")
+    layout = _layout_for(objects, "Handle")
+    assert layout["_N$layoutType"] == 1
+    assert layout["_resize"] == 1
+    assert handle["_anchorPoint"] == {"__type__": "cc.Vec2", "x": 0, "y": 0.5}
+    assert handle["_trs"]["array"][:2] == [-80.0, 5.0]
+    assert not any(w["code"] == "layout_component_partial" and w["node"] == "Handle"
+                   for w in report["warnings"])
+
+
+def test_autosize_multiline_handle_retains_grid_approximation():
+    report = {"warnings": [], "errors": []}
+    sections = OrderedDict({
+        "Root": {"._WndType": "WndFrame", "Width": "200", "Height": "100"},
+        "Handle": {"._WndType": "Handle", "._Parent": "Root", "Width": "100", "Height": "50",
+                    "HandleType": "3", "AutoSize": "1"},
+        "A": {"._WndType": "Text", "._Parent": "Handle", "Width": "80", "Height": "20"},
+        "B": {"._WndType": "Text", "._Parent": "Handle", "Width": "30", "Height": "20"},
+    })
+    facts = {"clipOwners": [], "snapshots": [{"nodes": []}], "nodes": {
+        "Root": {"status": "final", "rect": {"x": 0, "y": 0, "w": 200, "h": 100}, "parentRect": None},
+        "Handle": {"status": "final", "rect": {"x": 0, "y": 0, "w": 100, "h": 50}, "parentRect": {"x": 0, "y": 0, "w": 200, "h": 100}},
+        "A": {"status": "final", "rect": {"x": 0, "y": 0, "w": 80, "h": 20}, "parentRect": {"x": 0, "y": 0, "w": 100, "h": 50}},
+        "B": {"status": "final", "rect": {"x": 0, "y": 25, "w": 30, "h": 20}, "parentRect": {"x": 0, "y": 0, "w": 100, "h": 50}},
+    }}
+    objects = PrefabBuilder("Root", sections, report, Resolver(), layout_facts=facts).build()
+    layout = _layout_for(objects, "Handle")
+    assert layout["_N$layoutType"] == 3
+    assert any(w["code"] == "layout_component_partial" and w["node"] == "Handle"
+               and "retained Grid" in w["reason"] for w in report["warnings"])
+
+
 @pytest.mark.parametrize("container_type,expected_horizontal,expected_vertical", [
     ("1", 0, 1), ("2", 0, 0), ("3", 1, 1), ("4", 1, 0),
 ])

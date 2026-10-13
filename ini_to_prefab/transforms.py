@@ -62,7 +62,11 @@ def apply_pivots(builder):
             arr[5:9]=[math.sin(theta/2),math.cos(theta/2),lx,ly]
             node['_eulerAngles']['z']=math.degrees(theta)
             node['_skewX']=math.degrees(skew)
-            node['_anchorPoint'].update(x=px,y=1-py)
+            if '_migrationAnchorOverride' in node:
+                node['_anchorPoint'].update(**node['_migrationAnchorOverride'])
+                del node['_migrationAnchorOverride']
+            else:
+                node['_anchorPoint'].update(x=px,y=1-py)
             if own!=IDENTITY:
                 for ref in node['_components']:
                     comp=objects[ref['__id__']]

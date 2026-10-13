@@ -376,6 +376,36 @@ class PrefabBuilder:
         pw, ph = self._node_size(parent)
         return left + width / 2 - pw / 2, ph / 2 - top - height / 2
 
+    def _autosize_single_row_handle(self, name: str, cfg: dict[str, str]) -> bool:
+        """Return whether a HandleType=3 AutoSize handle is provably one row.
+
+        Cocos' horizontal Layout can express this subset of KGUI's rich handle
+        behavior.  The source layout probe is required: without final child
+        rectangles, choosing a horizontal layout would silently turn a
+        potentially multi-row handle into a different UI.
+        """
+        if (cfg.get("._WndType") != "Handle" or _int(cfg.get("HandleType")) != 3
+                or not _bool(cfg.get("AutoSize")) or not self.layout_facts):
+            return False
+        children = self.children.get(name, [])
+        if not children:
+            return False
+        facts = self.layout_facts.get("nodes", {})
+        rows = []
+        for child in children:
+            fact = facts.get(child, {})
+            rect = fact.get("rect")
+            if fact.get("status") != "final" or not rect:
+                return False
+            rows.append((float(rect.get("y", 0)) + float(rect.get("h", 0)) / 2,
+                         float(rect.get("x", 0))))
+        # Stable source rectangles use the screen's downward Y axis.  A
+        # sub-pixel tolerance handles fractional font metrics while still
+        # rejecting a genuine second row.
+        if max(y for y, _ in rows) - min(y for y, _ in rows) > 1e-5:
+            return False
+        return True
+
     def _node(self, name: str, parent_id: int | None, parent_name: str | None) -> int:
         cfg = self.sections[name]
         width, height = self._node_size(name)
@@ -392,15 +422,24 @@ class PrefabBuilder:
         # Preserve each source node's own initial visibility, including windows.
         # Runtime show/hide locking is not implemented by the active flag.
         active = not _bool(cfg.get("LockShowAndHide"))
+        autosize_single_row = self._autosize_single_row_handle(name, cfg)
+        if autosize_single_row:
+            # Cocos positions a node by its anchor point.  The source Handle
+            # grows to the right from its left edge, so move the serialized
+            # position by half its width when changing the X anchor.
+            x -= width / 2
         node = {"__type__": "cc.Node", "_name": name, "_objFlags": 0,
                 "_migrationOrigin":{"kind":"source","section":name},
                 "_parent": {"__id__": parent_id} if parent_id is not None else None,
                 "_children": [], "_active": active, "_components": [],
                 "_prefab": None, "_opacity": _int(cfg.get("Alpha"), 255),
                 "_color": _color(255, 255, 255, _int(cfg.get("Alpha"), 255)),
-                "_contentSize": _size(width, height), "_anchorPoint": _vec2(0.5, 0.5),
+                "_contentSize": _size(width, height),
+                "_anchorPoint": _vec2(0, 0.5) if autosize_single_row else _vec2(0.5, 0.5),
                 "_trs": _trs(x, y), "_eulerAngles": _vec3(0, 0, 0), "_skewX": 0, "_skewY": 0,
                 "_is3DNode": False, "_groupIndex": 0, "groupIndex": 0, "_id": ""}
+        if autosize_single_row:
+            node["_migrationAnchorOverride"] = {"x": 0, "y": 0.5}
         node_id = self.add(node)
         self.node_ids[name] = node_id
         component_ids: list[int] = []
@@ -876,6 +915,18 @@ class PrefabBuilder:
                 return self._layout(name, node_id, cfg, layout_type=layout_type, resize=self._layout_resize(cfg),
                                     start_axis=start_axis, vertical_direction=vertical_direction,
                                     spacing_y=_num(cfg.get("RowSpacing")))
+            if self._autosize_single_row_handle(name, cfg):
+                # HandleType=3 with a final, single-row source layout maps to
+                # the native horizontal container resize mode.  Its children
+                # retain the measured vertical centers and therefore preserve
+                # KGUI's row-maximum centering without a custom component.
+                return self._layout(name, node_id, cfg, layout_type=1,
+                                    resize=self._layout_resize(cfg), start_axis=0,
+                                    vertical_direction=1, horizontal_direction=0,
+                                    spacing_y=_num(cfg.get("RowSpacing")))
+            if _int(cfg.get("HandleType")) == 3 and _bool(cfg.get("AutoSize")):
+                self._layout_warning(name, typ, ["HandleType=3", "AutoSize"],
+                                     "Source layout is not proven to be one row; retained Grid approximation")
             layout_type = 3
             unsupported = []
             if _int(cfg.get("HAlign")):
