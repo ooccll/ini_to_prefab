@@ -391,18 +391,34 @@ class PrefabBuilder:
         if not children:
             return False
         facts = self.layout_facts.get("nodes", {})
-        rows = []
+        rects = []
         for child in children:
+            child_cfg = self.sections.get(child, {})
+            raw_text = child_cfg.get("$Text", "")
+            if any(marker in raw_text for marker in ("\n", "\r", r"\n", r"\r")):
+                return False
             fact = facts.get(child, {})
             rect = fact.get("rect")
             if fact.get("status") != "final" or not rect:
                 return False
-            rows.append((float(rect.get("y", 0)) + float(rect.get("h", 0)) / 2,
-                         float(rect.get("x", 0))))
-        # Stable source rectangles use the screen's downward Y axis.  A
-        # sub-pixel tolerance handles fractional font metrics while still
-        # rejecting a genuine second row.
-        if max(y for y, _ in rows) - min(y for y, _ in rows) > 1e-5:
+            top = float(rect.get("y", 0))
+            height = float(rect.get("h", 0))
+            if height <= 0:
+                return False
+            rects.append((top, top + height, height))
+        # Different item heights are vertically centered within the same KGUI
+        # row, so their centers need not be identical.  Require the vertical
+        # ranges to share the row's common band and keep the center spread
+        # within half of the tallest item.  A genuinely stacked second row
+        # fails both checks, while the 17px text / 24px image pair used by
+        # Handle_LogisticsWeek passes naturally.
+        common_top = max(top for top, _, _ in rects)
+        common_bottom = min(bottom for _, bottom, _ in rects)
+        max_height = max(height for _, _, height in rects)
+        if common_bottom < common_top - 1e-5:
+            return False
+        centers = [(top + bottom) / 2 for top, bottom, _ in rects]
+        if max(centers) - min(centers) > max_height / 2 + 1e-5:
             return False
         return True
 

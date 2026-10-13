@@ -168,6 +168,33 @@ def test_autosize_multiline_handle_retains_grid_approximation():
                and "retained Grid" in w["reason"] for w in report["warnings"])
 
 
+def test_autosize_single_row_allows_different_height_centered_image():
+    report = {"warnings": [], "errors": []}
+    sections = OrderedDict({
+        "Root": {"._WndType": "WndFrame", "Width": "200", "Height": "100"},
+        "Handle": {"._WndType": "Handle", "._Parent": "Root", "Width": "161", "Height": "30",
+                    "HandleType": "3", "AutoSize": "1", "IgnoreInvisibleChild": "1"},
+        "Text": {"._WndType": "Text", "._Parent": "Handle", "Width": "105", "Height": "17"},
+        "Point": {"._WndType": "Text", "._Parent": "Handle", "Width": "32", "Height": "17"},
+        "Image": {"._WndType": "Image", "._Parent": "Handle", "Width": "24", "Height": "24"},
+    })
+    facts = {"clipOwners": [], "snapshots": [{"nodes": []}], "nodes": {
+        "Root": {"status": "final", "rect": {"x": 0, "y": 0, "w": 200, "h": 100}, "parentRect": None},
+        "Handle": {"status": "final", "rect": {"x": 19, "y": 30, "w": 161, "h": 30}, "parentRect": {"x": 0, "y": 0, "w": 200, "h": 100}},
+        "Text": {"status": "final", "rect": {"x": 19, "y": 36.5, "w": 105, "h": 17}, "parentRect": {"x": 19, "y": 30, "w": 161, "h": 30}},
+        "Point": {"status": "final", "rect": {"x": 124, "y": 36.5, "w": 32, "h": 17}, "parentRect": {"x": 19, "y": 30, "w": 161, "h": 30}},
+        "Image": {"status": "final", "rect": {"x": 156, "y": 33, "w": 24, "h": 24}, "parentRect": {"x": 19, "y": 30, "w": 161, "h": 30}},
+    }}
+    objects = PrefabBuilder("Root", sections, report, Resolver(), layout_facts=facts).build()
+    handle = next(o for o in objects if o.get("__type__") == "cc.Node" and o.get("_name") == "Handle")
+    layout = _layout_for(objects, "Handle")
+    assert layout["_N$layoutType"] == 1
+    assert layout["_resize"] == 1
+    assert handle["_anchorPoint"] == {"__type__": "cc.Vec2", "x": 0, "y": 0.5}
+    assert not any(w["code"] == "layout_component_partial" and w["node"] == "Handle"
+                   for w in report["warnings"])
+
+
 @pytest.mark.parametrize("container_type,expected_horizontal,expected_vertical", [
     ("1", 0, 1), ("2", 0, 0), ("3", 1, 1), ("4", 1, 0),
 ])
