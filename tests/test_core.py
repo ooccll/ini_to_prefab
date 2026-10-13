@@ -195,6 +195,30 @@ def test_autosize_single_row_allows_different_height_centered_image():
                    for w in report["warnings"])
 
 
+def test_autosize_single_row_ignores_zero_height_placeholder():
+    report = {"warnings": [], "errors": []}
+    sections = OrderedDict({
+        "Root": {"._WndType": "WndFrame", "Width": "200", "Height": "100"},
+        "Handle": {"._WndType": "Handle", "._Parent": "Root", "Width": "120", "Height": "30",
+                    "HandleType": "3", "AutoSize": "1", "IgnoreInvisibleChild": "1"},
+        "Text": {"._WndType": "Text", "._Parent": "Handle", "Width": "80", "Height": "17"},
+        "Placeholder": {"._WndType": "Image", "._Parent": "Handle", "Width": "8", "Height": "0",
+                         "Alpha": "0", "AutoSize": "0"},
+        "Help": {"._WndType": "Text", "._Parent": "Handle", "Width": "40", "Height": "16"},
+    })
+    facts = {"clipOwners": [], "snapshots": [{"nodes": []}], "nodes": {
+        "Root": {"status": "final", "rect": {"x": 0, "y": 0, "w": 200, "h": 100}, "parentRect": None},
+        "Handle": {"status": "final", "rect": {"x": 10, "y": 30, "w": 120, "h": 30}, "parentRect": {"x": 0, "y": 0, "w": 200, "h": 100}},
+        "Text": {"status": "final", "rect": {"x": 10, "y": 36.5, "w": 80, "h": 17}, "parentRect": {"x": 10, "y": 30, "w": 120, "h": 30}},
+        "Placeholder": {"status": "final", "rect": {"x": 90, "y": 45, "w": 8, "h": 0}, "parentRect": {"x": 10, "y": 30, "w": 120, "h": 30}},
+        "Help": {"status": "final", "rect": {"x": 98, "y": 37, "w": 40, "h": 16}, "parentRect": {"x": 10, "y": 30, "w": 120, "h": 30}},
+    }}
+    objects = PrefabBuilder("Root", sections, report, Resolver(), layout_facts=facts).build()
+    layout = _layout_for(objects, "Handle")
+    assert layout["_N$layoutType"] == 1
+    assert any(o.get("__type__") == "cc.Node" and o.get("_name") == "Placeholder" for o in objects)
+
+
 @pytest.mark.parametrize("container_type,expected_horizontal,expected_vertical", [
     ("1", 0, 1), ("2", 0, 0), ("3", 1, 1), ("4", 1, 0),
 ])

@@ -404,8 +404,13 @@ class PrefabBuilder:
             top = float(rect.get("y", 0))
             height = float(rect.get("h", 0))
             if height <= 0:
-                return False
+                # Zero-height children are commonly transparent spacing or
+                # placeholder items. Keep them in the prefab, but do not let
+                # them invalidate the visible row geometry.
+                continue
             rects.append((top, top + height, height))
+        if not rects:
+            return False
         # Different item heights are vertically centered within the same KGUI
         # row, so their centers need not be identical.  Require the vertical
         # ranges to share the row's common band and keep the center spread
