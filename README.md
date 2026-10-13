@@ -63,6 +63,8 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 **转换边界：只使用目标工程已有功能。** 不新增组件类型，不生成或发布适配脚本和额外运行时库。原有 Layout、Widget、Button、Toggle、ToggleObject、EditBox、Label、Sprite 等组件继续按源事实设置；不能等价表达的行为保留静态结果、原始约束和告警。
 
+**节点定位：** 转换后的普通子节点使用已有 `cc.Widget` 的 Left/Top 约束，`alignMode` 固定为 `ON_WINDOW_RESIZE`（序列化值 `1`），因此会在初始化及窗口尺寸变化时重新对齐。根节点由 Prefab 使用方定位；Layout、ScrollView 内容、滚动条滑块和 EditBox 内部节点继续由对应原生组件控制。运行期间脚本直接修改 Position 不会触发持续对齐，应调整 Widget 偏移或在需要时显式刷新布局。转换报告的 `positioning` 字段记录每个节点的定位方式和跳过原因。
+
 | 功能 | 当前转换方式 | 未等价部分 |
 | --- | --- | --- |
 | Handle / WndContainer | 使用已有 cc.Layout 映射排列方向、Grid、间距和尺寸模式；显式滚动 content 布局覆盖自动 Layout，避免重复组件；保留 Layout 直接子节点，避免折叠后改变排版单位 | 行高限制、复杂对齐、隐藏项占位、树行为等记录近似告警；混合装饰子节点的 WndContainer 保留静态布局 |

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from ini_to_prefab.core import PrefabBuilder
+from ini_to_prefab.core import PrefabBuilder, add_position_widgets
 from ini_to_prefab.planning import symbolic_plan, simplify, execute_plan
 from ini_to_prefab.toolkit import call_json, verify_tools, read_json
 from ini_to_prefab.validation import inspect_layout_refresh
@@ -90,7 +90,7 @@ def test_parent_widget_matches_source_and_responds_to_resize(tmp_path, anchor, s
     cfg, facts = anchor_fixture(anchor, stretch=stretch)
     _, objects, report = build({'Child': cfg}, layout_facts=facts)
     widget = component(objects, 'cc.Widget')
-    assert widget['alignMode'] == 2 and not report['warnings']
+    assert widget['alignMode'] == 1 and not report['warnings']
     graph = symbolic_plan(objects, 'anchors')
     path = tmp_path / 'anchor.prefab'
     call_json('prefab_tool', 'create', path, '--force', '--plan', '-', request=graph)
@@ -118,6 +118,54 @@ def test_unsupported_anchors_preserve_static_positions_and_report(change):
     _, objects, report = build({'Child': cfg}, layout_facts=facts)
     assert not any(o.get('__type__') == 'cc.Widget' for o in objects)
     assert any(w['code'] == 'anchor_mapping_partial' for w in report['warnings'])
+
+
+def test_ordinary_nodes_get_window_resize_left_top_widget():
+    builder, objects, report = build({
+        'Child': {'._WndType': 'WndWindow', '._Parent': 'Root',
+                  'Left': '12', 'Top': '8', 'Width': '20', 'Height': '10'},
+    })
+    positioning = add_position_widgets(objects, builder.sections, 'Root', report)
+    child = next(o for o in objects if o.get('__type__') == 'cc.Node' and o['_name'] == 'Child')
+    widget = next(objects[r['__id__']] for r in child['_components']
+                  if objects[r['__id__']].get('__type__') == 'cc.Widget')
+    assert widget['alignMode'] == 1
+    assert widget['_alignFlags'] == 9
+    assert widget['_left'] == pytest.approx(12)
+    assert widget['_top'] == pytest.approx(8)
+    record = next(item for item in positioning['nodes'] if item['node'] == 'Child')
+    assert record['mode'] == 'widget_left_top'
+
+
+def test_ordinary_widget_reanchors_after_parent_resize(tmp_path):
+    builder, objects, report = build({
+        'Child': {'._WndType': 'WndWindow', '._Parent': 'Root',
+                  'Left': '12', 'Top': '8', 'Width': '20', 'Height': '10'},
+    })
+    add_position_widgets(objects, builder.sections, 'Root', report)
+    root = next(o for o in objects if o.get('__type__') == 'cc.Node' and o['_name'] == 'Root')
+    root['_contentSize'].update(width=140, height=110)
+    path = tmp_path / 'ordinary-resize.prefab'
+    call_json('prefab_tool', 'create', path, '--force', '--plan', '-',
+              request=symbolic_plan(objects, 'ordinary-resize'))
+    child = next(n for n in call_json('prefab_render', 'state', path)['nodes'] if n['name'] == 'Child')
+    assert child['position']['x'] == pytest.approx(-48)
+    assert child['position']['y'] == pytest.approx(42)
+
+
+def test_layout_child_keeps_component_controlled_position():
+    builder, objects, report = build({
+        'Flow': {'._WndType': 'WndContainer', '._Parent': 'Root',
+                 'ContainerType': '1', 'Width': '50', 'Height': '50'},
+        'Child': {'._WndType': 'WndWindow', '._Parent': 'Flow',
+                  'Width': '20', 'Height': '10'},
+    })
+    positioning = add_position_widgets(objects, builder.sections, 'Root', report)
+    child = next(o for o in objects if o.get('__type__') == 'cc.Node' and o['_name'] == 'Child')
+    assert not any(objects[r['__id__']].get('__type__') == 'cc.Widget'
+                   for r in child['_components'])
+    record = next(item for item in positioning['nodes'] if item['node'] == 'Child')
+    assert record['mode'] == 'component_controlled'
 
 
 def test_refresh_report_catches_reflow_and_skips_hidden_nodes(tmp_path):

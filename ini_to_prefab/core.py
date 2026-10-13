@@ -25,6 +25,10 @@ ALIGN = {"TOP": 1, "TOPCENTER": 1, "TOPLEFT": 1 | 8, "TOPRIGHT": 1 | 32,
          "BOTTOM": 4, "BOTTOMCENTER": 4, "BOTTOMLEFT": 4 | 8, "BOTTOMRIGHT": 4 | 32,
          "LEFT": 2 | 8, "RIGHT": 2 | 32}
 
+# Cocos Creator's serialized enum value for cc.Widget.AlignMode.ON_WINDOW_RESIZE.
+# Keep this in one place so all generated Widget components use the same mode.
+WIDGET_ALIGN_MODE = 1
+
 
 @dataclass
 class ConversionOptions:
@@ -1003,7 +1007,7 @@ class PrefabBuilder:
     def _content_widget(self, name: str, node_id: int, parent_name: str, cfg: dict[str, str]) -> int:
         target_id = self.node_ids.get(parent_name)
         return self.add({"__type__": "cc.Widget", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
-                         "_enabled": True, "alignMode": 1, "_target": {"__id__": target_id} if target_id else None,
+                         "_enabled": True, "alignMode": WIDGET_ALIGN_MODE, "_target": {"__id__": target_id} if target_id else None,
                          "_alignFlags": 45, "_left": 0, "_right": 0, "_top": 0, "_bottom": 0,
                          "_verticalCenter": 0, "_horizontalCenter": 0, "_isAbsLeft": True,
                          "_isAbsRight": True, "_isAbsTop": True, "_isAbsBottom": True,
@@ -1036,6 +1040,21 @@ class PrefabBuilder:
                          "_N$inverted": False, "_id": ""})
 
     def _widget(self, name: str, node_id: int, parent_name: str | None, cfg: dict[str, str]) -> int | None:
+        if parent_name:
+            parent_cfg = self.sections.get(parent_name, {})
+            parent_type = parent_cfg.get("._WndType", "")
+            flow_parent = ((parent_type == "Handle" and _int(parent_cfg.get("HandleType")) != 0) or
+                           (parent_type == "WndContainer" and _int(parent_cfg.get("ContainerType")) != 0) or
+                           parent_type in {"WndList", "WndTreeList", "WndFlexContainer", "FlexHandle"})
+            scroll_content = parent_type == "WndScroll" and name in {
+                parent_cfg.get("ScrollHandle"), parent_cfg.get("ScrollContainer")}
+            scrollbar_thumb = parent_type == "WndNewScrollBar" and parent_cfg.get("SlideBtn") == name
+            if flow_parent or scroll_content or scrollbar_thumb:
+                self.report["warnings"].append({
+                    "code": "anchor_mapping_partial", "node": name,
+                    "reason": "Parent component controls placement; Widget constraint is retained only as source evidence",
+                })
+                return None
         if self.layout_facts:
             from .responsive import parent_widget
             attrs, reason = parent_widget(name, parent_name, self.sections, self.layout_facts)
@@ -1044,7 +1063,7 @@ class PrefabBuilder:
             if attrs is None: return None
             return self.add({"__type__": "cc.Widget", "_name": "", "_objFlags": 0,
                 "node": {"__id__": node_id}, "_enabled": True, "_target": {"__id__": self.node_ids[parent_name]},
-                "alignMode": 2, "_id": "", **attrs})
+                "alignMode": WIDGET_ALIGN_MODE, "_id": "", **attrs})
         args = cfg.get("AnchorArgs") or cfg.get("StretchAnchorArgs")
         target_name = cfg.get("AnchorDst") or cfg.get("StretchAnchorDst")
         if not args and not target_name:
@@ -1057,7 +1076,7 @@ class PrefabBuilder:
             flags |= ALIGN.get(parts[1], 0)
         target = None
         component_id = self.add({"__type__": "cc.Widget", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
-                         "_enabled": True, "alignMode": 1, "_target": target, "_alignFlags": flags,
+                         "_enabled": True, "alignMode": WIDGET_ALIGN_MODE, "_target": target, "_alignFlags": flags,
                          "_left": _num(parts[2]) if len(parts) > 2 else 0, "_right": 0,
                          "_top": _num(parts[3]) if len(parts) > 3 else 0, "_bottom": 0,
                          "_verticalCenter": 0, "_horizontalCenter": 0, "_isAbsLeft": True,
@@ -1314,6 +1333,162 @@ def _write_json(path: Path, data: Any) -> None:
     write_json(path, data)
 
 
+def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[str, dict[str, str]],
+                         root_name: str, report: dict[str, Any]) -> dict[str, Any]:
+    """Add stable parent-relative Widgets after structural simplification.
+
+    Position widgets are deliberately deferred until after ``simplify``.  A
+    Widget is a component reference and would otherwise prevent the existing
+    Handle folding and button-background reductions from proving that a node
+    is structurally removable.  Explicit source anchor mappings are already
+    present; this pass fills in the ordinary nodes and normalizes every Widget
+    to ON_WINDOW_RESIZE.
+    """
+    positioning: dict[str, Any] = {
+        "alignMode": "ON_WINDOW_RESIZE",
+        "alignModeValue": WIDGET_ALIGN_MODE,
+        "nodes": [],
+    }
+
+    source_nodes: dict[str, int] = {}
+    for index, obj in enumerate(objects):
+        origin = obj.get("_migrationOrigin", {})
+        if obj.get("__type__") == "cc.Node" and origin.get("kind") == "source":
+            source_nodes[origin.get("section", obj.get("_name", ""))] = index
+
+    def component_types(node: dict[str, Any]) -> set[str]:
+        return {objects[ref["__id__"]].get("__type__", "") for ref in node.get("_components", [])
+                if 0 <= ref.get("__id__", -1) < len(objects)}
+
+    def widget_component(node: dict[str, Any]) -> dict[str, Any] | None:
+        for ref in node.get("_components", []):
+            component = objects[ref["__id__"]]
+            if component.get("__type__") == "cc.Widget":
+                component["alignMode"] = WIDGET_ALIGN_MODE
+                return component
+        return None
+
+    # ScrollView content and source scrollbar thumbs are controlled by their
+    # native components and must not receive an independent position Widget.
+    scroll_content_ids: set[int] = set()
+    for obj in objects:
+        if obj.get("__type__") != "cc.ScrollView":
+            continue
+        for key in ("content", "_N$content"):
+            ref = obj.get(key)
+            if isinstance(ref, dict) and isinstance(ref.get("__id__"), int):
+                scroll_content_ids.add(ref["__id__"])
+    scrollbar_thumb_names = {
+        cfg.get("SlideBtn") for cfg in sections.values() if cfg.get("SlideBtn")
+    }
+
+    for name, cfg in sections.items():
+        node_id = source_nodes.get(name)
+        if node_id is None:
+            continue
+        node = objects[node_id]
+        record: dict[str, Any] = {"node": name, "alignMode": WIDGET_ALIGN_MODE}
+        positioning["nodes"].append(record)
+
+        if name == root_name or node.get("_parent") is None:
+            record.update({"mode": "root_owned_by_instance", "reason": "Root position is controlled by the prefab instance"})
+            continue
+
+        parent_id = node["_parent"].get("__id__")
+        if not isinstance(parent_id, int) or not (0 <= parent_id < len(objects)):
+            record.update({"mode": "static_position", "reason": "Missing parent after source simplification"})
+            continue
+        parent = objects[parent_id]
+        parent_types = component_types(parent)
+        if "cc.Layout" in parent_types:
+            existing = widget_component(node)
+            if existing is not None:
+                existing["_enabled"] = False
+            record.update({"mode": "component_controlled", "reason": "Direct child placement is controlled by parent cc.Layout"})
+            continue
+        if node_id in scroll_content_ids:
+            existing = widget_component(node)
+            if existing is not None:
+                existing["_enabled"] = False
+            record.update({"mode": "component_controlled", "reason": "ScrollView content placement is controlled by cc.ScrollView"})
+            continue
+        if name in scrollbar_thumb_names:
+            existing = widget_component(node)
+            if existing is not None:
+                existing["_enabled"] = False
+            record.update({"mode": "component_controlled", "reason": "Scrollbar thumb placement is controlled by cc.Scrollbar"})
+            continue
+        if node.get("_migrationOrigin", {}).get("kind") != "source":
+            record.update({"mode": "internal_static", "reason": "Internal component child is controlled by its owner"})
+            continue
+        existing = widget_component(node)
+        if existing is not None:
+            record.update({"mode": "widget_constraint", "reason": "Existing source anchor or stretch relation"})
+            continue
+
+        arr = node.get("_trs", {}).get("array", [])
+        parent_arr = parent.get("_trs", {}).get("array", [])
+        own_transform = len(arr) >= 9 and (
+            not math.isclose(float(arr[7]), 1.0, abs_tol=1e-9) or
+            not math.isclose(float(arr[8]), 1.0, abs_tol=1e-9) or
+            bool(node.get("_eulerAngles", {}).get("z")) or
+            bool(node.get("_skewX")) or bool(node.get("_skewY")))
+        parent_transform = len(parent_arr) >= 9 and (
+            not math.isclose(float(parent_arr[7]), 1.0, abs_tol=1e-9) or
+            not math.isclose(float(parent_arr[8]), 1.0, abs_tol=1e-9) or
+            bool(parent.get("_eulerAngles", {}).get("z")) or
+            bool(parent.get("_skewX")) or bool(parent.get("_skewY")))
+        if own_transform or parent_transform:
+            record.update({"mode": "static_position", "reason": "Node or parent transform conflicts with Widget alignment"})
+            report.setdefault("warnings", []).append({
+                "code": "position_widget_transform_conflict", "node": name,
+                "reason": record["reason"],
+            })
+            continue
+
+        size = node.get("_contentSize", {})
+        parent_size = parent.get("_contentSize", {})
+        anchor = node.get("_anchorPoint", {})
+        parent_anchor = parent.get("_anchorPoint", {})
+        try:
+            width, height = float(size.get("width", 0)), float(size.get("height", 0))
+            parent_width, parent_height = float(parent_size.get("width", 0)), float(parent_size.get("height", 0))
+            x, y = float(arr[0]), float(arr[1])
+            ax, ay = float(anchor.get("x", 0.5)), float(anchor.get("y", 0.5))
+            pax, pay = float(parent_anchor.get("x", 0.5)), float(parent_anchor.get("y", 0.5))
+            left = x + pax * parent_width - ax * width
+            top = (1.0 - pay) * parent_height - y - (1.0 - ay) * height
+            values = (width, height, parent_width, parent_height, x, y, ax, ay, pax, pay, left, top)
+            if not all(math.isfinite(value) for value in values):
+                raise ValueError("non-finite geometry")
+        except (TypeError, ValueError, IndexError, KeyError) as exc:
+            record.update({"mode": "static_position", "reason": f"Cannot derive Widget offsets: {exc}"})
+            report.setdefault("warnings", []).append({
+                "code": "position_widget_geometry_unresolved", "node": name,
+                "reason": record["reason"],
+            })
+            continue
+
+        widget = {
+            "__type__": "cc.Widget", "_name": "", "_objFlags": 0,
+            "node": {"__id__": node_id}, "_enabled": True,
+            "alignMode": WIDGET_ALIGN_MODE, "_target": {"__id__": parent_id},
+            "_alignFlags": 1 | 8, "_left": left, "_right": 0,
+            "_top": top, "_bottom": 0, "_verticalCenter": 0,
+            "_horizontalCenter": 0, "_isAbsLeft": True, "_isAbsRight": True,
+            "_isAbsTop": True, "_isAbsBottom": True,
+            "_isAbsHorizontalCenter": True, "_isAbsVerticalCenter": True,
+            "_originalWidth": width, "_originalHeight": height, "_id": "",
+        }
+        widget_id = len(objects)
+        objects.append(widget)
+        node.setdefault("_components", []).append({"__id__": widget_id})
+        record.update({"mode": "widget_left_top", "left": left, "top": top})
+
+    report["positioning"] = positioning
+    return positioning
+
+
 def create_migration_plan(options: ConversionOptions, audit: dict, decisions: dict | None = None, *, automatic=False, preserve_hierarchy=False) -> dict:
     from .planning import check_snapshot, simplify, symbolic_plan, logical_identity
     from .automatic import lua_simplification_warnings
@@ -1397,6 +1572,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         decisions.update(selected)
         auto_review['scrolls'] = scroll_review
     objects, changes, bindings = simplify(objects, audit, decisions)
+    positioning = add_position_widgets(objects, sections, root, report)
     report['warnings'].extend(lua_simplification_warnings(audit, changes))
     source_identity=logical_identity(options.identity_namespace,options.ini_path,options.client_root)
     graph_plan = symbolic_plan(objects, source_identity)
@@ -1414,6 +1590,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     return {"kind": "ini-migration-plan", "inputs": inputs, "resources": resources,
             "toolHashes": {r["path"]:r["actual"] for r in tools["files"]}, "decisions": decisions, "automaticReview": auto_review,
             "graphPlan": graph_plan, "simplifications": changes, "bindings": bindings, "controlProperties": control_properties,
+            "positioning": positioning,
             "animationAssets": builder.animation_assets,
             "warnings": report["warnings"], "adapterContract": adapter,
             "sourceIdentity":source_identity,"sourceNodeCount": len(sections), "targetNodeCount": len(graph_plan["nodes"]),
