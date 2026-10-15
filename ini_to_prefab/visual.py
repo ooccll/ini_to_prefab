@@ -13,6 +13,19 @@ from .toolkit import call_json,read_json,sha256,tool,write_json
 from .atlas import publish_atlas, asset_file, SUFFIXES
 
 
+DEFAULT_ATLAS_ASSET_SUBDIR = Path('UIAtlas2/dx')
+
+
+def normalize_atlas_asset_subdir(value: str | Path | None = None) -> Path:
+    """Return a safe Creator-assets-relative UIAtlas2 descendant path."""
+    path = Path(value or DEFAULT_ATLAS_ASSET_SUBDIR)
+    if path.is_absolute() or len(path.parts) < 2 or path.parts[0].casefold() != 'uiatlas2':
+        raise ValueError('Atlas staging directory must be a subdirectory of UIAtlas2')
+    if any(part in {'.', '..'} for part in path.parts):
+        raise ValueError('Atlas staging directory must not contain path traversal')
+    return path
+
+
 SHARED_FZHT_FONT_NAME = 'fzht_gbk.ttf'
 SHARED_FZHT_FONT_RELATIVE = Path('Base/fzht_GBK.TTF')
 
@@ -91,10 +104,14 @@ def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]]) -> dict
 
 def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, assets_root: Path,
                           imported_font_root: Path | None=None, *, work_root: Path | None=None,
-                          atlas_destination: Path | None=None, state_root: Path | None=None, publication=None) -> dict:
+                          atlas_destination: Path | None=None, state_root: Path | None=None, publication=None,
+                          atlas_asset_subdir: str | Path | None=None) -> dict:
     assets_root=assets_root.resolve();atlas_root=atlas_root.resolve()
     imported_font_root=imported_font_root.resolve() if imported_font_root else None
+    atlas_asset_subdir = normalize_atlas_asset_subdir(atlas_asset_subdir)
+    atlas_stage_root = assets_root / atlas_asset_subdir
     manifest={'kind':'ini-visual-assets','assetsRoot':str(assets_root),'fonts':{},'images':{},'inputs':[], 'outputs':[], 'unknowns':[],
+              'atlasAssetRoot':str(atlas_stage_root),
               'cacheSummary':{'packedReused':0,'metadataRefreshed':0,'rebuilt':0}}
     font_paths=set();images={}
     from .toolkit import read_ini
@@ -257,7 +274,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             left,right,top,bottom=slice_borders(clone['rawWidth'],clone['rawHeight'],image_type)
             clone.update(borderLeft=left,borderRight=right,borderTop=top,borderBottom=bottom)
             meta['subMetas'][alias]=clone;plist['frames'][alias]=copy.deepcopy(plist['frames'][original])
-        dest=assets_root/'UIAtlas2/dx'/relative
+        dest=atlas_stage_root/relative
         texture = read_json(paths[1])
         if existing:
             plist, texture, meta = preserve_atlas(existing, plist, texture, meta)

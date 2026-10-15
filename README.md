@@ -14,7 +14,7 @@
 
 一键发布遇到源字体文件名为 `fzht_GBK.TTF`（大小写不敏感）时，直接绑定现有的 `tools/CocosCreator/project/assets/Fonts/Base/fzht_GBK.TTF` 及其 `.meta` UUID。该字体只在临时转换包中复制用于渲染校验，不会再次发布到最终工程；字体文件、`.meta` 或 UUID 缺失/无效时会直接终止转换。其它字体和独立 `--out-root` 结果包沿用原有复制与 UUID 复用逻辑。
 
-Prefab 直接写到 `<Prefab 输出目录>/<界面名>.prefab`。图集保留原有相对目录，输出 PNG、PLIST、JSON、KTX 及配套 meta。Creator 的 `assets/UIAtlas2/dx` 必须指向选定的图集目录；当前 HD 工程已有目录链接，工具不改动链接。GUI 路径和保留层级选项保存在工具根目录 `gui-settings.json`，下次启动自动恢复；配置损坏会提示并使用默认值。
+Prefab 直接写到 `<Prefab 输出目录>/<界面名>.prefab`。图集保留原有相对目录，输出 PNG、PLIST、JSON、KTX 及配套 meta。选定的图集输出目录必须是 Creator `assets/UIAtlas2` 下的子目录；默认子目录为 `dx`。工具按解析后的真实路径校验，因此当前 HD 工程通过目录链接映射到客户端 `mui/UIAtlas2` 的用法继续有效，工具不改动链接。GUI 路径和保留层级选项保存在工具根目录 `gui-settings.json`，下次启动自动恢复；配置损坏会提示并使用默认值。
 
 命令行使用同样的最终目录模式：
 
@@ -46,7 +46,7 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/a
 ```powershell
 python -m ini_to_prefab.cli check-tools
 python -m ini_to_prefab.cli audit --ini '<client>/ui/Config/Default/Screen.ini' --probe-hidden-layout --out '<run>/audit.json'
-python -m ini_to_prefab.cli prepare-visual --audit '<run>/audit.json' --client-root '<client>' --atlas-root '<existing-atlas>' --assets-root '<run>/project/assets' --imported-font-root '<imported-fonts>' --out '<run>/visual-assets.json'
+python -m ini_to_prefab.cli prepare-visual --audit '<run>/audit.json' --client-root '<client>' --atlas-root '<existing-atlas>' --assets-root '<run>/project/assets' --atlas-subdir 'UIAtlas2/dx' --imported-font-root '<imported-fonts>' --out '<run>/visual-assets.json'
 python -m ini_to_prefab.cli plan --audit '<run>/audit.json' --client-root '<client>' --visual-assets '<run>/visual-assets.json' --identity-namespace '<project>' --decisions '<run>/decisions.json' --out '<run>/plan.json'
 python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project/assets/Prefab/Screen.prefab' --report '<run>/result.json' --dry-run
 ```

@@ -84,7 +84,7 @@ def test_unknown_or_malformed_cache_is_not_reused(cached_atlas):
         assert not reusable(base,cache,fingerprint)
 
 
-def prepare(cached_atlas, tmp_path, monkeypatch, image_type=0, publication=None):
+def prepare(cached_atlas, tmp_path, monkeypatch, image_type=0, publication=None, atlas_asset_subdir=None):
     client, raw, source, atlas_root, base, state, cache, fingerprint = cached_atlas
     monkeypatch.setattr(resource_identity,'packing_fingerprint',lambda client: {k:v for k,v in fingerprint.items() if k!='source'})
     monkeypatch.setattr(toolkit,'read_ini',lambda path: {})
@@ -94,7 +94,15 @@ def prepare(cached_atlas, tmp_path, monkeypatch, image_type=0, publication=None)
     audit = {'sections': {'Image': {'._WndType':'Image','Image':raw,'Frame':'0','ImageType':str(image_type)}},
              'visual': {'nodes': {'Image': {'resource': {'imageType':image_type,'selectedFrame':0,'frameKnown':True}}}}}
     return visual.prepare_visual_assets([audit], client, atlas_root, tmp_path/'candidate/project/assets',
-        atlas_destination=atlas_root, state_root=state, work_root=tmp_path/'work', publication=publication)
+        atlas_destination=atlas_root, state_root=state, work_root=tmp_path/'work', publication=publication,
+        atlas_asset_subdir=atlas_asset_subdir)
+
+
+def test_cached_atlas_can_stage_in_custom_uiatlas2_subdir(cached_atlas, tmp_path, monkeypatch):
+    manifest = prepare(cached_atlas, tmp_path, monkeypatch, atlas_asset_subdir='UIAtlas2/common')
+    dest = tmp_path/'candidate/project/assets/UIAtlas2/common/Common/Test'
+    assert manifest['atlasAssetRoot'] == str((tmp_path/'candidate/project/assets/UIAtlas2/common').resolve())
+    assert check_texture_links(dest)['uuid']
 
 
 def test_cache_hit_repairs_geometry_and_links_preserving_live_identities(cached_atlas, tmp_path, monkeypatch):

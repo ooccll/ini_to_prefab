@@ -38,7 +38,7 @@ def main() -> int:
     auto.add_argument('--ini', required=True, type=Path)
     auto.add_argument('--out-root', type=Path, help='Legacy package mode: new directory, incompatible with final output options')
     auto.add_argument('--prefab-root', type=Path, help='Final Creator Prefab directory')
-    auto.add_argument('--atlas-output-root', type=Path, help='Final atlas directory visible through Creator assets/UIAtlas2/dx')
+    auto.add_argument('--atlas-output-root', type=Path, help='Final atlas directory under Creator assets/UIAtlas2 (default is dx)')
     auto.add_argument('--client-root', type=Path, help='Inferred from INI path when omitted')
     auto.add_argument('--atlas-root', type=Path)
     auto.add_argument('--imported-font-root', type=Path)
@@ -53,6 +53,8 @@ def main() -> int:
     prepare.add_argument('--atlas-root',type=Path,required=True)
     prepare.add_argument('--assets-root',type=Path,required=True)
     prepare.add_argument('--imported-font-root',type=Path)
+    prepare.add_argument('--atlas-subdir',type=Path,default=Path('UIAtlas2/dx'),
+                         help='Staged atlas subdirectory under assets/UIAtlas2 (default: dx)')
     prepare.add_argument('--out',type=Path,required=True)
     audit = commands.add_parser('audit')
     audit.add_argument('--ini', required=True, type=Path)
@@ -110,7 +112,8 @@ def main() -> int:
             result = verify_tools()
         elif args.command == 'prepare-visual':
             from .visual import prepare_visual_assets
-            result=prepare_visual_assets([read_report(p, store=report_store) for p in args.audit],args.client_root,args.atlas_root,args.assets_root,args.imported_font_root)
+            result=prepare_visual_assets([read_report(p, store=report_store) for p in args.audit],args.client_root,args.atlas_root,args.assets_root,args.imported_font_root,
+                                          atlas_asset_subdir=args.atlas_subdir)
             write_json(json_output(args.out),result)
             result={'ok':True,'fonts':len(result['fonts']),'atlases':len(result['images']),'unknowns':result['unknowns'],'out':str(args.out)}
         elif args.command == 'audit':
@@ -123,7 +126,7 @@ def main() -> int:
             source = read_report(args.audit, store=report_store)
             out = json_output(args.out)
             visual_assets=read_json(args.visual_assets) if args.visual_assets else None
-            atlas_root=Path(visual_assets['assetsRoot'])/'UIAtlas2/dx' if visual_assets else args.atlas_root
+            atlas_root=Path(visual_assets.get('atlasAssetRoot') or (Path(visual_assets['assetsRoot'])/'UIAtlas2/dx')) if visual_assets else args.atlas_root
             options = ConversionOptions(Path(source['input']), out.parent / 'project/assets/Prefab', args.client_root, atlas_root, font_uuid=args.font_uuid,visual_assets=visual_assets,identity_namespace=args.identity_namespace)
             result = create_migration_plan(options, source, read_json(args.decisions) if args.decisions else {})
             write_report(out, result, store=report_store)

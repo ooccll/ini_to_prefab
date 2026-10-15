@@ -1,6 +1,7 @@
 import copy
 import os
 import plistlib
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from ini_to_prefab.settings import DEFAULTS, load_settings, save_settings
 from ini_to_prefab.toolkit import read_json, write_json, sha256
 from ini_to_prefab.workspace import safe_remove_task, ascii_path
 from ini_to_prefab.atlas import SUFFIXES, asset_file
+from ini_to_prefab.pipeline import atlas_asset_subdir_for_output
 
 
 def test_settings_defaults_roundtrip_and_corrupt_recovery(tmp_path):
@@ -168,6 +170,10 @@ def fake_package(ini, *, out_root, **kwargs):
     from ini_to_prefab.report_io import ReportStore, write_report
     prefab=out_root/'project/assets/Prefab/Screen.prefab'
     prefab.parent.mkdir(parents=True)
+    atlas_subdir = Path(kwargs.get('atlas_asset_subdir', 'UIAtlas2/dx'))
+    marker = out_root/'project/assets'/atlas_subdir/'pipeline-marker.bin'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_bytes(b'atlas-output')
     plan={'kind':'prefab-create-plan','root':'root','assetUuid':'2f8f31f8-e26f-4af2-946e-dea0c77b9a04',
           'nodes':[{'key':'root','name':'Screen','parent':None,'fileId':'L48x+OJvSvKUbt6gx3uaBA','attrs':{}}],'components':[]}
     call_json('prefab_tool','create',prefab,'--plan','-','--force',request=plan)
@@ -184,6 +190,42 @@ def fake_package(ini, *, out_root, **kwargs):
     assert len(list(out_root.glob('layout-*.json.gz'))) == 1
     return ConversionResult(True,prefab,out_root/'result.json',{'ok':True,'stages':{},'warnings':[],
         'visualSummary':{'reference':str(out_root/'render/legacy.png'),'candidate':str(out_root/'render/prefab.png'),'alpha_iou':0.95}})
+
+
+def test_atlas_output_maps_to_any_uiatlas2_descendant_and_rejects_other_paths(tmp_path):
+    assets = tmp_path/'project/assets'
+    assert atlas_asset_subdir_for_output(assets, assets/'UIAtlas2/common') == Path('UIAtlas2/common')
+    assert atlas_asset_subdir_for_output(assets, assets/'UIAtlas2/legacy/v1') == Path('UIAtlas2/legacy/v1')
+    with pytest.raises(ValueError, match='subdirectory'):
+        atlas_asset_subdir_for_output(assets, assets/'UIAtlas2')
+    with pytest.raises(ValueError, match='inside'):
+        atlas_asset_subdir_for_output(assets, assets/'Other')
+
+
+def test_atlas_output_accepts_external_target_through_uiatlas2_junction(tmp_path):
+    if os.name != 'nt':
+        pytest.skip('junction behavior is Windows-specific')
+    assets = tmp_path/'project/assets'; assets.mkdir(parents=True)
+    external = tmp_path/'client/mui/UIAtlas2'; external.mkdir(parents=True)
+    link = assets/'UIAtlas2'
+    subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(external)], check=True, capture_output=True)
+    try:
+        assert atlas_asset_subdir_for_output(assets, external/'common') == Path('UIAtlas2/common')
+    finally:
+        link.rmdir()
+
+
+def test_final_pipeline_publishes_custom_atlas_subdir(tmp_path, monkeypatch):
+    import ini_to_prefab.pipeline as pipeline
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path/'tool')
+    monkeypatch.setattr(pipeline, '_convert_package', fake_package)
+    ini = tmp_path/'Screen.ini'; ini.write_bytes(b'[Screen]')
+    assets = tmp_path/'project/assets'
+    atlas = assets/'UIAtlas2/common'
+    result = pipeline.automatic_convert(ini, prefab_root=assets/'Prefab/dx', atlas_output_root=atlas)
+    assert result.ok, result.report
+    assert (atlas/'pipeline-marker.bin').read_bytes() == b'atlas-output'
+    assert result.report['atlasOutput'] == str(atlas.absolute())
 
 
 def test_final_pipeline_cleans_scratch_and_keeps_only_final_paths(tmp_path, monkeypatch):

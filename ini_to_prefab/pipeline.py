@@ -13,7 +13,7 @@ from .planning import execute_plan
 from .report_io import ReportStore, write_report
 from .toolkit import PROJECT_ROOT, call_json, read_json, verify_tools, write_json
 from .validation import validate_renders
-from .visual import prepare_visual_assets
+from .visual import DEFAULT_ATLAS_ASSET_SUBDIR, normalize_atlas_asset_subdir, prepare_visual_assets
 
 
 def infer_client(ini: Path) -> Path:
@@ -23,13 +23,27 @@ def infer_client(ini: Path) -> Path:
     raise ValueError('INI must be under client/ui/Config/Default; or provide --client-root')
 
 
+def atlas_asset_subdir_for_output(assets: Path, atlas_output_root: Path) -> Path:
+    """Map a selected atlas output to its Creator-assets-relative subdirectory."""
+    ui_atlas_root = (Path(assets) / 'UIAtlas2').resolve()
+    selected = Path(atlas_output_root).resolve()
+    try:
+        relative = selected.relative_to(ui_atlas_root)
+    except ValueError as exc:
+        raise ValueError('Atlas output must be inside Creator assets/UIAtlas2') from exc
+    if not relative.parts:
+        raise ValueError('Atlas output must be a subdirectory of Creator assets/UIAtlas2')
+    return normalize_atlas_asset_subdir(Path('UIAtlas2') / relative)
+
+
 def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Path | None = None,
                       atlas_root: Path | None = None, imported_font_root: Path | None = None,
                       lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
                       preserve_hierarchy=False, canvas: tuple[int, int] | None = None,
                       progress: Callable[[str], None] | None = None,
                       work_root: Path | None = None, atlas_destination: Path | None = None,
-                      publication=None, existing_prefab: Path | None = None) -> ConversionResult:
+                      publication=None, existing_prefab: Path | None = None,
+                      atlas_asset_subdir: Path | None = None) -> ConversionResult:
     if canvas is not None and (len(canvas) != 2 or min(canvas) <= 0):
         raise ValueError('canvas dimensions must be positive')
     ini = ini.resolve()
@@ -47,6 +61,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         out_root = out_root.resolve()
         out_root.mkdir(parents=True, exist_ok=False)
     assets = out_root / 'project/assets'
+    atlas_asset_subdir = normalize_atlas_asset_subdir(atlas_asset_subdir or DEFAULT_ATLAS_ASSET_SUBDIR)
+    atlas_stage_root = assets / atlas_asset_subdir
     prefab = assets / 'Prefab' / (ini.stem + '.prefab')
     report_path = out_root / 'result.json'
     artifacts = {'prefab': str(prefab), 'assets': str(assets), 'report': str(report_path)}
@@ -90,7 +106,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         source_atlas = atlas_root or client / 'mui/UIAtlas2/dx'
         visual = prepare_visual_assets([audit], client, source_atlas, assets, imported_font_root,
             work_root=work_root or out_root, atlas_destination=atlas_destination,
-            state_root=PROJECT_ROOT / 'state/atlases', publication=publication)
+            state_root=PROJECT_ROOT / 'state/atlases', publication=publication,
+            atlas_asset_subdir=atlas_asset_subdir)
         save('visual-assets', visual)
         report['resourceCache'] = visual.get('cacheSummary', {})
         if progress and visual.get('cacheSummary'):
@@ -98,7 +115,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             progress(f"图集资源：缓存复用 {summary['packedReused']} 组，重建 {summary['rebuilt']} 组")
         report['stages'][stage] = 'success'
         begin('planning', '自动审查 Handle、按钮与滚动区域，生成计划')
-        options = ConversionOptions(ini, prefab.parent, client, assets / 'UIAtlas2/dx',
+        options = ConversionOptions(ini, prefab.parent, client, atlas_stage_root,
                                     visual_assets=visual, identity_namespace=identity_namespace)
         plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=preserve_hierarchy)
         save('decisions', plan['decisions'])
@@ -232,8 +249,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         assets = next((p for p in prefab_root.parents if p.name.lower() == 'assets'), None)
         if assets is None:
             raise ValueError('Prefab output must be inside a Creator assets directory')
-        if (assets / 'UIAtlas2/dx').resolve() != atlas_output_root.resolve():
-            raise ValueError('Creator assets/UIAtlas2/dx must point to the selected atlas output directory')
+        atlas_asset_subdir = atlas_asset_subdir_for_output(assets, atlas_output_root)
         fonts = assets / 'Fonts'
         publication = Publication(task, PROJECT_ROOT / 'state/publications',
                                   [final_prefab, Path(str(final_prefab)+'.meta'), atlas_output_root, fonts,
@@ -243,7 +259,8 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         if final_prefab.exists() and not Path(str(final_prefab)+'.meta').is_file():
             raise ValueError('Existing prefab is missing its metadata; identity cannot be preserved')
         kwargs.update(imported_font_root=fonts, atlas_destination=atlas_output_root,
-                      publication=publication, existing_prefab=final_prefab, work_root=task)
+                      publication=publication, existing_prefab=final_prefab, work_root=task,
+                      atlas_asset_subdir=atlas_asset_subdir)
         result = _convert_package(ini, out_root=task / 'package', **kwargs)
         report.update({k: v for k, v in result.report.items() if k in
                        {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications',
@@ -268,15 +285,15 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             if record.get('publish') is False and record.get('stagedPath')
         }
         skipped_font_files.update(Path(str(path) + '.meta') for path in tuple(skipped_font_files))
-        for sub, target_root in [('UIAtlas2/dx', atlas_output_root), ('Fonts', fonts),
-                                 ('Animation/IniConverted', assets / 'Animation/IniConverted')]:
+        for sub, target_root in [(atlas_asset_subdir, atlas_output_root), (Path('Fonts'), fonts),
+                                 (Path('Animation/IniConverted'), assets / 'Animation/IniConverted')]:
             source_root = staged_assets / sub
             if source_root.exists():
                 for source in source_root.rglob('*'):
                     if source.is_file():
-                        if sub == 'Fonts' and source.resolve() in skipped_font_files:
+                        if sub == Path('Fonts') and source.resolve() in skipped_font_files:
                             continue
-                        if sub == 'Animation/IniConverted':
+                        if sub == Path('Animation/IniConverted'):
                             from .animations import preserve_clip
                             preserve_clip(source, target_root / source.relative_to(source_root))
                         publication.add(source, target_root / source.relative_to(source_root))
