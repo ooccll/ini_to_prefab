@@ -10,7 +10,7 @@ DEFAULTS = {
     'prefab_root': 'G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/dx',
     'atlas_output_root': 'G:/HD/sword3-products/client/mui/UIAtlas2/dx',
     'client_root': '',
-    'preserve_hierarchy': False,
+    'preserve_hierarchy': True,
 }
 
 

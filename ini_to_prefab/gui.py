@@ -26,7 +26,8 @@ class App(tk.Tk):
         self.output = tk.StringVar(value=saved['prefab_root'])
         self.client = tk.StringVar(value=saved['client_root'])
         self.atlas = tk.StringVar(value=saved['atlas_output_root'])
-        self.preserve = tk.BooleanVar(value=saved['preserve_hierarchy'])
+        # 保留原层级目前是工具的固定策略，不允许 GUI 配置覆盖。
+        self.preserve = tk.BooleanVar(value=True)
         self.generation_time = tk.StringVar(value='生成耗时：未生成')
         self.events = queue.Queue()
         self.running = False
@@ -49,7 +50,9 @@ class App(tk.Tk):
             entry.bind('<FocusOut>', lambda event: self._save_settings())
             ttk.Button(root, text='浏览', command=lambda v=var, k=kind: self._browse(v, k)).grid(row=row, column=2, padx=5)
         root.columnconfigure(1, weight=1)
-        ttk.Checkbutton(root, text='保留原层级（默认自动精简可确认的纯容器）', variable=self.preserve, command=self._save_settings).grid(row=4, column=0, columnspan=2, sticky='w')
+        self.preserve_widget = ttk.Checkbutton(root, text='保留原层级（已固定启用）', variable=self.preserve,
+                                               state='disabled')
+        self.preserve_widget.grid(row=4, column=0, columnspan=2, sticky='w')
         self.run_button = ttk.Button(root, text='一键转换', command=self._run)
         self.run_button.grid(row=4, column=2, pady=10)
         self.progress = ttk.Progressbar(root, mode='indeterminate')
@@ -87,7 +90,7 @@ class App(tk.Tk):
         kwargs = dict(prefab_root=Path(self.output.get().strip()),
                       atlas_output_root=Path(self.atlas.get().strip()),
                       client_root=Path(self.client.get().strip()) if self.client.get().strip() else None,
-                      preserve_hierarchy=self.preserve.get(),
+                      preserve_hierarchy=True,
                       progress=lambda message: self.events.put(('log', message)))
         self.running = True
         started = time.perf_counter()
@@ -191,7 +194,7 @@ class App(tk.Tk):
         try:
             save_settings(self.settings_file, {'ini': self.ini.get(), 'prefab_root': self.output.get(),
                 'client_root': self.client.get(), 'atlas_output_root': self.atlas.get(),
-                'preserve_hierarchy': self.preserve.get()})
+                'preserve_hierarchy': True})
         except OSError as exc:
             if hasattr(self, 'log'): self.log.insert('end', '路径配置保存失败：' + str(exc) + '\n')
 

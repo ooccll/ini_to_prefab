@@ -71,13 +71,15 @@ from ini_to_prefab.settings import DEFAULTS
 path=Path(sys.argv[1])
 app=App(settings_file=path)
 app.withdraw()
+assert app.preserve.get() is True
+assert str(app.preserve_widget.cget('state')) == 'disabled'
 assert app.output.get()==DEFAULTS['prefab_root']
 assert app.atlas.get()==DEFAULTS['atlas_output_root']
 app.ini.set('J:/中文/Screen.ini')
 app.output.set('G:/custom/assets/Prefab/dx')
 app.atlas.set('G:/custom/mui/UIAtlas2/dx')
 app.client.set('G:/custom/client')
-app.preserve.set(True)
+app.preserve.set(False)
 app._close()
 again=App(settings_file=path)
 again.withdraw()
