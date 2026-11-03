@@ -14,7 +14,7 @@
 
 一键发布遇到源字体文件名为 `fzht_GBK.TTF`（大小写不敏感）时，直接绑定现有的 `tools/CocosCreator/project/assets/Fonts/Base/fzht_GBK.TTF` 及其 `.meta` UUID。该字体只在临时转换包中复制用于渲染校验，不会再次发布到最终工程；字体文件、`.meta` 或 UUID 缺失/无效时会直接终止转换。其它字体和独立 `--out-root` 结果包沿用原有复制与 UUID 复用逻辑。
 
-Prefab 直接写到 `<Prefab 输出目录>/<界面名>.prefab`。图集保留原有相对目录，输出 PNG、PLIST、JSON、KTX 及配套 meta。选定的图集输出目录必须是 Creator `assets/UIAtlas2` 下的子目录；默认子目录为 `dx`。工具按解析后的真实路径校验，因此当前 HD 工程通过目录链接映射到客户端 `mui/UIAtlas2` 的用法继续有效，工具不改动链接。GUI 路径和保留层级选项保存在工具根目录 `gui-settings.json`，下次启动自动恢复；配置损坏会提示并使用默认值。
+Prefab 直接写到 `<Prefab 输出目录>/<界面名>.prefab`。图集保留原有相对目录，输出 PNG、PLIST、JSON、KTX 及配套 meta。选定的图集输出目录必须是 Creator `assets/UIAtlas2` 下的子目录；默认子目录为 `dx`。工具按解析后的真实路径校验。正式图集还必须位于当前客户端 `mui/UIAtlas2`，并由工程 `Tools/SpriteNameToFile/SpriteNameToFile.ini` 的原扫描目录覆盖，以生成游戏索引；当前 HD 工程通过目录链接连接 `assets/UIAtlas2` 的用法继续有效，工具不改动链接。GUI 路径和保留层级选项保存在工具根目录 `gui-settings.json`，下次启动自动恢复；配置损坏会提示并使用默认值。
 
 命令行使用同样的最终目录模式：
 
@@ -25,9 +25,9 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/a
 
 自动执行工具检查、INI/Lua 审计、隐藏页布局补查、字面量 Lua 依赖查找、字体与图集准备、结构简化决策、计划预检、Prefab 生成、引用检查及默认状态的 content 渲染比较。`--lua` 可重复添加业务脚本；`--preserve-hierarchy` 禁用结构删除；`--canvas W H` 指定预览画布。
 
-**更新与清理：** 同名文件自动更新，保留已有 Prefab、字体、图集及已有帧的 UUID；相同内容不写回。图集源文件、打包工具和输出指纹记录在工具目录 `state/atlases/`，源或工具改变时重新打包；已有共享帧和切片必须能可靠匹配，否则停止发布。候选先完成校验，再备份并发布；目标被外部修改时停止，普通发布/最终校验失败时回滚。事务记录在 `state/publications/`，中断任务会阻止重叠发布，需依据保留的日志和备份处理，不能直接删除锁绕过恢复。
+**更新与清理：** 同名文件自动更新，保留已有 Prefab、字体、图集及已有帧的 UUID；相同内容不写回。图集源文件、打包工具和输出指纹记录在工具目录 `state/atlases/`，源或工具改变时重新打包；已有共享帧和切片必须能可靠匹配，否则停止发布。候选先完成校验，再备份并发布；图集、目录 META、源切图、身份库、缓存、全局 Lua 索引和 Prefab 统一参与事务。目标被外部修改时停止，索引生成、普通发布或最终校验失败时整组回滚。事务记录在 `state/publications/`，中断任务会阻止重叠发布，需依据保留的日志和备份处理，不能直接删除锁绕过恢复。
 
-**图集缓存分层：** 缓存版本 2 分别记录 PNG、PLIST、游戏 JSON、KTX 的 `packedFiles` 指纹，以及四类 `.meta` 的 `metadataFiles` 指纹。源、打包工具、选项和四个资源文件未变时，Creator 改写 `.meta` 不再触发逐帧提取、TexturePacker 或 ASTC 编码。元数据指纹未变时继续复用；改写后从已校验的 PLIST 重建帧几何，在暂存副本保留当前 UUID、帧名、普通帧九宫边距，并按原规则恢复所用及共享切片。缺少元数据、UUID 无效或帧匹配不确定时停止，不能通过重打包绕过身份检查。旧版完整文件指纹缓存仍可读取，版本升级随资源发布事务一起提交，失败一并回滚。转换报告中的 `resourceCache` 给出资源复用、元数据刷新和重建组数。
+**图集缓存分层：** 缓存版本 2 分别记录 PNG、PLIST、游戏 JSON、KTX 的 `packedFiles` 指纹、四类 `.meta` 的 `metadataFiles` 指纹，以及源切图的 `sourceFrames` 指纹。源指纹包含 UITex 本身和工具实际读取的 TGA；直接图片按其内容校验。打包规则指纹升级后，旧规则首次重新生成。源、工具、选项和资源文件未变时，Creator 改写 META 不触发 TexturePacker 或 ASTC；源切图未变时也不重新提取。切图缺失或被修改时只重新导出，META 变更从已校验的 PLIST 刷新几何并保留身份、支持设置和共享切片。缺失或损坏 META 先备份原文，再从工具身份库或 Creator 数据库恢复；无法恢复时遵循 Creator 重新导入规则。数值类型 UUID、帧匹配歧义或意外删除共享帧仍停止发布。全部缓存更新随资源事务提交或回滚，`resourceCache` 报告复用、元数据刷新和重建组数。
 
 本机 `CharacterPanel` 元数据改写对照（45 组图集，复制资源后仅改写四类元数据，前后各一次）：资源准备从 85.9 秒降至 8.7 秒，减少约 90%；TexturePacker 和 ASTC 调用均从 45 次降至 0 次，逐帧提取从 3404 次降至 0 次。两次共 364 个资源文件（含 Prefab、字体和元数据）及三张对照 PNG 字节完全一致。该对照复用了同一份只读源审计，未发布正式资源；元数据未改写的完整转换也通过，原有缓存命中场景不重复重建元数据。
 
@@ -37,7 +37,7 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/a
 
 兼容原独立结果包模式：显式传入 `--out-root <尚不存在的目录>`，保留完整中间报告与对照图，不发布最终目录。该参数不能与 `--prefab-root` / `--atlas-output-root` 同用；此模式的 `--atlas-root`、`--imported-font-root` 指定复用来源。
 
-运行环境：Python 3.12+、Pillow、NumPy，完整项目内的 EXE 和工具清单，以及客户端关联 Creator 工程的 TexturePacker/ASTC 编码器。单独复制 gui.py 或 Python 包不能代替完整分发。
+运行环境：Python 3.12+、Pillow、NumPy，完整项目内的 EXE 和工具清单，以及客户端关联 Creator 工程的 TexturePacker、ASTC 编码器和 SpriteNameToFile 索引工具。单独复制 gui.py 或 Python 包不能代替完整分发。
 
 ## 分阶段执行
 
@@ -105,9 +105,13 @@ content 比较对齐可见内容，不判断原位置；canvas 比较必须明�
 
 PLIST 的 `textureFileName` / `realTextureFileName` 必须指向最终 PNG 文件名，图集及所有 SpriteFrame 的 `rawTextureUuid` 必须匹配 `.png.meta`。`prepare-visual` 复用旧图集时在暂存副本修复这些关联，保留原 UUID、帧名和九宫边距；`plan` 拒绝引用纹理关联损坏的帧。静态渲染会按同名 PNG 兜底，因此图片能预览不能替代此项检查。新资源的全部 8 个文件参与计划哈希校验。
 
-资源目录随 Prefab 一起导入 Creator 后，仍需检查实际编辑器显示。此步骤不更新正式游戏的 Lua 图集索引；迁移过程中保持现有帧名，以保留旧帧身份。
+图集规则与相邻 `prefab_preview_c++` 的普通 `atlas.pack` 对齐：NPOT、最大 2048、不裁透明边、禁旋转；全不透明使用 RGB888，其余 RGBA8888；单图或同尺寸且宽高均为二次幂时不扩边，其余扩边 1。新帧按 MUI 相对图集路径加 `frame_0000.png` 命名，已有帧名、UUID 和共享切片继续保留。JSON META 使用 `1.0.2/json`；META 使用 Creator 字段顺序、两空格、无末尾换行，游戏 JSON 默认 Tab，保留已有兼容缩进。完整差异和验证方式见 [图集同步说明](atlas-sync.md)。
 
-发布时先写所有 `.meta`，再写资源文件，最后写 Prefab；用于原子替换的短暂文件使用点号前缀，避免被 Creator 当作新资源导入。发布前检查整个 Creator assets 树（含目录链接）是否存在与本次输出重复的 UUID；发布后复核资源身份。成功报告中的 `resource-identities.json` 保存元数据路径、帧键与 UUID，以便区分文件级校验和后续 Creator 导入改写。旧结果包不能放在 Creator assets 内，否则可能与正式资源产生 UUID 冲突。
+正式发布将源切图保存到所属 Creator 工程的 `UIAtlas2/<图集相对路径>/`。资源就位后，在临时工作目录运行原 `SpriteNameToFile.exe`，原配置全部扫描目录与顺序继续使用，原配置不修改；生成并校验全局 `UISpriteNameToFileTab.lua` 后才发布 Prefab。索引超时为 120 秒，失败整组回滚。独立结果包和 `prepare-visual` 只生成包内切图及资源，不更新正式游戏目录或索引。损坏 META 原文备份位于 `state/atlas-meta-backup/`，身份记录位于 `state/atlas-identities/`。
+
+资源目录随 Prefab 一起导入 Creator 后，仍需检查实际编辑器显示和业务行为。图集集成验证脚本 `python tests/verify_atlas_parity.py --creator` 在隔离工程比较真实工具产物，并执行 Creator 2.4.9 导入验证，不改正式资源。
+
+发布时先写所有 `.meta`，再写资源文件和源切图，然后生成并发布游戏索引，最后写 Prefab；用于原子替换的短暂文件使用点号前缀，避免被 Creator 当作新资源导入。发布前检查整个 Creator assets 树（含目录链接）是否存在与本次输出重复的 UUID；发布后复核资源身份。成功报告中的 `resource-identities.json` 保存元数据路径、帧键与 UUID，以便区分文件级校验和后续 Creator 导入改写。旧结果包不能放在 Creator assets 内，否则可能与正式资源产生 UUID 冲突。
 
 ## Cocos 导入后检查/修复引用
 
