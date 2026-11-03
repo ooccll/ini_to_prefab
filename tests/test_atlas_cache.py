@@ -157,13 +157,15 @@ def test_changed_source_rebuilds_pixels_and_compression(cached_atlas, tmp_path, 
     monkeypatch.setattr(resource_identity,'packing_fingerprint',lambda client: {k:v for k,v in fingerprint.items() if k!='source'})
     monkeypatch.setattr(toolkit,'read_ini',lambda path: {})
     monkeypatch.setattr(atlas,'encoder_for',lambda client: Path('astcenc-test.exe'))
+    packer = client.parent/'tools/CocosCreator/project/Tools/TexturePacker/bin/TexturePacker.exe'
+    packer.parent.mkdir(parents=True); packer.touch()
     calls=[]
     def run(args, **kwargs):
         if Path(str(args[0])).name=='TexturePacker.exe':
             calls.append('pack')
-            sheet=Path(args[args.index('--sheet')+1]);packed=Path(args[args.index('--data')+1])
+            sheet=Path(kwargs['cwd'])/args[args.index('--sheet')+1];packed=Path(kwargs['cwd'])/args[args.index('--data')+1]
             sheet.write_bytes(source.read_bytes())
-            frame_name=Path(args[-1]).name
+            frame_name='frame_0000.png'
             packed.write_bytes(plistlib.dumps({'metadata':{'size':'{12,12}'},'frames':{frame_name:{
                 'frame':'{{0,0},{12,12}}','offset':'{-1,1}','sourceSize':'{14,14}','rotated':False}}}))
         elif Path(str(args[0])).name=='astcenc-test.exe':
@@ -213,11 +215,10 @@ def test_split_cache_upgrade_is_committed_or_rolled_back_with_resources(cached_a
         assert reusable(base,cache,fingerprint) and not metadata_reusable(base,cache)
 
 
-@pytest.mark.parametrize('failure', ['missing_meta','bad_uuid','missing_frame','ambiguous_frame','bad_ktx'])
+@pytest.mark.parametrize('failure', ['ambiguous_frame','bad_ktx','numeric_uuid'])
 def test_uncertain_identity_or_invalid_ktx_stops_without_repacking(cached_atlas, tmp_path, monkeypatch, failure):
     *_, base, state, cache, fingerprint = cached_atlas
-    if failure=='missing_meta':asset_file(base,'.ktx.meta').unlink()
-    elif failure=='bad_uuid':write_json(asset_file(base,'.png.meta'),{'uuid':''})
+    if failure=='numeric_uuid':write_json(asset_file(base,'.png.meta'),{'uuid':42})
     elif failure=='bad_ktx':
         path=asset_file(base,'.ktx');path.write_bytes(path.read_bytes()[:-1])
         write_json(cache,atlas_cache_record(base,fingerprint))
@@ -228,3 +229,24 @@ def test_uncertain_identity_or_invalid_ktx_stops_without_repacking(cached_atlas,
         write_json(asset_file(base,'.plist.meta'),meta)
     with pytest.raises(ValueError):prepare(cached_atlas,tmp_path,monkeypatch)
     assert not (tmp_path/'candidate/project/assets/UIAtlas2/dx/Common/Test.png').exists()
+
+
+@pytest.mark.parametrize('failure', ['missing_meta', 'empty_uuid', 'missing_frame'])
+def test_missing_importer_identity_recovers_without_repacking(cached_atlas, tmp_path, monkeypatch, failure):
+    *_, base, state, cache, fingerprint = cached_atlas
+    before = {s: asset_file(base, s).read_bytes() for s in PACKED_SUFFIXES}
+    if failure == 'missing_meta':
+        asset_file(base, '.ktx.meta').unlink()
+    elif failure == 'empty_uuid':
+        write_json(asset_file(base, '.png.meta'), {'uuid': ''})
+    else:
+        meta = read_json(asset_file(base, '.plist.meta'))
+        del meta['subMetas']['legacy_0000.png']
+        write_json(asset_file(base, '.plist.meta'), meta)
+    manifest = prepare(cached_atlas, tmp_path, monkeypatch)
+    dest = Path(manifest['atlasAssetRoot'])/'Common/Test'
+    check_texture_links(dest)
+    assert manifest['cacheSummary']['packedReused'] == 1
+    assert asset_file(dest, '.png').read_bytes() == before['.png']
+    assert asset_file(dest, '.ktx').read_bytes() == before['.ktx']
+    assert read_json(asset_file(dest, '.ktx.meta'))['uuid']

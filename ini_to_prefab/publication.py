@@ -4,7 +4,9 @@ from __future__ import annotations
 import os
 import shutil
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
+from typing import Callable
 
 from .toolkit import read_json, sha256, write_json
 
@@ -22,15 +24,20 @@ class Publication:
         self.destinations = [p.resolve() for p in destinations]
         self.expected = {}
         self.files = {}
+        self.generated: dict[Path, Callable[[], Path]] = {}
+        self.locks: dict[Path, None] = {}
         self.journal = work / 'publication.json'
         self.index = journal_root / (work.name + '.json')
         journal_root.mkdir(parents=True, exist_ok=True)
-        for path in journal_root.glob('*.json'):
+        self._check_recovery(self.destinations)
+
+    def _check_recovery(self, destinations):
+        for path in self.journal_root.glob('*.json'):
             previous = read_json(path)
             if previous.get('status') not in {'publishing', 'rollback_failed'}:
                 continue
             for old in map(Path, previous.get('destinations', [])):
-                if any(old == new or old.is_relative_to(new) or new.is_relative_to(old) for new in self.destinations):
+                if any(old == new or old.is_relative_to(new) or new.is_relative_to(old) for new in destinations):
                     raise RuntimeError(f'Interrupted publication requires recovery: {previous["journal"]}')
 
     def watch(self, path: Path):
@@ -41,10 +48,33 @@ class Publication:
 
     def add(self, source: Path, target: Path):
         target = target.resolve()
+        if target in self.generated:
+            raise ValueError(f'Conflicting outputs: {target}')
         self.watch(target)
         if target in self.files and sha256(self.files[target]) != sha256(source):
             raise ValueError(f'Conflicting outputs: {target}')
+        self.add_destination(target)
         self.files[target] = source
+
+    def add_destination(self, target: Path):
+        target = target.resolve()
+        if not any(target == root or target.is_relative_to(root) for root in self.destinations):
+            self._check_recovery([target])
+            self.destinations.append(target)
+
+    def add_generated(self, target: Path, producer: Callable[[], Path]):
+        """Generate a staged file after resources are published, before any prefab."""
+        target = target.resolve()
+        if target in self.files or target in self.generated:
+            raise ValueError(f'Conflicting outputs: {target}')
+        # Generated outputs such as the shared game index can sit outside the
+        # caller's atlas/prefab roots and must participate in crash recovery too.
+        self.add_destination(target)
+        self.watch(target)
+        self.generated[target] = producer
+
+    def add_lock(self, path: Path):
+        self.locks.setdefault(path.resolve(), None)
 
     def _record(self, status, entries):
         value = {'status': status, 'journal': str(self.journal),
@@ -68,6 +98,15 @@ class Publication:
                 pending.unlink()
 
     def commit(self, validate):
+        from .atlas_publication import AtlasMutex
+        with ExitStack() as stack:
+            # Keep registration order: the shared game index must be locked before
+            # atlas files, matching prefab_preview's index-first lock ordering.
+            for target in self.locks:
+                stack.enter_context(AtlasMutex(target))
+            return self._locked_commit(validate)
+
+    def _locked_commit(self, validate):
         # Serialize commits across GUI/CLI instances; a killed publisher leaves evidence.
         lock = self.journal_root / 'publication.lock'
         try:
@@ -97,12 +136,15 @@ class Publication:
             return (1, str(target))
         # Creator may import as soon as a payload appears. All identities must already
         # exist, and the prefab is exposed only after its resource payloads are in place.
-        for i, (target, source) in enumerate(sorted(self.files.items(), key=order)):
-
-            after = sha256(source)
+        regular = sorted(self.files.items(), key=order)
+        resources = [item for item in regular if order(item)[0] < 2]
+        prefabs = [item for item in regular if order(item)[0] == 2]
+        planned = resources + [(target, None) for target in self.generated] + prefabs
+        for i, (target, source) in enumerate(planned):
+            after = sha256(source) if source is not None else None
             before = self.expected[target]
-            entries.append({'target': str(target), 'source': str(source), 'before': before,
-                            'after': after, 'changed': before != after, 'written': False,
+            entries.append({'target': str(target), 'source': str(source) if source is not None else None, 'before': before,
+                            'after': after, 'changed': source is None or before != after, 'written': False,
                             'backup': str(self.work / 'backups' / str(i)) if before else None})
         for entry in entries:
             if entry['changed'] and entry['backup']:
@@ -113,19 +155,40 @@ class Publication:
                     raise RuntimeError(f'Target changed while backing up: {entry["target"]}')
         self._record('publishing', entries)
         written = []
+        def check_watched():
+            published = {Path(entry['target']): entry['after'] for entry in written if entry['written']}
+            for target, expected in self.expected.items():
+                if digest(target) != published.get(target, expected):
+                    raise RuntimeError(f'Target changed during publication: {target}')
+
         try:
             for entry in entries:
+                target = Path(entry['target'])
+                if entry['source'] is None:
+                    check_watched()
+                    source = Path(self.generated[target]()).resolve()
+                    if not source.is_file() or source == target:
+                        raise ValueError(f'Generated output must be a staged file: {source}')
+                    entry.update(source=str(source), after=sha256(source))
+                    entry['changed'] = entry['before'] != entry['after']
+                    # Producer execution may take time; reject changes to inputs or
+                    # published resources before exposing the generated index.
+                    check_watched()
+                    self._record('publishing', entries)
                 if not entry['changed']:
                     continue
-                target = Path(entry['target'])
                 if digest(target) != entry['before']:
                     raise RuntimeError(f'Target changed before replacement: {target}')
+                if sha256(Path(entry['source'])) != entry['after']:
+                    raise RuntimeError(f'Staged source changed before replacement: {entry["source"]}')
                 target.parent.mkdir(parents=True, exist_ok=True)
                 written.append(entry)
                 self._replace(Path(entry['source']), target)
                 entry['written'] = True
                 self._record('publishing', entries)
+            check_watched()
             validate()
+            check_watched()
             self._record('committed', entries)
         except BaseException:
             failures = []

@@ -41,6 +41,10 @@ def verify_project_identities(files: dict, assets: Path) -> list[dict]:
         for name in names:
             if name.startswith('.') or not name.endswith('.meta'): continue
             path = (folder / name).resolve()
+            # The transaction's replacement has already been checked above. A
+            # damaged old META must not prevent its validated repair from publishing.
+            if path in files:
+                continue
             for identifier, key in definitions(read_json(path)):
                 if identifier in expected and expected[identifier] != (path, key):
                     raise ValueError(f'Creator UUID conflict: {identifier} belongs to {path} ({key}); output uses {expected[identifier]}. Move duplicate result packages outside assets before converting.')

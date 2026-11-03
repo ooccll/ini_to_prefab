@@ -107,9 +107,13 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         visual = prepare_visual_assets([audit], client, source_atlas, assets, imported_font_root,
             work_root=work_root or out_root, atlas_destination=atlas_destination,
             state_root=PROJECT_ROOT / 'state/atlases', publication=publication,
-            atlas_asset_subdir=atlas_asset_subdir)
+            atlas_asset_subdir=atlas_asset_subdir,
+            project_root=next((p.parent for p in existing_prefab.parents if p.name.lower() == 'assets'), None) if existing_prefab else None)
         save('visual-assets', visual)
         report['resourceCache'] = visual.get('cacheSummary', {})
+        report['sourceFrameCount'] = len(visual.get('sourceFrames', []))
+        if visual.get('gameIndex'):
+            report['gameIndex'] = visual['gameIndex']
         if progress and visual.get('cacheSummary'):
             summary = visual['cacheSummary']
             progress(f"图集资源：缓存复用 {summary['packedReused']} 组，重建 {summary['rebuilt']} 组")
@@ -264,7 +268,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         result = _convert_package(ini, out_root=task / 'package', **kwargs)
         report.update({k: v for k, v in result.report.items() if k in
                        {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications',
-                        'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'visualStateCoverage', 'resourceCache', 'layoutRefresh'}})
+                        'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'visualStateCoverage', 'resourceCache', 'layoutRefresh', 'sourceFrameCount', 'gameIndex'}})
         if not result.ok:
             raise RuntimeError(result.report.get('error', 'Conversion failed'))
         if result.report.get('resourceReferences', {}).get('unresolved'):
@@ -324,6 +328,8 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         write_json(report_dir / 'runtime-summary.json', {k: contract.get(k) for k in ('required', 'status', 'unknowns', 'bindings', 'targetRuntimeVerified')})
         report['files'] = publication.commit(validate_final)
         report['stages']['publication'] = 'success'
+        if report.get('gameIndex'):
+            report['gameIndex']['status'] = 'succeeded'
         report.update(ok=True, status='needs_review', artifacts={
             'prefab': str(final_prefab), 'atlas': str(atlas_output_root), 'fonts': str(fonts),
             'report': str(report_path), 'simplificationReview': str(report_dir/'simplification-review.json')})

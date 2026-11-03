@@ -196,59 +196,20 @@ def _atlas_base(options: ConversionOptions, image: str) -> Path:
     return options.atlas_root / relative.with_suffix("")
 
 
-def _plist_size(value: Any) -> tuple[int, int]:
-    if isinstance(value, str):
-        parts = re.findall(r"-?\d+(?:\.\d+)?", value)
-        if len(parts) >= 2:
-            return int(float(parts[0])), int(float(parts[1]))
-    if isinstance(value, dict):
-        return int(value.get("width", 0)), int(value.get("height", 0))
-    return 0, 0
-
-
-def _frame_rect(value: Any) -> tuple[int, int, int, int]:
-    if isinstance(value, dict):
-        return int(value.get("x", 0)), int(value.get("y", 0)), int(value.get("width", 0)), int(value.get("height", 0))
-    parts = re.findall(r"-?\d+(?:\.\d+)?", str(value))
-    return tuple(int(float(x)) for x in (parts + ["0", "0", "0", "0"])[:4])  # type: ignore[return-value]
-
-
 def _write_atlas_meta(base: Path, plist_data: dict[str, Any], identity: str) -> None:
-    metadata = plist_data.get("metadata", {})
-    width, height = _plist_size(metadata.get("size"))
-    texture_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, identity + "/texture"))
-    atlas_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, identity + "/atlas"))
-    sub_metas: dict[str, Any] = {}
-    for key, raw in (plist_data.get("frames") or {}).items():
-        x, y, w, h = _frame_rect(raw.get("frame"))
-        source_w, source_h = _plist_size(raw.get("sourceSize"))
-        if not source_w:
-            source_w, source_h = w, h
-        sub_metas[key] = {
-            "ver": "1.0.6", "uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, identity + "/" + key)), "importer": "sprite-frame",
-            "rawTextureUuid": texture_uuid, "trimType": "auto", "trimThreshold": 1,
-            "rotated": bool(raw.get("rotated", False)),
-            "offsetX": _plist_size(raw.get("offset"))[0], "offsetY": _plist_size(raw.get("offset"))[1],
-            "trimX": x, "trimY": y, "width": w, "height": h,
-            "rawWidth": source_w, "rawHeight": source_h,
-            "borderTop": 0, "borderBottom": 0, "borderLeft": 0, "borderRight": 0,
-            "spriteType": "normal", "subMetas": {},
-        }
-    png_meta = {
-        "ver": "2.3.7", "uuid": texture_uuid, "importer": "texture", "type": "raw",
-        "wrapMode": "clamp", "filterMode": "bilinear", "premultiplyAlpha": False,
-        "genMipmaps": False, "packable": True, "width": width, "height": height,
-        "platformSettings": {}, "subMetas": {},
-    }
-    plist_meta = {"ver": "1.2.6", "uuid": atlas_uuid, "importer": "asset",
-                  "rawTextureUuid": texture_uuid, "size": {"width": width, "height": height},
-                  "type": "Texture Packer", "subMetas": sub_metas}
-    write_json(asset_file(base, ".png.meta"), png_meta)
-    write_json(asset_file(base, ".plist.meta"), plist_meta)
+    """Create Creator-compatible metadata; source paths never manufacture identity."""
+    from .creator_atlas import merge_metas, parse_numbers, write_meta
+    width, height = parse_numbers(plist_data["metadata"]["size"], 2)
+    texture, atlas = merge_metas(plist_data, width, height, {}, {})
+    write_meta(asset_file(base, ".png.meta"), texture)
+    write_meta(asset_file(base, ".plist.meta"), atlas)
 
 
-def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[str, str]], report: dict[str, Any]) -> None:
-    images = sorted({cfg.get("Image", "") for cfg in sections.values() if cfg.get("Image", "").lower().endswith(".uitex")})
+def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[str, str]], report: dict[str, Any],
+                    *, naming_root: Path | None = None) -> None:
+    from .atlas import extract_frames, pack_images, frame_prefix
+    from .workspace import scratch_directory
+    images = sorted({cfg.get("Image", "") for cfg in sections.values() if cfg.get("Image", "")})
     for image in images:
         base = _atlas_base(options, image)
         files = [asset_file(base, suffix) for suffix in SUFFIXES]
@@ -265,39 +226,26 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
             report["warnings"].append({"code": "atlas_conflict", "image": image, "target": str(base)})
             continue
         source = _source_uitex(options.client_root, image)
-        if not source.is_file() or options.merge_tga is None or not options.merge_tga.is_file():
+        if not source.is_file():
             report["warnings"].append({"code": "atlas_source_missing", "image": image, "source": str(source)})
             continue
         try:
-            info = subprocess.run([str(options.merge_tga), "--json", "info", str(source)], capture_output=True, check=True)
-            frame_count = int(json.loads(info.stdout.decode("utf-8"))["frame_count"])
-            from .workspace import scratch_directory, ascii_path
-            scratch = scratch_directory(options.work_root, "extract_")
-            with ascii_path(scratch) as temp_name:
-                temp = Path(temp_name)
-                for index in range(frame_count):
-                    subprocess.run([str(options.merge_tga), "--json", "extract", str(source), str(temp), "--frame", str(index)],
-                                   capture_output=True, check=True)
-                    extracted = temp / f"frame_{index}.tga"
-                    renamed = temp / f"legacy_{uuid.uuid5(uuid.NAMESPACE_URL, image).hex[:12]}_{index:04d}.tga"
-                    if extracted.is_file():
-                        extracted.replace(renamed)
-                atlas_png = temp / "atlas.png"
-                atlas_plist = temp / "atlas.plist"
-                if options.texture_packer is None or not options.texture_packer.is_file():
-                    raise FileNotFoundError(f"TexturePacker not found: {options.texture_packer}")
-                subprocess.run([str(options.texture_packer), "--format", "cocos2d", "--texture-format", "png",
-                                "--disable-rotation", "--max-size", "2048", "--sheet", str(atlas_png),
-                                "--data", str(atlas_plist), str(temp)], capture_output=True, check=True)
-                plist_data = plistlib.loads(atlas_plist.read_bytes())
-                staged = temp / "atlas"
-                _write_atlas_meta(staged, plist_data, image.replace("\\","/").casefold())
-                publish_atlas(atlas_png, plist_data,
-                    read_json(asset_file(staged, ".png.meta")),
-                    read_json(asset_file(staged, ".plist.meta")), base, options.client_root, work_root=options.work_root)
-            report["resources"].append({"image": image, "status": "generated", "target": str(base), "frames": frame_count})
+            temp = scratch_directory(options.work_root, "extract_")
+            frames = extract_frames(source, temp / "frames", merge_tga=options.merge_tga)
+            staged = temp / "atlas"
+            logical = naming_root / base.relative_to(options.atlas_root) if naming_root else base
+            plist_data = pack_images(frames, staged, options.client_root, texture_packer=options.texture_packer,
+                                     frame_prefix=frame_prefix(logical, options.client_root))
+            _write_atlas_meta(staged, plist_data, image)
+            publish_atlas(asset_file(staged, ".png"), plist_data,
+                read_json(asset_file(staged, ".png.meta")), read_json(asset_file(staged, ".plist.meta")),
+                base, options.client_root, work_root=options.work_root)
+            report["resources"].append({"image": image, "status": "generated", "target": str(base),
+                                        "frames": len(frames), "sourceFrames": [str(p) for p in frames]})
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
             report["warnings"].append({"code": "atlas_generation_failed", "image": image, "error": str(exc)})
+
+
 class PrefabBuilder:
     def __init__(self, root_name: str, sections: OrderedDict[str, dict[str, str]], report: dict[str, Any], resolver: AtlasResolver,
                  strings: dict[str, str] | None = None,

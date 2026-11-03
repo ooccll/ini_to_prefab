@@ -7,16 +7,126 @@ import plistlib
 import shutil
 import struct
 import subprocess
-import uuid
 from pathlib import Path
 
-from .toolkit import read_json, write_json
+from .toolkit import read_json
 
 SUFFIXES = (".png", ".png.meta", ".plist", ".plist.meta", ".json", ".json.meta", ".ktx", ".ktx.meta")
 
 
 def asset_file(base: Path, suffix: str) -> Path:
     return Path(str(base) + suffix)
+
+
+def frame_prefix(base: Path, client: Path) -> str:
+    """Use the logical MUI path, including when preparing an isolated assets tree."""
+    base = Path(base).absolute()
+    try:
+        relative = base.relative_to((client / "mui").absolute())
+    except ValueError:
+        root = next((p for p in base.parents if p.name.casefold() == "assets"), None)
+        if root:
+            relative = base.relative_to(root)
+        else:
+            atlas = next((p for p in base.parents if p.name.casefold() == "uiatlas2"), None)
+            relative = Path("UIAtlas2") / base.relative_to(atlas) if atlas else Path("UIAtlas2/dx") / base.name
+    return relative.as_posix().replace("/", "_") + "_"
+
+
+def rename_frames(packed: dict, prefix: str) -> dict:
+    packed = copy.deepcopy(packed)
+    frames = {}
+    for original, value in packed["frames"].items():
+        name = original.replace("\\", "/").rsplit("/", 1)[-1]
+        if not name.startswith(prefix):
+            name = prefix + name
+        if name in frames:
+            raise ValueError(f"Duplicate atlas frame: {name}")
+        frames[name] = value
+    packed["frames"] = frames
+    return packed
+
+
+def extract_frames(source: Path, directory: Path, *, merge_tga: Path | None = None) -> list[Path]:
+    """Export CLI frame indices unchanged and normalize their pixels to lossless PNG."""
+    from PIL import Image
+    from .toolkit import tool
+    directory.mkdir(parents=True, exist_ok=True)
+    if source.suffix.casefold() != ".uitex":
+        target = directory / "frame_0000.png"
+        with Image.open(source) as image:
+            image.convert("RGBA").save(target)
+        return [target]
+    merge_tga = merge_tga or tool("MergeTgaCli")
+    info = subprocess.run([str(merge_tga), "--json", "info", str(source)],
+                          capture_output=True, check=True, timeout=30)
+    import json
+    count = int(json.loads(info.stdout.decode("utf-8"))["frame_count"])
+    if count <= 0:
+        raise ValueError(f"No frames in {source}")
+    frames = []
+    for index in range(count):
+        subprocess.run([str(merge_tga), "--json", "extract", str(source), str(directory), "--frame", str(index)],
+                       capture_output=True, check=True, timeout=120)
+        tga = directory / f"frame_{index}.tga"
+        target = directory / f"frame_{index:04d}.png"
+        with Image.open(tga) as image:
+            image.convert("RGBA").save(target)
+        tga.unlink()
+        frames.append(target)
+    return frames
+
+
+def pack_images(images: list[Path], base: Path, client: Path, *, texture_packer: Path | None = None,
+                frame_prefix: str | None = None) -> dict:
+    """The ordinary prefab_preview atlas.pack recipe, shared by both input kinds."""
+    from PIL import Image
+    from .workspace import ascii_path
+    from .creator_atlas import plist_text, validate_geometry
+    if not images:
+        raise ValueError("No atlas input images")
+    packer = texture_packer or client.parent / "tools/CocosCreator/project/Tools/TexturePacker/bin/TexturePacker.exe"
+    if not packer.is_file():
+        raise FileNotFoundError(f"TexturePacker not found: {packer}")
+    base.parent.mkdir(parents=True, exist_ok=True)
+    folder = base.parent / "images"
+    folder.mkdir(exist_ok=False)
+    opaque, same_pot, first = True, True, None
+    names = set()
+    # The reference sorts Windows native filenames, not their locale display forms.
+    for source in sorted(images, key=lambda p: p.name.encode("utf-16-be")):
+        if source.name.casefold() in names:
+            raise ValueError(f"Duplicate atlas input: {source.name}")
+        names.add(source.name.casefold())
+        snapshot = folder / source.name
+        shutil.copy2(source, snapshot)
+        with Image.open(snapshot) as image:
+            image = image.convert("RGBA")
+            size = image.size
+            first = first or size
+            if size != first or any(v & (v - 1) for v in size):
+                same_pot = False
+            if image.getchannel("A").getextrema()[0] < 255:
+                opaque = False
+    extrude = 0 if len(images) == 1 or same_pot else 1
+    with ascii_path(base.parent) as mapped:
+        args = [str(packer), "--format", "cocos2d", "--texture-format", "png", "--max-size", "2048",
+                "--size-constraints", "NPOT", "--disable-rotation", "--shape-padding", "2", "--border-padding", "2",
+                "--padding", "0", "--inner-padding", "0", "--trim-mode", "None", "--opt",
+                "RGB888" if opaque else "RGBA8888", "--extrude", str(extrude), "--force-publish",
+                "--data", base.name + ".plist", "--sheet", base.name + ".png", "images"]
+        subprocess.run(args, cwd=mapped, capture_output=True, check=True, timeout=600)
+    packed = plistlib.loads(asset_file(base, ".plist").read_bytes())
+    if len(packed["frames"]) != len(images):
+        raise ValueError("Packed frame count differs from the input image count")
+    if frame_prefix is not None:
+        packed = rename_frames(packed, frame_prefix)
+    width, height = png_size(asset_file(base, ".png"))
+    if width > 2048 or height > 2048:
+        raise ValueError("Atlas exceeds the 2048 size limit")
+    validate_geometry(packed, width, height)
+    asset_file(base, ".plist").write_text(plist_text(packed), encoding="utf-8", newline="")
+    return packed
 
 
 def png_size(path: Path) -> tuple[int, int]:
@@ -50,8 +160,12 @@ def encoder_for(client: Path) -> Path:
     root = client.parent / "tools/CocosCreator/project/Tools/Astcenc"
     encoder = root / "astcenc-sse2.exe"
     if os.name == "nt":
-        # Windows accounts for CPU and OS AVX state support (PF_AVX2 = 40).
-        if ctypes.windll.kernel32.IsProcessorFeaturePresent(40):
+        # Match the reference's AVX2, F16C and FMA3 checks, including OS state.
+        try:
+            from numpy._core._multiarray_umath import __cpu_features__ as features
+        except (ImportError, AttributeError):
+            features = {}
+        if ctypes.windll.kernel32.IsProcessorFeaturePresent(40) and all(features.get(key) for key in ('AVX2', 'F16C', 'FMA3')):
             candidate = root / "astcenc-avx2.exe"
             if candidate.is_file():
                 encoder = candidate
@@ -61,15 +175,8 @@ def encoder_for(client: Path) -> Path:
 
 
 def game_frames(meta: dict) -> list[dict]:
-    frames = []
-    for name, sub in meta["subMetas"].items():
-        left, right, top, bottom = (sub.get("border" + side, 0) for side in ("Left", "Right", "Top", "Bottom"))
-        frames.append({"name": name,
-            "rect": {"x": sub["trimX"], "y": sub["trimY"], "w": sub["width"], "h": sub["height"]},
-            "offset": {"x": sub["offsetX"], "y": sub["offsetY"]}, "rotated": sub["rotated"],
-            "originalSize": {"w": sub["rawWidth"], "h": sub["rawHeight"]},
-            "centerRect": {"x": left, "y": top, "w": sub["width"] - left - right, "h": sub["height"] - top - bottom}})
-    return frames
+    from .creator_atlas import game_frames as export
+    return export(meta)
 
 
 def check_texture_links(base: Path) -> dict:
@@ -77,6 +184,8 @@ def check_texture_links(base: Path) -> dict:
     png = asset_file(base, ".png")
     width, height = png_size(png)
     packed = plistlib.loads(asset_file(base, ".plist").read_bytes())
+    from .creator_atlas import validate_geometry, parse_numbers
+    validate_geometry(packed, width, height)
     png_meta = read_json(asset_file(base, ".png.meta"))
     meta = read_json(asset_file(base, ".plist.meta"))
     for field in ("textureFileName", "realTextureFileName"):
@@ -92,11 +201,20 @@ def check_texture_links(base: Path) -> dict:
     for name, sub in meta["subMetas"].items():
         if sub.get("rawTextureUuid") != texture:
             raise ValueError(f"{base}: frame {name} has no valid texture reference")
+        raw = packed["frames"][name]
+        x, y, w, h = parse_numbers(raw["frame"], 4)
+        sw, sh = parse_numbers(raw["sourceSize"], 2)
+        ox, oy = parse_numbers(raw["offset"], 2)
+        expected = dict(trimX=x, trimY=y, width=w, height=h, rawWidth=sw, rawHeight=sh,
+                        offsetX=ox, offsetY=oy, rotated=bool(raw.get("rotated", False)))
+        if any(sub.get(key) != value for key, value in expected.items()):
+            raise ValueError(f"{base}: frame {name} geometry differs from PLIST")
     return meta
 
 
 def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Path,
-                  client: Path, *, prepared_ktx: Path | None = None, work_root: Path | None = None) -> list[Path]:
+                  client: Path, *, prepared_ktx: Path | None = None, work_root: Path | None = None,
+                  asset_metas: dict | None = None, existing_json: Path | None = None) -> list[Path]:
     """Stage and validate a complete bundle; never modify the source or overwrite targets."""
     targets = [asset_file(dest, suffix) for suffix in SUFFIXES]
     for target in targets:
@@ -104,25 +222,20 @@ def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Pat
             raise FileExistsError(target)
     packed, png_meta, meta = copy.deepcopy((packed, png_meta, meta))
     width, height = png_size(png)
-    texture = png_meta["uuid"]
-    png_meta.update(width=width, height=height)
+    from .creator_atlas import merge_metas, write_meta, plist_text, game_json_text, asset_meta
+    png_meta, meta = merge_metas(packed, width, height, png_meta, meta)
     for field in ("textureFileName", "realTextureFileName"):
         packed.setdefault("metadata", {})[field] = dest.name + ".png"
-    meta["rawTextureUuid"] = texture
-    meta["size"] = {"width": width, "height": height}
-    for sub in meta["subMetas"].values():
-        sub["rawTextureUuid"] = texture
     from .workspace import scratch_directory, ascii_path
     scratch = scratch_directory(work_root, "atlas_")
     with ascii_path(scratch) as folder:
         stage = Path(folder)
         base = stage / dest.name
         shutil.copy2(png, asset_file(base, ".png"))
-        write_json(asset_file(base, ".png.meta"), png_meta)
-        asset_file(base, ".plist").write_text(plistlib.dumps(packed, sort_keys=False).decode("utf-8"),
-                                               encoding="utf-8", newline="")
-        write_json(asset_file(base, ".plist.meta"), meta)
-        write_json(asset_file(base, ".json"), game_frames(meta))
+        write_meta(asset_file(base, ".png.meta"), png_meta)
+        asset_file(base, ".plist").write_text(plist_text(packed), encoding="utf-8", newline="")
+        write_meta(asset_file(base, ".plist.meta"), meta)
+        asset_file(base, ".json").write_text(game_json_text(game_frames(meta), existing_json), encoding="utf-8", newline="")
         ktx = asset_file(base, ".ktx")
         if prepared_ktx is not None:
             shutil.copy2(prepared_ktx, ktx)
@@ -137,9 +250,9 @@ def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Pat
                 raise RuntimeError(f"ASTC failed ({proc.returncode}): {proc.stderr.decode('utf-8', errors='replace')}")
             shutil.copy2(work / "output.ktx", ktx)
         validate_ktx(ktx, width, height)
-        for suffix, version in ((".json", "1.0.0"), (".ktx", "1.0.3")):
-            write_json(asset_file(base, suffix + ".meta"), {"ver": version,
-                "uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, meta["uuid"] + suffix)), "importer": "asset", "subMetas": {}})
+        for kind in ("json", "ktx"):
+            old_asset = (asset_metas or {}).get(kind, (asset_metas or {}).get("." + kind, {}))
+            write_meta(asset_file(base, "." + kind + ".meta"), asset_meta(old_asset, kind))
         check_texture_links(base)
         dest.parent.mkdir(parents=True, exist_ok=True)
         created = []

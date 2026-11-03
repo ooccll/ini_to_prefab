@@ -1,8 +1,11 @@
 """Atlas cache fingerprints and preservation of imported asset identities."""
 import copy
 import hashlib
+import json
 import plistlib
 import re
+import subprocess
+import uuid
 from pathlib import Path
 
 from .atlas import SUFFIXES, asset_file, encoder_for
@@ -21,9 +24,37 @@ def cache_file(state_root: Path, target: Path) -> Path:
 
 def packing_fingerprint(client: Path) -> dict:
     packer = client.parent / 'tools/CocosCreator/project/Tools/TexturePacker/bin/TexturePacker.exe'
-    return {'version': 1, 'packing': 'cocos2d-no-rotation-max2048', 'astc': 'linear-6x6-exhaustive',
+    return {'version': 2, 'packing': 'cocos2d-npot-max2048-shape2-border2-pad0-inner0-trimnone-auto-opt-extrude',
+            'extraction': 'png-cli-frame-indices-v1', 'naming': 'mui-prefix-preserve-existing-v1',
+            'astc': 'linear-6x6-exhaustive',
             'tools': {name: sha256(path) for name, path in
                       [('merge', tool('MergeTgaCli')), ('packer', packer), ('encoder', encoder_for(client))]}}
+
+
+def source_fingerprint(source: Path, cache: Path | None = None) -> dict:
+    """A UITex's companion TGA supplies pixels and participates in cache identity."""
+    result = {'source': sha256(source)}
+    if source.suffix.casefold() != '.uitex':
+        return result
+    texture_name = None
+    if cache and cache.is_file():
+        try:
+            previous = read_json(cache)['fingerprint']
+            if previous.get('source') == result['source']:
+                texture_name = previous.get('sourceTextureName')
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    if not isinstance(texture_name, str):
+        proc = subprocess.run([str(tool('MergeTgaCli')), '--json', 'info', str(source)],
+                              capture_output=True, check=True, timeout=30)
+        texture_name = json.loads(proc.stdout.decode('utf-8'))['tga_filename']
+    candidates = [source.parent / texture_name] if texture_name else []
+    candidates.extend(source.with_suffix(ext) for ext in ('.Tga', '.TGA', '.tga'))
+    texture = next((path for path in candidates if path.is_file()), None)
+    if texture is None:
+        raise FileNotFoundError(f'UITex source texture is missing: {source}')
+    result.update(sourceTextureName=texture_name, sourceTextures={str(texture.resolve()): sha256(texture)})
+    return result
 
 
 def reusable(base: Path, cache: Path, fingerprint: dict) -> bool:
@@ -72,13 +103,6 @@ def prepare_cached_atlas(base: Path, work_root: Path, identity: str) -> list[Pat
     """
     from .core import _write_atlas_meta
     from .atlas import png_size, validate_ktx
-    for suffix in METADATA_SUFFIXES:
-        path = asset_file(base, suffix)
-        if not path.is_file():
-            raise ValueError(f'Existing atlas metadata missing: {path}')
-        metadata = read_json(path)
-        if not isinstance(metadata, dict) or not isinstance(metadata.get('uuid'), str) or not metadata['uuid']:
-            raise ValueError(f'Invalid existing atlas identity: {path}')
     validate_ktx(asset_file(base, '.ktx'), *png_size(asset_file(base, '.png')))
     packed = plistlib.loads(asset_file(base, '.plist').read_bytes())
     frames = {}
@@ -109,23 +133,55 @@ def frame_key(name):
     return int(match[1]), int(match[2]) if match[2] else None
 
 
-def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict) -> tuple[dict, dict, dict]:
-    """Use regenerated geometry, retain existing names/UUIDs and all supported aliases."""
+def source_frames(cache: Path, directory: Path) -> list[Path] | None:
+    """Source cuts are independent of packed payloads and Creator metadata."""
+    try:
+        records = read_json(cache)['sourceFrames']
+        if not isinstance(records, dict) or not records:
+            return None
+        frames = []
+        for name, digest in records.items():
+            if not re.fullmatch(r'frame_[0-9]{4,}\.png', name):
+                return None
+            path = directory / name
+            if not path.is_file() or sha256(path) != digest:
+                return None
+            frames.append(path)
+        return frames
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict, *, identity_store=None) -> tuple[dict, dict, dict]:
+    """Regenerate pixels while preserving names, identities and shared INI slices."""
     from .visual import slice_borders
-    required = [asset_file(base, suffix) for suffix in ('.png.meta', '.plist', '.plist.meta')]
-    if not all(p.is_file() for p in required):
-        if any(asset_file(base, s).exists() for s in SUFFIXES):
-            raise ValueError(f'Incomplete existing atlas identity: {base}')
+    old_plist = asset_file(base, '.plist')
+    if not any(asset_file(base, suffix).exists() for suffix in SUFFIXES):
         return packed, texture, meta
-    old_texture, old_packed, old = read_json(required[0]), plistlib.loads(required[1].read_bytes()), read_json(required[2])
-    if not old_texture.get('uuid') or not old.get('uuid') or set(old['subMetas']) != set(old_packed['frames']):
-        raise ValueError(f'Invalid existing atlas identity: {base}')
+    if not old_plist.is_file():
+        raise ValueError(f'Incomplete existing atlas identity: {base}')
+    old_packed = plistlib.loads(old_plist.read_bytes())
+    if identity_store:
+        old_texture = identity_store.read(asset_file(base, '.png'))
+        old = identity_store.read(old_plist)
+    else:
+        from .creator_atlas import IdentityStore
+        from .toolkit import PROJECT_ROOT
+        store = IdentityStore(PROJECT_ROOT / 'state', base.parent)
+        old_texture = store.read(asset_file(base, '.png'))
+        old = store.read(old_plist)
+    old_subs = old.get('subMetas', {})
+    if not isinstance(old_subs, dict):
+        old_subs = {}
     packed, texture, meta = copy.deepcopy((packed, texture, meta))
     previous = {}
-    for name, frame in old['subMetas'].items():
+    # PLIST is the name authority even when its importer metadata was lost.
+    for name in dict.fromkeys([*old_packed['frames'], *old_subs]):
         key = frame_key(name)
-        if key in previous or not frame.get('uuid'):
+        if key in previous:
             raise ValueError(f'Ambiguous existing frame identity: {base}/{name}')
+        if name in old_subs and not isinstance(old_subs[name], dict):
+            raise ValueError(f'Frame META must be an object: {name}')
         previous[key] = name
     current = {}
     for name in meta['subMetas']:
@@ -133,7 +189,6 @@ def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict) -> tuple
         if key in current:
             raise ValueError(f'Ambiguous generated frame identity: {name}')
         current[key] = name
-    # Recreate old slice variants, even when the current screen does not use them.
     for key, old_name in previous.items():
         if key not in current:
             index, image_type = key
@@ -146,19 +201,25 @@ def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict) -> tuple
             meta['subMetas'][old_name] = clone
             packed['frames'][old_name] = copy.deepcopy(packed['frames'][original])
             current[key] = old_name
-    frames, sub_metas = {}, {}
+    frames, subs = {}, {}
     for key, name in current.items():
         old_name = previous.get(key)
         final_name = old_name or name
         item = copy.deepcopy(meta['subMetas'][name])
         if old_name:
-            item['uuid'] = old['subMetas'][old_name]['uuid']
+            prior = old_subs.get(old_name, {})
+            item['uuid'] = prior.get('uuid') if isinstance(prior.get('uuid'), str) and prior['uuid'] else str(uuid.uuid4())
+            fields = ['trimType', 'trimThreshold', 'spriteType', 'subMetas']
             if key[1] is None:
-                for side in ('Left', 'Right', 'Top', 'Bottom'):
-                    item['border' + side] = old['subMetas'][old_name].get('border' + side, 0)
-        sub_metas[final_name] = item
+                fields += ['border' + side for side in ('Left', 'Right', 'Top', 'Bottom')]
+            for field in fields:
+                if field in prior:
+                    item[field] = copy.deepcopy(prior[field])
+        subs[final_name] = item
         frames[final_name] = packed['frames'][name]
-    packed['frames'], meta['subMetas'] = frames, sub_metas
+    packed['frames'], meta['subMetas'] = frames, subs
     texture = dict(old_texture, **{k: v for k, v in texture.items() if k in {'width', 'height'}})
     meta['uuid'] = old['uuid']
+    if 'importer' in old:
+        meta['importer'] = old['importer']
     return packed, texture, meta

@@ -1,6 +1,7 @@
 from collections import OrderedDict
 from pathlib import Path
 import copy
+import uuid
 
 from test_migration import source,build,audit_for,op
 from ini_to_prefab.core import PrefabBuilder,_write_atlas_meta
@@ -53,10 +54,16 @@ def test_internal_edit_nodes_have_distinct_owner_based_stable_identities(tmp_pat
     assert call_json('prefab_tool','validate',str(target))['errors']==0
 
 
-def test_new_atlas_metadata_uuid_is_independent_of_staging_directory(tmp_path):
-    plist={'metadata':{'size':'{10,10}'},'frames':{'legacy_0000.tga':{'frame':'{{0,0},{10,10}}','sourceSize':'{10,10}'}}}
+def test_new_atlas_metadata_uses_fresh_uuid4_for_independent_imports(tmp_path):
+    plist={'metadata':{'size':'{10,10}'},'frames':{'legacy_0000.tga':{'frame':'{{0,0},{10,10}}','sourceSize':'{10,10}','offset':'{0,0}'}}}
     a=tmp_path/'one'/'atlas';b=tmp_path/'two'/'atlas'
     a.parent.mkdir();b.parent.mkdir()
     _write_atlas_meta(a,plist,'ui/image/source.uitex');_write_atlas_meta(b,plist,'ui/image/source.uitex')
-    assert read_json(Path(str(a)+'.plist.meta'))==read_json(Path(str(b)+'.plist.meta'))
-    assert read_json(Path(str(a)+'.png.meta'))==read_json(Path(str(b)+'.png.meta'))
+    identifiers = []
+    for base in (a, b):
+        texture = read_json(Path(str(base)+'.png.meta'))
+        atlas = read_json(Path(str(base)+'.plist.meta'))
+        identifiers += [texture['uuid'], atlas['uuid'], atlas['subMetas']['legacy_0000.tga']['uuid']]
+        assert atlas['rawTextureUuid'] == texture['uuid']
+    assert len(set(identifiers)) == 6
+    assert all(uuid.UUID(value).version == 4 for value in identifiers)

@@ -128,11 +128,11 @@ def test_frame_resolver_does_not_guess_by_submeta_order(tmp_path):
     import plistlib
     from PIL import Image
     Image.new('RGBA',(1,1)).save(root/'test.png')
-    (root/'test.plist').write_bytes(plistlib.dumps({'metadata':{'textureFileName':'test.png','realTextureFileName':'test.png'},
-        'frames':{'unrelated.png':{}}}))
-    write_json(root/'test.png.meta',{'uuid':'texture','width':1,'height':1})
-    write_json(root/'test.plist.meta',{'uuid':'atlas','rawTextureUuid':'texture',
-        'subMetas':{'unrelated.png':{'uuid':'wrong','rawTextureUuid':'texture'}}})
+    from ini_to_prefab.core import _write_atlas_meta
+    packed = {'metadata': {'textureFileName': 'test.png', 'realTextureFileName': 'test.png', 'size': '{1,1}'},
+              'frames': {'unrelated.png': {'frame': '{{0,0},{1,1}}', 'offset': '{0,0}', 'sourceSize': '{1,1}'}}}
+    (root/'test.plist').write_bytes(plistlib.dumps(packed))
+    _write_atlas_meta(root/'test', packed, 'test')
     report={'warnings':[]}
     resolver=AtlasResolver(ConversionOptions(tmp_path/'x.ini',tmp_path,tmp_path,root),report)
     assert resolver.resolve('test.UITex',0) is None
