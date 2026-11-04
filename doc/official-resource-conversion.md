@@ -13,6 +13,8 @@
 
 两个正式工具使用当前 Python 解释器，`--src-root` 固定为 `<client>/ui/Image`，`--dst-root` 指向任务独立暂存目录。正式输出仍放在用户选择的 `assets/UIAtlas2` 子目录，保持源图片相对 `ui/Image` 的路径。独立图片虽然放在相同资源根中，但不是图集，不生成 PLIST、游戏 JSON 或 KTX，不参与图集索引。
 
+Windows 调用期间将暂存输出目录映射为临时盘符，把短路径传给 `--dst-root`，防止大量帧的完整路径参数触发 TexturePacker 启动时的 WinError 206。即使原目录只有英文也使用短路径。转换及子进程结束后释放盘符，产物仍位于原任务目录，源根、正式帧名和最终发布路径不变。
+
 TGAToPNG 读取同名 CFG 的 `[PreSize] Width/Height`，通过 LANCZOS 缩放还原尺寸。本工具直接采用 PNG 像素和最终尺寸，不重复缩放或裁切。没有 CFG 时使用 TGA 实际尺寸；字段缺失、解析失败等回退行为由正式工具决定，工具输出的警告会记录到 `visual-assets.json` 和转换报告。非法尺寸导致转换失败时停止发布。
 
 有同名 UITex 的 TGA 会被正式工具跳过；本工具检查实际产物，未生成独立 PNG 时明确报错，不能把退出码 0 当作转换成功。正式工具缺失、超时、异常或图集产物不完整时不回退旧实现。单次转换超时 600 秒；Windows 超时会结束本次启动的转换进程树。
@@ -62,3 +64,5 @@ python tests/verify_official_resources.py
 - 正式源资源和工具脚本哈希保持不变。
 
 2026-11-04 验证记录：`temp/official-resources/cc98b50c1328/verification.json`；15 份 META 稳定，4 项 WebGL 比较最大通道差均为 0。该临时证据不随 Git 分发，可用上面的命令重建。
+
+同日补充 WinError 206 回归：300 帧、长英文工作目录转换通过；完整测试 407 项通过。实际 `NewPet.ini` 在隔离目录完成 32 组资源准备、Prefab 生成、引用检查和静态渲染校验，报告位于 `temp/newpet-short-path-430bfc6608/package/result.json`。此前失败的 CommonPanel、newPetsName、newPetsName2 图集均已通过；验证未发布到正式资源目录。

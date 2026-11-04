@@ -110,12 +110,14 @@ def test_cleanup_never_deletes_root_or_external_links(tmp_path):
     assert not task.exists()
 
 
-def test_ascii_mapping_points_to_owned_data_and_is_removed(tmp_path):
-    root=tmp_path/'中文目录'; root.mkdir()
+@pytest.mark.parametrize('name,force', [('中文目录', False), ('ascii-directory', True)])
+def test_ascii_mapping_points_to_owned_data_and_is_removed(tmp_path, name, force):
+    root=tmp_path/name; root.mkdir()
     (root/'probe.txt').write_bytes(b'probe')
     if os.name!='nt': pytest.skip('Windows mapping')
-    with ascii_path(root) as mapped:
+    with ascii_path(root, force=force) as mapped:
         assert str(mapped).isascii()
+        assert len(str(mapped)) == 3
         assert (mapped/'probe.txt').read_bytes()==b'probe'
         drive=mapped
     assert not drive.exists()

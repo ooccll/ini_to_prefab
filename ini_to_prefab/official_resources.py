@@ -11,7 +11,7 @@ import sys
 
 from .atlas import asset_file, frame_catalog, png_size, validate_ktx
 from .toolkit import sha256
-from .workspace import scratch_directory
+from .workspace import scratch_directory, ascii_path
 
 
 def script_path(client: Path, name: str) -> Path:
@@ -42,22 +42,26 @@ def run_converter(source: Path, client: Path, work: Path | None, *, atlas: bool)
     relative = source.resolve().relative_to(root)
     script = script_path(client, 'UITexToAtlas' if atlas else 'TGAToPNG')
     destination = scratch_directory(work, 'official_')
-    args = [sys.executable, '-B', str(script), '--input', str(source.resolve()),
-            '--src-root', str(root), '--dst-root', str(destination),
-            *(['--keep-slices', '--astc'] if atlas else ['--overwrite'])]
     env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
     flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
-    process = subprocess.Popen(args, cwd=script.parent, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               env=env, **flags)
-    try:
-        stdout, stderr = process.communicate(timeout=600)
-    except subprocess.TimeoutExpired:
-        if os.name == 'nt':
-            subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True)
-        else:
-            process.kill()
-        process.communicate()
-        raise RuntimeError(f'正式资源转换超时: {source}')
+    # The official tool passes each slice path to TexturePacker. Even ASCII
+    # destinations can overflow Windows' process command line with many frames.
+    # Keep this mapping alive until the converter and its children have exited.
+    with ascii_path(destination, force=os.name == 'nt') as short_destination:
+        args = [sys.executable, '-B', str(script), '--input', str(source.resolve()),
+                '--src-root', str(root), '--dst-root', str(short_destination),
+                *(['--keep-slices', '--astc'] if atlas else ['--overwrite'])]
+        process = subprocess.Popen(args, cwd=script.parent, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env=env, **flags)
+        try:
+            stdout, stderr = process.communicate(timeout=600)
+        except subprocess.TimeoutExpired:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True)
+            else:
+                process.kill()
+            process.communicate()
+            raise RuntimeError(f'正式资源转换超时: {source}')
     log = (stdout + stderr).decode('utf-8', errors='replace')
     (destination / 'converter.log').write_text(log, encoding='utf-8')
     if process.returncode:

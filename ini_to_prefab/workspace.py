@@ -32,9 +32,9 @@ def safe_remove_task(path: Path, root: Path) -> None:
 
 
 @contextmanager
-def ascii_path(root: Path):
+def ascii_path(root: Path, *, force: bool = False):
     root = Path(root).absolute()
-    if str(root).isascii():
+    if str(root).isascii() and not force:
         yield root
         return
     if os.name != 'nt':

@@ -224,3 +224,15 @@ def test_real_game_index_accepts_multiple_animates_records(installed, tmp_path):
     executable = OFFICIAL.parents[1] / 'SpriteNameToFile/SpriteNameToFile.exe'
     subprocess.run([str(executable)], cwd=cwd, check=True, capture_output=True)
     validate_game_index(output / 'UISpriteNameToFileTab.lua', atlases, mui)
+
+
+def test_many_frames_in_long_ascii_work_path_use_short_converter_output(installed, tmp_path):
+    source = make_uitex(installed, sizes=((4, 4),) * 300)
+    work = tmp_path / ('long_task_output_' * 4)
+    converted = official.convert_atlas(source, installed, work)
+    assert len(converted['cuts']) == 300
+    assert len(subprocess.list2cmdline([str(p) for p in converted['cuts']])) > 32767
+    assert all(p.is_file() and p.is_relative_to(work) for p in converted['cuts'])
+    assert set(converted['packed']['frames']) == {f'Panel_Frames_{i}.png' for i in range(300)}
+    # The real files outlive the mapping; no ephemeral drive may escape to callers.
+    assert converted['base'].is_relative_to(work)
