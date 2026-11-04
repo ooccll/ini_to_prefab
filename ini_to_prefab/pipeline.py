@@ -117,6 +117,11 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         if progress and visual.get('cacheSummary'):
             summary = visual['cacheSummary']
             progress(f"图集资源：缓存复用 {summary['packedReused']} 组，重建 {summary['rebuilt']} 组")
+        if visual['unknowns']:
+            report['resourceUnknowns'] = visual['unknowns']
+            first = visual['unknowns'][0]
+            raise RuntimeError(f"Resource preparation has unresolved items ({len(visual['unknowns'])}): "
+                               f"{first}; see visual-assets.json")
         report['stages'][stage] = 'success'
         begin('planning', '自动审查 Handle、按钮与滚动区域，生成计划')
         options = ConversionOptions(ini, prefab.parent, client, atlas_stage_root,

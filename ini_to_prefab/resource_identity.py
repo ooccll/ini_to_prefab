@@ -25,7 +25,7 @@ def cache_file(state_root: Path, target: Path) -> Path:
 def packing_fingerprint(client: Path) -> dict:
     packer = client.parent / 'tools/CocosCreator/project/Tools/TexturePacker/bin/TexturePacker.exe'
     return {'version': 2, 'packing': 'cocos2d-npot-max2048-shape2-border2-pad0-inner0-trimnone-auto-opt-extrude',
-            'extraction': 'png-cli-frame-indices-v1', 'naming': 'mui-prefix-preserve-existing-v1',
+            'extraction': 'png-cli-frame-indices-empty-slots-v2', 'naming': 'mui-prefix-preserve-existing-v1',
             'astc': 'linear-6x6-exhaustive',
             'tools': {name: sha256(path) for name, path in
                       [('merge', tool('MergeTgaCli')), ('packer', packer), ('encoder', encoder_for(client))]}}
@@ -152,7 +152,8 @@ def source_frames(cache: Path, directory: Path) -> list[Path] | None:
         return None
 
 
-def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict, *, identity_store=None) -> tuple[dict, dict, dict]:
+def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict, *, identity_store=None,
+                   empty_frames=()) -> tuple[dict, dict, dict]:
     """Regenerate pixels while preserving names, identities and shared INI slices."""
     from .visual import slice_borders
     old_plist = asset_file(base, '.plist')
@@ -192,6 +193,8 @@ def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict, *, ident
     for key, old_name in previous.items():
         if key not in current:
             index, image_type = key
+            if index in empty_frames:
+                continue
             original = current.get((index, None))
             if image_type not in {10, 11, 12, 17, 18, 19} or original is None:
                 raise ValueError(f'Source update would remove an existing shared frame: {base}/{old_name}')

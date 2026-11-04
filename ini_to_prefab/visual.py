@@ -196,7 +196,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         manifest['inputs'].append({'path':str(src),'sha256':digest})
     from .creator_atlas import IdentityStore, folder_meta, write_meta, parse_numbers
     from .toolkit import PROJECT_ROOT
-    from .atlas import extract_frames
+    from .atlas import extract_frames, frame_catalog
     state_root = state_root or PROJECT_ROOT / 'state/atlases'
     target_project = project_root or client.parent / 'tools/CocosCreator/project'
     game_publication = None
@@ -234,6 +234,30 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             if publication:
                 if publication.watch(Path(path)) != digest:
                     raise RuntimeError(f'Atlas source texture changed during preparation: {path}')
+        direct = source.suffix.lower() in {'.tga', '.png', '.jpg', '.bmp'}
+        catalog = frame_catalog(source) if source.is_file() and not direct else None
+        empty_frames = [f['index'] for f in catalog or [] if f['width'] == 0 or f['height'] == 0]
+        groups = animation_groups(source) if source.is_file() and not direct else {}
+        used_frames = set()
+        for name, cfg, fact in uses:
+            for frames in resource_frames(cfg, fact, groups).values():
+                for frame in frames:
+                    index = int(frame['frame_index'])
+                    used_frames.add(index)
+                    if index < 0 or index >= (len(catalog) if catalog is not None else 1):
+                        manifest['unknowns'].append({'code': 'atlas_frame_out_of_range', 'node': name,
+                                                    'image': raw, 'frame': index})
+        record = {'rawPath': raw, 'groups': groups, 'target': str(dest), 'source': str(source),
+                  'directImage': direct, 'emptyFrames': empty_frames,
+                  'finalTarget': str(existing or dest), 'sourceDirectory': str(final_cuts)}
+        if catalog is not None and len(empty_frames) == len(catalog):
+            record['packingStatus'] = 'empty'
+            manifest['images'][path_key(source)] = record
+            manifest['inputs'].append({'path': str(source), 'sha256': source_details['source']})
+            continue
+        if empty_frames and not existing:
+            # Unverified pre-existing bundles can still contain obsolete empty slots.
+            base = assets_root.parent / 'uncached' / relative
         cut_baseline = {}
         if publication and final_cuts.is_dir():
             cut_baseline = {path.name: publication.watch(path) for path in final_cuts.glob('frame_*.png')}
@@ -253,7 +277,6 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                 paths = prepare_cached_atlas(existing, work_root or assets_root.parent, raw.replace('\\', '/').casefold())
             manifest['inputs'].extend({'path': str(asset_file(existing, suffix)), 'sha256': sha256(asset_file(existing, suffix))}
                                      for suffix in SUFFIXES if asset_file(existing, suffix).is_file())
-        direct = source.suffix.lower() in {'.tga', '.png', '.jpg', '.bmp'}
         cuts = source_frames(cache, final_cuts) if can_reuse else None
         cut_digests = read_json(cache).get('sourceFrames', {}) if cuts is not None else {}
         if source.is_file() and not all(path.is_file() for path in paths):
@@ -276,7 +299,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         # Missing or externally edited cuts need only extraction, never a repack.
         if cuts is None:
             from .workspace import scratch_directory
-            cuts = extract_frames(source, scratch_directory(work_root or assets_root.parent, 'source_frames_'))
+            cuts = extract_frames(source, scratch_directory(work_root or assets_root.parent, 'source_frames_'), catalog=catalog)
         cut_directory.mkdir(parents=True, exist_ok=True)
         staged_cuts = []
         for cut in cuts:
@@ -294,9 +317,12 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             manifest['sourceFrames'].append({'path': str(target), 'target': str(final), 'sha256': sha256(target)})
             manifest['outputs'].append({'path': str(target), 'sha256': sha256(target)})
             staged_cuts.append(target)
-        groups = {} if direct else animation_groups(source)
         plist = plistlib.loads(paths[2].read_bytes())
         meta = read_json(paths[3])
+        from .resource_identity import frame_key
+        available_frames = {frame_key(key)[0] for key in meta['subMetas']}
+        for frame in sorted(used_frames - set(empty_frames) - available_frames):
+            manifest['unknowns'].append({'code': 'atlas_frame_missing', 'image': raw, 'frame': frame})
         used_slices = set()
         for name, cfg, fact in uses:
             image_type = int(fact.get('resource', {}).get('imageType', cfg.get('ImageType', '0')))
@@ -310,6 +336,8 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                 ox, oy = parse_numbers(packed_frame['offset'], 2)
                 sub.update(trimX=x, trimY=y, width=w, height=h, offsetX=ox, offsetY=oy)
         for frame, image_type in sorted(used_slices):
+            if frame in empty_frames:
+                continue
             matches = [key for key in meta['subMetas'] if re.search(fr'_{frame:04d}\.(png|tga)$', key, re.I)]
             if len(matches) != 1:
                 manifest['unknowns'].append({'code': 'slice_frame_missing', 'image': raw, 'frame': frame})
@@ -331,7 +359,8 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             plist['frames'][alias] = copy.deepcopy(plist['frames'][original])
         texture = read_json(paths[1])
         if existing:
-            plist, texture, meta = preserve_atlas(existing, plist, texture, meta, identity_store=identities)
+            plist, texture, meta = preserve_atlas(existing, plist, texture, meta, identity_store=identities,
+                                                 empty_frames=empty_frames)
         auxiliary = {kind: identities.read(asset_file(existing, '.' + kind)) for kind in ('json', 'ktx')} if existing else None
         outputs = publish_atlas(paths[0], plist, texture, meta, dest, client, prepared_ktx=prepared_ktx,
                                 work_root=work_root, asset_metas=auxiliary,
@@ -361,14 +390,14 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             cache_stage = assets_root.parent / 'cache' / cache.name
             cache_record = atlas_cache_record(dest, fingerprint)
             cache_record['sourceFrames'] = {cut.name: sha256(cut) for cut in staged_cuts}
+            if catalog is not None:
+                cache_record['emptyFrames'] = empty_frames
             write_json(cache_stage, cache_record)
             if publication:
                 publication.add(cache_stage, cache)
         manifest['outputs'].extend({'path': str(path), 'sha256': sha256(path)} for path in outputs)
         manifest['inputs'].extend({'path': str(path), 'sha256': sha256(path)} for path in paths)
-        manifest['images'][path_key(source)] = {'rawPath': raw, 'groups': groups, 'target': str(dest), 'source': str(source), 'directImage': direct,
-                                              'finalTarget': str(existing or dest), 'sourceDirectory': str(final_cuts),
-                                              'packingStatus': 'reused' if can_reuse else 'rebuilt'}
+        manifest['images'][path_key(source)] = dict(record, packingStatus='reused' if can_reuse else 'rebuilt')
         if game_publication:
             game_publication.register_atlas(existing, asset_file(dest, '.json'))
         manifest['cacheSummary']['packedReused' if can_reuse else 'rebuilt'] += 1
@@ -380,7 +409,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     if game_publication:
         game_publication.stage_index()
         manifest['gameIndex'] = {'target': str(game_publication.index_output), 'status': 'prepared',
-                                 'atlases': len(manifest['images'])}
+                                 'atlases': sum(r['packingStatus'] != 'empty' for r in manifest['images'].values())}
     # Preserve per-scheme styles for explicit runtime font-state bindings.
     from .toolkit import read_ini
     from .core import _load_colors

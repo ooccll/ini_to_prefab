@@ -130,6 +130,22 @@ class AtlasResolver:
         self.options = options
         self.report = report
         self.frames: dict[tuple[str, int], dict[str, Any]] = {}
+        self.empty_frames: dict[str, set[int]] = {}
+
+    def is_empty_frame(self, image: str, frame: int) -> bool:
+        key = image.replace('\\', '/').casefold()
+        if key not in self.empty_frames:
+            record = next((v for v in (self.options.visual_assets or {}).get('images', {}).values()
+                           if v['rawPath'].replace('\\', '/').casefold() == key), {})
+            if 'emptyFrames' in record:
+                empty = record['emptyFrames']
+            else:
+                from .atlas import frame_catalog
+                source = _source_uitex(self.options.client_root, image)
+                empty = [f['index'] for f in frame_catalog(source, merge_tga=self.options.merge_tga)
+                         if f['width'] == 0 or f['height'] == 0] if source.is_file() and source.suffix.lower() == '.uitex' else []
+            self.empty_frames[key] = set(empty)
+        return frame in self.empty_frames[key]
 
     def _target_base(self, image: str) -> Path:
         normalized = image.replace("/", "\\")
@@ -138,6 +154,8 @@ class AtlasResolver:
         return self.options.atlas_root / relative.with_suffix("")
 
     def resolve(self, image: str, frame: int, image_type: int = 0) -> dict[str, Any] | None:
+        if self.is_empty_frame(image, frame):
+            return None
         key = (image.lower(), frame, image_type)
         if key in self.frames:
             return self.frames[key]
@@ -207,7 +225,7 @@ def _write_atlas_meta(base: Path, plist_data: dict[str, Any], identity: str) -> 
 
 def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[str, str]], report: dict[str, Any],
                     *, naming_root: Path | None = None) -> None:
-    from .atlas import extract_frames, pack_images, frame_prefix
+    from .atlas import extract_frames, pack_images, frame_prefix, frame_catalog
     from .workspace import scratch_directory
     images = sorted({cfg.get("Image", "") for cfg in sections.values() if cfg.get("Image", "")})
     for image in images:
@@ -231,7 +249,13 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
             continue
         try:
             temp = scratch_directory(options.work_root, "extract_")
-            frames = extract_frames(source, temp / "frames", merge_tga=options.merge_tga)
+            catalog = frame_catalog(source, merge_tga=options.merge_tga) if source.suffix.lower() == '.uitex' else None
+            empty = [f['index'] for f in catalog or [] if f['width'] == 0 or f['height'] == 0]
+            frames = extract_frames(source, temp / "frames", merge_tga=options.merge_tga, catalog=catalog)
+            if not frames:
+                report['resources'].append({'image': image, 'status': 'empty', 'target': str(base),
+                                            'frames': 0, 'sourceFrames': [], 'emptyFrames': empty})
+                continue
             staged = temp / "atlas"
             logical = naming_root / base.relative_to(options.atlas_root) if naming_root else base
             plist_data = pack_images(frames, staged, options.client_root, texture_packer=options.texture_packer,
@@ -241,7 +265,7 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
                 read_json(asset_file(staged, ".png.meta")), read_json(asset_file(staged, ".plist.meta")),
                 base, options.client_root, work_root=options.work_root)
             report["resources"].append({"image": image, "status": "generated", "target": str(base),
-                                        "frames": len(frames), "sourceFrames": [str(p) for p in frames]})
+                                        "frames": len(frames), "sourceFrames": [str(p) for p in frames], "emptyFrames": empty})
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
             report["warnings"].append({"code": "atlas_generation_failed", "image": image, "error": str(exc)})
 
@@ -385,7 +409,7 @@ class PrefabBuilder:
         if (width <= 0 or height <= 0) and not (self.layout_facts and self.layout_facts["nodes"][name]["status"] == "final"):
             image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
             if image and frame >= 0:
-                frame_data = self.resolver.resolve(image, frame)
+                frame_data = self._resolve_frame(name, image, frame)
                 if frame_data:
                     if width <= 0:
                         width = float(frame_data.get("width", 0))
@@ -469,6 +493,23 @@ class PrefabBuilder:
         node["_prefab"] = {"__id__": prefab_id}
         return node_id
 
+    def _is_empty_frame(self, image: str, frame: int) -> bool:
+        key = image.replace('\\', '/').casefold()
+        record = next((v for v in self.visual_assets.get('images', {}).values()
+                       if v['rawPath'].replace('\\', '/').casefold() == key), {})
+        if 'emptyFrames' in record:
+            return frame in record['emptyFrames']
+        return getattr(self.resolver, 'is_empty_frame', lambda *_: False)(image, frame)
+
+    def _resolve_frame(self, name: str, image: str, frame: int, image_type: int = 0):
+        if self._is_empty_frame(image, frame):
+            warning = {'code': 'atlas_empty_frame', 'node': name, 'image': image, 'frame': frame,
+                       'reason': 'Source frame has zero dimensions; SpriteFrame is null'}
+            if warning not in self.report['warnings']:
+                self.report['warnings'].append(warning)
+            return None
+        return self.resolver.resolve(image, frame, image_type) if image_type else self.resolver.resolve(image, frame)
+
     def _sprite(self, name: str, node_id: int, cfg: dict[str, str]) -> int | None:
         image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
         fact=self.visual_facts["nodes"].get(name,{}) if self.visual_facts else {}
@@ -482,7 +523,7 @@ class PrefabBuilder:
                 "reason": "Default frame is rendered; animation timing and playback require runtime adaptation"})
             if resource.get('frameKnown') and resource.get('selectedFrame') is not None:
                 frame = int(resource['selectedFrame'])
-        data = (self.resolver.resolve(image,frame,image_type) if self.visual_facts else self.resolver.resolve(image,frame)) if image and frame>=0 else None
+        data = self._resolve_frame(name,image,frame,image_type if self.visual_facts else 0) if image and frame>=0 else None
         owner_id=node_id
         # A distinct background paint rectangle needs an internal renderer, while the original node keeps the hit rectangle.
         paint=resource.get("stablePaintRect");fact_rect=self.layout_facts["nodes"].get(name,{}).get("rect") if self.layout_facts else None
@@ -691,10 +732,10 @@ class PrefabBuilder:
                     continue
                 sequence=[]
                 for frame in frames:
-                    data=self.resolver.resolve(cfg["Image"],frame["frame_index"],image_type)
+                    data=self._resolve_frame(name,cfg["Image"],frame["frame_index"],image_type)
                     sequence.append({**frame,"uuid":data["uuid"] if data else None})
                 mapped[state]=sequence
-                if sequence[0]["uuid"]:component[field]={"__uuid__":sequence[0]["uuid"]}
+                component[field]={"__uuid__":sequence[0]["uuid"]} if sequence[0]["uuid"] else None
                 if len(sequence)>1:self.report["warnings"].append({"code":"button_state_animation_required","node":name,"state":state})
             for field in ("_N$normalColor","_N$pressedColor","_N$hoverColor","_N$disabledColor"):component[field]=_color(255,255,255)
             for state,field in [("hover","hoverSprite"),("pressed","pressedSprite")]:
@@ -706,7 +747,7 @@ class PrefabBuilder:
                 self.visual_bindings[name]["targetState"] = dict(fact.get("state", {}), checked=checked)
             for state,frames in states.items():
                 if state in mapped:continue
-                mapped[state]=[{**frame,"uuid":(data["uuid"] if (data:=self.resolver.resolve(cfg["Image"],frame["frame_index"],image_type)) else None)} for frame in frames]
+                mapped[state]=[{**frame,"uuid":(data["uuid"] if (data:=self._resolve_frame(name,cfg["Image"],frame["frame_index"],image_type)) else None)} for frame in frames]
     def _toggle(self, name: str, node_id: int, cfg: dict | None = None) -> int:
         cfg = cfg or self.sections[name]
         component_id=self.add({"__type__": "cc.Toggle", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
@@ -1179,6 +1220,8 @@ class PrefabBuilder:
                     sprite = self.objects[ref["__id__"]]
                     if sprite.get("__type__") == "cc.Sprite" and self.visual_facts:
                         sprite["_spriteFrame"] = self.objects[component].get("_N$normalSprite")
+                        if sprite['_spriteFrame'] is None:
+                            sprite['_atlas'] = None
             self.page_defaults.append({"pageSet": owner, "status": "applied", "defaultPage": chosen,
                 "treeOrder": [page for _, page, _, _ in valid], "sourceDefaultPage": source_default,
                 "sourceActivePages": source_active, "sourceCheckedPages": source_checked,

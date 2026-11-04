@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import ctypes
+import json
 import os
 import plistlib
 import shutil
@@ -47,7 +48,38 @@ def rename_frames(packed: dict, prefix: str) -> dict:
     return packed
 
 
-def extract_frames(source: Path, directory: Path, *, merge_tga: Path | None = None) -> list[Path]:
+def frame_catalog(source: Path, *, merge_tga: Path | None = None) -> list[dict]:
+    """Read original CLI indices; only zero dimensions denote intentional empty slots."""
+    from .toolkit import tool
+    # Older bundled CLIs can allocate from malformed signed dimensions before
+    # returning frame metadata. Reject these before invoking the native reader.
+    raw = source.read_bytes()
+    if len(raw) < 88:
+        raise ValueError(f"Truncated UITex header: {source}")
+    count = struct.unpack_from('<I', raw, 12)[0]
+    if count > (len(raw) - 88) // 20:
+        raise ValueError(f"Truncated UITex frame table: {source}")
+    for index in range(count):
+        width, height = struct.unpack_from('<2i', raw, 88 + index * 20 + 12)
+        if width < 0 or height < 0:
+            raise ValueError(f"Invalid UITex frame metadata: {source}, index {index}: {width}x{height}")
+    proc = subprocess.run([str(merge_tga or tool("MergeTgaCli")), "--json", "list-frames", str(source)],
+                          capture_output=True, check=True, timeout=30)
+    data = json.loads(proc.stdout.decode("utf-8"))
+    if data.get("status") != "ok" or not isinstance(data.get("frames"), list):
+        raise ValueError(f"Cannot read UITex frames: {source}: {data}")
+    frames = data["frames"]
+    if not frames or len(frames) != count:
+        raise ValueError(f"No frames in {source}")
+    for index, frame in enumerate(frames):
+        if (frame.get("index") != index or
+                any(type(frame.get(key)) is not int or frame[key] < 0 for key in ("width", "height"))):
+            raise ValueError(f"Invalid UITex frame metadata: {source}, index {index}: {frame}")
+    return frames
+
+
+def extract_frames(source: Path, directory: Path, *, merge_tga: Path | None = None,
+                   catalog: list[dict] | None = None) -> list[Path]:
     """Export CLI frame indices unchanged and normalize their pixels to lossless PNG."""
     from PIL import Image
     from .toolkit import tool
@@ -58,16 +90,17 @@ def extract_frames(source: Path, directory: Path, *, merge_tga: Path | None = No
             image.convert("RGBA").save(target)
         return [target]
     merge_tga = merge_tga or tool("MergeTgaCli")
-    info = subprocess.run([str(merge_tga), "--json", "info", str(source)],
-                          capture_output=True, check=True, timeout=30)
-    import json
-    count = int(json.loads(info.stdout.decode("utf-8"))["frame_count"])
-    if count <= 0:
-        raise ValueError(f"No frames in {source}")
+    catalog = frame_catalog(source, merge_tga=merge_tga) if catalog is None else catalog
     frames = []
-    for index in range(count):
-        subprocess.run([str(merge_tga), "--json", "extract", str(source), str(directory), "--frame", str(index)],
-                       capture_output=True, check=True, timeout=120)
+    for frame in catalog:
+        if frame["width"] == 0 or frame["height"] == 0:
+            continue
+        index = frame["index"]
+        exported = subprocess.run([str(merge_tga), "--json", "extract", str(source), str(directory), "--frame", str(index)],
+                                  capture_output=True, check=True, timeout=120)
+        result = json.loads(exported.stdout.decode('utf-8'))
+        if result.get('status') != 'ok':
+            raise RuntimeError(f'UITex frame export failed: {source}, index {index}: {result}')
         tga = directory / f"frame_{index}.tga"
         target = directory / f"frame_{index:04d}.png"
         with Image.open(tga) as image:
