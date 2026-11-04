@@ -24,7 +24,6 @@ class App(tk.Tk):
         saved, warning = load_settings(self.settings_file)
         self.ini = tk.StringVar(value=saved['ini'])
         self.output = tk.StringVar(value=saved['prefab_root'])
-        self.client = tk.StringVar(value=saved['client_root'])
         self.atlas = tk.StringVar(value=saved['atlas_output_root'])
         # 保留原层级目前是工具的固定策略，不允许 GUI 配置覆盖。
         self.preserve = tk.BooleanVar(value=True)
@@ -42,7 +41,7 @@ class App(tk.Tk):
         root = ttk.Frame(self, padding=12)
         root.pack(fill='both', expand=True)
         fields = [('源 INI', self.ini, 'file'), ('Prefab 输出目录', self.output, 'dir'),
-                  ('客户端根目录（自动识别）', self.client, 'dir'), ('图集输出目录', self.atlas, 'dir')]
+                  ('图集输出目录', self.atlas, 'dir')]
         for row, (label, var, kind) in enumerate(fields):
             ttk.Label(root, text=label, width=27).grid(row=row, column=0, sticky='w', pady=5)
             entry = ttk.Entry(root, textvariable=var)
@@ -50,25 +49,26 @@ class App(tk.Tk):
             entry.bind('<FocusOut>', lambda event: self._save_settings())
             ttk.Button(root, text='浏览', command=lambda v=var, k=kind: self._browse(v, k)).grid(row=row, column=2, padx=5)
         root.columnconfigure(1, weight=1)
+        actions_row = len(fields)
         self.preserve_widget = ttk.Checkbutton(root, text='保留原层级（已固定启用）', variable=self.preserve,
                                                state='disabled')
-        self.preserve_widget.grid(row=4, column=0, columnspan=2, sticky='w')
+        self.preserve_widget.grid(row=actions_row, column=0, columnspan=2, sticky='w')
         self.run_button = ttk.Button(root, text='一键转换', command=self._run)
-        self.run_button.grid(row=4, column=2, pady=10)
+        self.run_button.grid(row=actions_row, column=2, pady=10)
         self.progress = ttk.Progressbar(root, mode='indeterminate')
-        self.progress.grid(row=5, column=0, columnspan=3, sticky='ew')
+        self.progress.grid(row=actions_row + 1, column=0, columnspan=3, sticky='ew')
         self.log = tk.Text(root, height=23, wrap='word')
-        self.log.grid(row=6, column=0, columnspan=3, sticky='nsew', pady=8)
-        root.rowconfigure(6, weight=1)
+        self.log.grid(row=actions_row + 2, column=0, columnspan=3, sticky='nsew', pady=8)
+        root.rowconfigure(actions_row + 2, weight=1)
         self.open_button = ttk.Button(root, text='打开报告目录', command=self._open, state='disabled')
-        self.open_button.grid(row=7, column=2)
+        self.open_button.grid(row=actions_row + 3, column=2)
         self.prefab_button = ttk.Button(root, text='打开 Prefab 目录', command=self._open_prefab, state='disabled')
-        self.prefab_button.grid(row=7, column=1, sticky='e')
-        ttk.Label(root, text='成功清理临时文件；失败保留现场。').grid(row=7, column=0, sticky='w')
+        self.prefab_button.grid(row=actions_row + 3, column=1, sticky='e')
+        ttk.Label(root, text='成功清理临时文件；失败保留现场。').grid(row=actions_row + 3, column=0, sticky='w')
         self.repair_button = ttk.Button(root, text='检查/修复资源引用', command=self._repair)
-        self.repair_button.grid(row=8, column=0, sticky='w', pady=8)
-        ttk.Label(root, text='Cocos 完成导入后，可检查当前 INI 对应的 Prefab。').grid(row=8, column=1, columnspan=2, sticky='w')
-        ttk.Label(root, textvariable=self.generation_time).grid(row=9, column=0, columnspan=3, sticky='w')
+        self.repair_button.grid(row=actions_row + 4, column=0, sticky='w', pady=8)
+        ttk.Label(root, text='Cocos 完成导入后，可检查当前 INI 对应的 Prefab。').grid(row=actions_row + 4, column=1, columnspan=2, sticky='w')
+        ttk.Label(root, textvariable=self.generation_time).grid(row=actions_row + 5, column=0, columnspan=3, sticky='w')
 
     def _browse(self, var, kind):
         value = filedialog.askopenfilename(filetypes=[('INI', '*.ini')]) if kind == 'file' else filedialog.askdirectory()
@@ -89,7 +89,6 @@ class App(tk.Tk):
             return
         kwargs = dict(prefab_root=Path(self.output.get().strip()),
                       atlas_output_root=Path(self.atlas.get().strip()),
-                      client_root=Path(self.client.get().strip()) if self.client.get().strip() else None,
                       preserve_hierarchy=True,
                       progress=lambda message: self.events.put(('log', message)))
         self.running = True
@@ -193,7 +192,7 @@ class App(tk.Tk):
         from ini_to_prefab.settings import save_settings
         try:
             save_settings(self.settings_file, {'ini': self.ini.get(), 'prefab_root': self.output.get(),
-                'client_root': self.client.get(), 'atlas_output_root': self.atlas.get(),
+                'atlas_output_root': self.atlas.get(),
                 'preserve_hierarchy': True})
         except OSError as exc:
             if hasattr(self, 'log'): self.log.insert('end', '路径配置保存失败：' + str(exc) + '\n')

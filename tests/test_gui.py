@@ -30,6 +30,12 @@ tk.Tk.__init__ = initialize
 
 def exercise(self):
     assert self.title() == 'INI 一键转 Prefab'
+    from ini_to_prefab import pipeline
+    original_convert = pipeline.automatic_convert
+    def convert(ini, **kwargs):
+        assert 'client_root' not in kwargs
+        return original_convert(ini, **kwargs)
+    pipeline.automatic_convert = convert
     self.ini.set(missing)
     self._run()
     deadline = time.monotonic() + 10
@@ -64,11 +70,12 @@ else:
 def test_gui_remembers_paths_and_options_across_restart(tmp_path):
     root=Path(__file__).resolve().parents[1]
     code=r"""
-import sys
+import sys,json
 from pathlib import Path
 from ini_to_prefab.gui import App
 from ini_to_prefab.settings import DEFAULTS
 path=Path(sys.argv[1])
+path.write_text(json.dumps({'client_root':'G:/obsolete/client'}),encoding='utf-8')
 app=App(settings_file=path)
 app.withdraw()
 assert app.preserve.get() is True
@@ -78,7 +85,7 @@ assert app.atlas.get()==DEFAULTS['atlas_output_root']
 app.ini.set('J:/中文/Screen.ini')
 app.output.set('G:/custom/assets/Prefab/dx')
 app.atlas.set('G:/custom/mui/UIAtlas2/dx')
-app.client.set('G:/custom/client')
+assert 'client' not in app.__dict__
 app.preserve.set(False)
 app._close()
 again=App(settings_file=path)
@@ -86,7 +93,8 @@ again.withdraw()
 assert again.ini.get()=='J:/中文/Screen.ini'
 assert again.output.get()=='G:/custom/assets/Prefab/dx'
 assert again.atlas.get()=='G:/custom/mui/UIAtlas2/dx'
-assert again.client.get()=='G:/custom/client'
+assert 'client' not in again.__dict__
+assert 'client_root' not in json.loads(path.read_text(encoding='utf-8'))
 assert again.preserve.get() is True
 again._close()
 path.write_text('{broken',encoding='utf-8')

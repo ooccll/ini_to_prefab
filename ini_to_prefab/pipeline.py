@@ -20,7 +20,7 @@ def infer_client(ini: Path) -> Path:
     for parent in ini.resolve().parents:
         if parent.name.lower() == 'default' and parent.parent.name.lower() == 'config' and parent.parent.parent.name.lower() == 'ui':
             return parent.parent.parent.parent
-    raise ValueError('INI must be under client/ui/Config/Default; or provide --client-root')
+    raise ValueError('无法自动识别客户端根目录，请选择客户端 ui/Config/Default 目录下的 INI 文件。')
 
 
 def atlas_asset_subdir_for_output(assets: Path, atlas_output_root: Path) -> Path:
