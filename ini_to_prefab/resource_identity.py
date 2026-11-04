@@ -8,7 +8,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from .atlas import SUFFIXES, asset_file, encoder_for
+from .atlas import SUFFIXES, asset_file
 from .toolkit import read_json, sha256, tool
 
 
@@ -23,12 +23,8 @@ def cache_file(state_root: Path, target: Path) -> Path:
 
 
 def packing_fingerprint(client: Path) -> dict:
-    packer = client.parent / 'tools/CocosCreator/project/Tools/TexturePacker/bin/TexturePacker.exe'
-    return {'version': 2, 'packing': 'cocos2d-npot-max2048-shape2-border2-pad0-inner0-trimnone-auto-opt-extrude',
-            'extraction': 'png-cli-frame-indices-empty-slots-v2', 'naming': 'mui-prefix-preserve-existing-v1',
-            'astc': 'linear-6x6-exhaustive',
-            'tools': {name: sha256(path) for name, path in
-                      [('merge', tool('MergeTgaCli')), ('packer', packer), ('encoder', encoder_for(client))]}}
+    from .official_resources import tool_fingerprint
+    return tool_fingerprint(client, True)
 
 
 def source_fingerprint(source: Path, cache: Path | None = None) -> dict:
@@ -49,6 +45,8 @@ def source_fingerprint(source: Path, cache: Path | None = None) -> dict:
                               capture_output=True, check=True, timeout=30)
         texture_name = json.loads(proc.stdout.decode('utf-8'))['tga_filename']
     candidates = [source.parent / texture_name] if texture_name else []
+    if texture_name:
+        candidates.append(source.parent / str(Path(texture_name).with_suffix('.tga')))
     candidates.extend(source.with_suffix(ext) for ext in ('.Tga', '.TGA', '.tga'))
     texture = next((path for path in candidates if path.is_file()), None)
     if texture is None:
@@ -141,8 +139,9 @@ def source_frames(cache: Path, directory: Path) -> list[Path] | None:
             return None
         frames = []
         for name, digest in records.items():
-            if not re.fullmatch(r'frame_[0-9]{4,}\.png', name):
+            if Path(name).name != name or '/' in name or '\\' in name or not name.lower().endswith('.png'):
                 return None
+            frame_key(name)
             path = directory / name
             if not path.is_file() or sha256(path) != digest:
                 return None

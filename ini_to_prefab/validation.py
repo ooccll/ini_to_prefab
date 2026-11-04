@@ -105,6 +105,15 @@ def validate_renders(ini: Path, prefab: Path, output_root: Path, *, canvas: tupl
 
 
 def render_prefab(prefab: Path, output: Path, canvas: tuple[int, int]) -> dict:
+    from .sprite_preview import projected_prefab
+    with projected_prefab(prefab) as (candidate, frames):
+        result = _render_prefab(candidate, output, canvas)
+        if frames:
+            result['nativeSpriteFramePreview'] = {'frames': frames, 'mode': 'temporary_submeta_projection'}
+        return result
+
+
+def _render_prefab(prefab: Path, output: Path, canvas: tuple[int, int]) -> dict:
     def render(path):
         return call_json('prefab_render', 'render', str(path), '--out', str(output),
                          '--canvas-w', str(canvas[0]), '--canvas-h', str(canvas[1]))

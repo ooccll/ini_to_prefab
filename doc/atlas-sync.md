@@ -1,5 +1,7 @@
 # 图集生成同步说明
 
+> 本文记录 2026-11-03 的旧打包流程与验证。2026-11-04 起 UITex、单图已切换正式转换工具；当前命名、CFG、产物、散图恢复及缓存规则以 [正式图集与单图转换](official-resource-conversion.md) 为准。下文不再作为当前打包参数约定。
+
 本项目于 2026-11-03 对齐相邻 `AI_FIGMA_PREFAB/tools/prefab_preview_c++` 的普通 `atlas.pack`。基准是 `gui_imgui/atlas_jobs.cpp` 的实际实现；参考 README 中的“未知字段保留”等旧描述不作为规则依据。
 
 ## UITex 空帧

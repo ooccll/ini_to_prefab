@@ -1,0 +1,178 @@
+"""Opt-in official converters + real Creator import/restart and WebGL oracle.
+
+All generated assets, source copies and editor state live under temp/. No game
+assets or installed converter sources are modified. Run from the project root:
+    python tests/verify_official_resources.py
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import numpy as np
+from PIL import Image
+from ini_to_prefab import official_resources as official, toolkit, visual
+from ini_to_prefab.asset_identity import include_embedded_textures
+from ini_to_prefab.atlas import asset_file
+from ini_to_prefab.core import AtlasResolver, ConversionOptions, PrefabBuilder
+from ini_to_prefab.planning import symbolic_plan
+from ini_to_prefab.toolkit import read_json, write_json, sha256
+from test_official_resources import OFFICIAL, make_tga, make_uitex
+from verify_atlas_parity import CREATOR, REFERENCE, RENDER_MAIN, RENDER_SCENE
+
+
+def main():
+    out = ROOT / 'temp/official-resources' / uuid.uuid4().hex[:12]
+    out.mkdir(parents=True)
+    spec = importlib.util.spec_from_file_location('creator_oracle', REFERENCE / 'tests/cocos_meta_parity.py')
+    oracle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(oracle)
+    project = out / 'creator'
+    oracle.create_project(project)
+    client = out / 'client'
+    (client / 'ui/Image/Panel').mkdir(parents=True)
+    source = make_tga(client)
+    source.with_suffix('.cfg').write_text('[PreSize]\nWidth=9\nHeight=6', encoding='utf-8')
+    make_uitex(client)
+    # Copy representative production sources, preserving the source-relative path.
+    game = Path('G:/HD/sword3-products/client')
+    production = [game / 'ui/Image/EYaSha/EYSLogo.tga', game / 'ui/Image/EYaSha/EYSLogo.cfg',
+                  game / 'ui/Image/UItimate/UICommon/RevivePanel.UITex',
+                  game / 'ui/Image/UItimate/UICommon/RevivePanel.Tga']
+    protected = {p: sha256(p) for p in production}
+    protected.update({p: sha256(p) for p in [*OFFICIAL.glob('*.py'), *(OFFICIAL / 'lib').glob('*.py')]})
+    for p in production:
+        target = client / p.relative_to(game)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, target)
+    official.script_path = lambda _, name: OFFICIAL / (name + '.py')
+    toolkit.read_ini = lambda _: {}  # This oracle isolates resources; it reads no source INI.
+    sections = {
+        'Root': {'._WndType': 'WndFrame', 'Width': '200', 'Height': '100'},
+        'Plain': {'._WndType': 'Image', 'Image': 'ui/Image/Panel/Background.tga', 'ImageType': '0', 'Width': '9', 'Height': '6'},
+        'Nine': {'._WndType': 'Image', 'Image': 'ui/Image/Panel/Background.tga', 'ImageType': '10', 'Width': '18', 'Height': '12'},
+        'Button': {'._WndType': 'WndButton', 'Image': 'ui/Image/Panel/Background.tga', 'ImageType': '11', 'Width': '18', 'Height': '6'},
+        'Atlas': {'._WndType': 'Image', 'Image': 'ui/Image/Panel/Frames.UITex', 'Frame': '2', 'ImageType': '10', 'Width': '18', 'Height': '12'},
+        'ProductionSingle': {'._WndType': 'Image', 'Image': 'ui/Image/EYaSha/EYSLogo.tga', 'Width': '349', 'Height': '162'},
+        'ProductionAtlas': {'._WndType': 'Image', 'Image': 'ui/Image/UItimate/UICommon/RevivePanel.UITex', 'Frame': '0'},
+    }
+    for name, cfg in sections.items():
+        if name != 'Root': cfg['._Parent'] = 'Root'
+    facts = {'nodes': {}}
+    manifest = visual.prepare_visual_assets([{'sections': sections, 'visual': facts}], client,
+        out / 'old', project / 'assets', work_root=out / 'work')
+    assert not manifest['unknowns'], manifest['unknowns']
+    write_json(out / 'visual-assets.json', manifest)
+    # PNG bytes from the integrated path must equal a direct invocation.
+    for relative in ('Panel/Background.tga', 'EYaSha/EYSLogo.tga'):
+        subprocess.run([sys.executable, '-B', str(OFFICIAL / 'TGAToPNG.py'), '-i', str(client / 'ui/Image' / relative),
+            '--src-root', str(client / 'ui/Image'), '--dst-root', str(out / 'reference'), '--overwrite'],
+            check=True, capture_output=True)
+        png = Path(relative).with_suffix('.png')
+        assert (out / 'reference' / png).read_bytes() == (project / 'assets/UIAtlas2/dx' / png).read_bytes()
+    options = ConversionOptions(source, project / 'assets/Prefab', client,
+        Path(manifest['atlasAssetRoot']), visual_assets=manifest)
+    report = {'warnings': [], 'errors': []}
+    b = PrefabBuilder('Root', sections, report, AtlasResolver(options, report), visual_assets=manifest, visual_facts=facts)
+    objects = b.build()
+    graph = symbolic_plan(objects, 'official-resource-oracle')
+    prefab = project / 'assets/Prefab/Official.prefab'
+    prefab.parent.mkdir(parents=True)
+    # Run the same graph writer as production, including embedded native assets.
+    toolkit.call_json('prefab_tool', 'create', prefab, '--plan', '-', '--force', '--allow-unknown', request=graph)
+    assert not toolkit.call_json('prefab_tool', 'validate', prefab).get('errors')
+    refs = include_embedded_textures(prefab, toolkit.call_json('prefab_tool', 'uuid', prefab, '--resolve'))
+    assert not [r for r in refs['refs'] if r.get('literal') and r.get('asset') == '(未找到)']
+    write_json(out / 'references.json', refs)
+    # Compare our standalone META to a fresh native import, normalized for identity/name.
+    generated = project / 'assets/UIAtlas2/dx/Panel/Background'
+    native = project / 'assets/Native.png'
+    shutil.copy2(asset_file(generated, '.png'), native)
+    before = {p: p.read_bytes() for p in (project / 'assets/UIAtlas2').rglob('*.meta')}
+    write_json(project / 'oracle-actions.json', [])
+    oracle.run_creator(project, 'official-import')
+    changed = [str(p) for p, data in before.items() if p.read_bytes() != data]
+    assert not changed, {'creatorRewroteMeta': changed}
+    native_meta = read_json(Path(str(native) + '.meta'))
+    ours = read_json(asset_file(generated, '.png.meta'))
+    native_meta['uuid'] = ours['uuid']
+    sub = native_meta['subMetas'].pop('Native')
+    sub.update(uuid=ours['subMetas']['Background']['uuid'], rawTextureUuid=ours['uuid'])
+    native_meta['subMetas']['Background'] = sub
+    assert native_meta == ours, {'native': native_meta, 'generated': ours}
+    oracle.run_creator(project, 'official-restart')
+    assert all(p.read_bytes() == data for p, data in before.items())
+    # Reuse the existing WebGL harness, loading the frame through the actual Prefab.
+    loader = r"""const prefab = await loadAsset(request.prefab);
+  const instance = cc.instantiate(prefab);
+  const selected = instance.getChildByName(request.node);
+  const actualSprite = selected.getComponent(cc.Sprite);
+  let frame = actualSprite.spriteFrame;
+  if (request.node !== 'Atlas' && actualSprite.spriteAtlas) throw Error('Standalone image has an atlas');
+  const button = selected.getComponent(cc.Button);
+  if (button && (!(button.normalSprite instanceof cc.SpriteFrame) || button.normalSprite.insetLeft !== 3))
+    throw Error('Button native SpriteFrame binding failed');
+  if (request.reference) {
+    frame = new cc.SpriteFrame(frame.getTexture(), frame.getRect(), false, frame.getOffset(), frame.getOriginalSize());
+    [frame.insetLeft, frame.insetRight, frame.insetTop, frame.insetBottom] = request.insets;
+  }"""
+    scene = RENDER_SCENE.replace('const frame = await loadAsset(request.uuid);', loader)
+    scene = scene.replace('.some(value => value !== 3)', '.some((value, i) => value !== request.insets[i])')
+    package = project / 'packages/meta-parity'
+    config = read_json(package / 'package.json'); config['scene-script'] = 'scene-script.js'
+    write_json(package / 'package.json', config)
+    (package / 'main.js').write_text(RENDER_MAIN, encoding='utf-8')
+    (package / 'scene-script.js').write_text(scene, encoding='utf-8')
+    requests = []
+    prefab_uuid = read_json(Path(str(prefab) + '.meta'))['uuid']
+    for name, size, insets in [('Plain', (9, 6), [0, 0, 0, 0]), ('Nine', (18, 12), [3, 3, 2, 2]),
+                              ('Button', (18, 6), [3, 3, 0, 0]), ('Atlas', (18, 12), [2, 2, 1, 1])]:
+        for reference in (False, True):
+            requests.append({'prefab': prefab_uuid, 'node': name, 'reference': reference,
+                'mode': 'copy' if name == 'Plain' else 'sliced', 'insets': insets,
+                'width': size[0], 'height': size[1], 'output': str(out / f'{name}-{reference}.rgba')})
+    write_json(project / 'render-requests.json', requests)
+    env = dict(os.environ); env.pop('ELECTRON_RUN_AS_NODE', None)
+    startup = subprocess.STARTUPINFO(); startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW; startup.wShowWindow = 0
+    with (out / 'render.log').open('wb') as log:
+        process = subprocess.Popen([str(CREATOR), '--path', str(project), '--force'], env=env,
+            stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW, startupinfo=startup)
+        try:
+            code = process.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True)
+            raise
+    rendered = read_json(project / 'render-report.json')
+    assert not code and not rendered.get('error'), rendered
+    checks = []
+    for request in requests[::2]:
+        name, w, h = request['node'], request['width'], request['height']
+        pixels = np.frombuffer((out / f'{name}-False.rgba').read_bytes(), dtype=np.uint8).reshape(h, w, 4)
+        expected = np.frombuffer((out / f'{name}-True.rgba').read_bytes(), dtype=np.uint8).reshape(h, w, 4)
+        delta = int(np.abs(pixels.astype(int) - expected.astype(int)).max())
+        assert delta == 0 and np.any(pixels[:, :, 3]), (name, delta)
+        Image.fromarray(pixels).save(out / f'{name}.png')
+        checks.append({'node': name, 'maximumChannelDifference': delta})
+    plain = np.frombuffer((out / 'Plain-False.rgba').read_bytes(), dtype=np.uint8).reshape(6, 9, 4)
+    source_pixels = np.array(Image.open(asset_file(generated, '.png')).convert('RGBA'))
+    assert np.abs(plain.astype(int) - source_pixels.astype(int)).max() <= 1
+    assert all(sha256(p) == digest for p, digest in protected.items())
+    result = {'ok': True, 'metaCount': len(before), 'nativeSingleMetaEquivalent': True,
+              'coldImportAndRestartStable': True, 'productionSourcesUnchanged': True,
+              'renderChecks': checks, 'project': str(project)}
+    write_json(out / 'verification.json', result)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print('Evidence:', out / 'verification.json')
+
+
+if __name__ == '__main__':
+    main()

@@ -58,6 +58,30 @@ def test_repairs_uuid_drift_without_rewriting_assets_or_prefab_meta(tmp_path, mo
     assert before == (sha256(prefab), prefab.stat().st_mtime_ns)
 
 
+def test_repairs_embedded_native_spriteframe_texture_uuid(tmp_path, monkeypatch):
+    prefab, meta, _, _, conversion = imported_fixture(tmp_path, monkeypatch)
+    data = read_json(meta)
+    old_texture = data['uuid']
+    objects = read_json(prefab)
+    for obj in objects:
+        for field in ('_spriteFrame', '_N$disabledSprite'):
+            if field in obj:
+                obj[field] = {'__type__': 'cc.SpriteFrame', 'content': {
+                    'name': 'sliced', 'texture': old_texture, 'rect': [0, 0, 8, 8],
+                    'originalSize': [8, 8], 'offset': [0, 0], 'capInsets': [2, 2, 2, 2]}}
+    write_json(prefab, objects)
+    data['uuid'] = str(uuid.uuid4())
+    write_json(meta, data)
+    missing = repair.missing_references(prefab)
+    assert len(missing) == 2 and all(r.get('literal') for r in missing)
+    original_meta = meta.read_bytes()
+    result = repair.repair_references(prefab)
+    assert result.ok, result.report
+    assert result.report['changedReferences'] == 2
+    assert not repair.missing_references(prefab)
+    assert meta.read_bytes() == original_meta
+
+
 @pytest.mark.parametrize('problem', ['missing_frame', 'missing_report', 'missing_payload', 'ambiguous_record'])
 def test_uncertain_mapping_leaves_original_untouched(tmp_path, monkeypatch, problem):
     prefab, meta, old, new, conversion = imported_fixture(tmp_path, monkeypatch)

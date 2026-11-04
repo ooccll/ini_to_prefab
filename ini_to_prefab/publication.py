@@ -92,6 +92,7 @@ class Publication:
                 shutil.copyfileobj(input_file, output)
                 output.flush()
                 os.fsync(output.fileno())
+            shutil.copystat(source, pending)
             os.replace(pending, target)
         finally:
             if pending.exists():

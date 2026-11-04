@@ -111,6 +111,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             project_root=next((p.parent for p in existing_prefab.parents if p.name.lower() == 'assets'), None) if existing_prefab else None)
         save('visual-assets', visual)
         report['resourceCache'] = visual.get('cacheSummary', {})
+        report['resourceWarnings'] = visual.get('warnings', [])
         report['sourceFrameCount'] = len(visual.get('sourceFrames', []))
         if visual.get('gameIndex'):
             report['gameIndex'] = visual['gameIndex']
@@ -144,7 +145,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         execute_plan(plan, prefab, generation_path, dry_run=True, report_store=report_store)
         generated = execute_plan(plan, prefab, generation_path, report_store=report_store)
         report['layoutRefresh'] = generated.get('layoutRefresh', {'status': 'not_computed'})
-        report['warnings'] = generated['warnings']
+        report['warnings'] = generated['warnings'] + visual.get('warnings', [])
         artifacts['generation'] = str(generation_path)
         if not generated['ok']:
             raise RuntimeError(generated.get('error', 'prefab structural validation failed; see generation.json'))
@@ -154,6 +155,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         begin('references', '检查 Prefab 结构与资源引用')
         save('tree', call_json('prefab_tool', 'tree', prefab))
         references = call_json('prefab_tool', 'uuid', prefab, '--resolve')
+        from .asset_identity import include_embedded_textures
+        references = include_embedded_textures(prefab, references)
         from .animations import clip_dependencies
         animation_refs = clip_dependencies(prefab, references.get('refs', []))
         if not animation_refs['ok']:
@@ -316,6 +319,8 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             check = call_json('prefab_tool', 'validate', final_prefab)
             if check.get('errors', 0): raise RuntimeError('Final prefab validation failed')
             refs = call_json('prefab_tool', 'uuid', final_prefab, '--resolve')
+            from .asset_identity import include_embedded_textures
+            refs = include_embedded_textures(final_prefab, refs)
             from .animations import clip_dependencies
             if not clip_dependencies(final_prefab, refs.get('refs', []))['ok']:
                 raise RuntimeError('Published animation clips contain unresolved SpriteFrame references')

@@ -160,6 +160,18 @@ class AtlasResolver:
         if key in self.frames:
             return self.frames[key]
         base = self._target_base(image)
+        from .single_image import IMAGE_EXTENSIONS, resolve as resolve_image
+        if Path(image).suffix.lower() in IMAGE_EXTENSIONS:
+            try:
+                result = resolve_image(base, image_type)
+                for suffix in ('.png', '.png.meta'):
+                    path = asset_file(base, suffix)
+                    self.report.setdefault('resourceInputs', {})[str(path)] = sha256(path)
+                self.frames[key] = result
+                return result
+            except (OSError, ValueError, KeyError) as exc:
+                self.report['warnings'].append({'code': 'single_image_invalid', 'image': image, 'error': str(exc)})
+                return None
         png, plist, meta = Path(str(base) + ".png"), Path(str(base) + ".plist"), Path(str(base) + ".plist.meta")
         if not (png.is_file() and plist.is_file() and meta.is_file()):
             self.report["warnings"].append({"code": "atlas_missing", "image": image, "frame": frame,
@@ -174,7 +186,7 @@ class AtlasResolver:
                     continue
                 self.report.setdefault("resourceInputs", {})[str(resource)] = sha256(resource)
             sub = list(data.get("subMetas", {}).items())
-            matches = [item for item in sub if re.search(fr"_{frame:04d}\.(?:png|tga)$", item[0], re.I)]
+            matches = [item for item in sub if re.search(fr'_0*{frame}\.(?:png|tga)$', item[0], re.I)]
             chosen = matches[0][1] if len(matches) == 1 else None
             if chosen and image_type in {10,11,12,17,18,19}:
                 original=Path(matches[0][0]);alias=original.stem+f"__slice{image_type}"+original.suffix
@@ -225,16 +237,21 @@ def _write_atlas_meta(base: Path, plist_data: dict[str, Any], identity: str) -> 
 
 def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[str, str]], report: dict[str, Any],
                     *, naming_root: Path | None = None) -> None:
-    from .atlas import extract_frames, pack_images, frame_prefix, frame_catalog
-    from .workspace import scratch_directory
+    from .atlas import frame_catalog
+    from .official_resources import convert_atlas, report_warnings
+    from .single_image import IMAGE_EXTENSIONS, prepare as prepare_image, validate as validate_image
     images = sorted({cfg.get("Image", "") for cfg in sections.values() if cfg.get("Image", "")})
     for image in images:
         base = _atlas_base(options, image)
-        files = [asset_file(base, suffix) for suffix in SUFFIXES]
+        direct = Path(image).suffix.lower() in IMAGE_EXTENSIONS
+        files = [asset_file(base, suffix) for suffix in (('.png', '.png.meta') if direct else SUFFIXES)]
         if all(path.is_file() for path in files):
             try:
-                check_texture_links(base)
-                validate_ktx(asset_file(base, ".ktx"), *png_size(asset_file(base, ".png")))
+                if direct:
+                    validate_image(base)
+                else:
+                    check_texture_links(base)
+                    validate_ktx(asset_file(base, ".ktx"), *png_size(asset_file(base, ".png")))
             except (OSError, ValueError, KeyError) as exc:
                 report["warnings"].append({"code": "atlas_bundle_invalid", "image": image, "error": str(exc)})
                 continue
@@ -248,22 +265,25 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
             report["warnings"].append({"code": "atlas_source_missing", "image": image, "source": str(source)})
             continue
         try:
-            temp = scratch_directory(options.work_root, "extract_")
+            if direct:
+                record = prepare_image(source, base, options.client_root, options.work_root or options.prefab_root.parent)
+                report.setdefault('converterWarnings', []).extend(record['warnings'])
+                report['resources'].append(dict(record, image=image, status='generated'))
+                continue
             catalog = frame_catalog(source, merge_tga=options.merge_tga) if source.suffix.lower() == '.uitex' else None
             empty = [f['index'] for f in catalog or [] if f['width'] == 0 or f['height'] == 0]
-            frames = extract_frames(source, temp / "frames", merge_tga=options.merge_tga, catalog=catalog)
-            if not frames:
+            converted = convert_atlas(source, options.client_root, options.work_root, catalog=catalog)
+            if converted['empty']:
                 report['resources'].append({'image': image, 'status': 'empty', 'target': str(base),
                                             'frames': 0, 'sourceFrames': [], 'emptyFrames': empty})
                 continue
-            staged = temp / "atlas"
-            logical = naming_root / base.relative_to(options.atlas_root) if naming_root else base
-            plist_data = pack_images(frames, staged, options.client_root, texture_packer=options.texture_packer,
-                                     frame_prefix=frame_prefix(logical, options.client_root))
+            staged, plist_data, frames = converted['base'], converted['packed'], converted['cuts']
+            report.setdefault('converterWarnings', []).extend(report_warnings(converted['log'], source))
             _write_atlas_meta(staged, plist_data, image)
             publish_atlas(asset_file(staged, ".png"), plist_data,
                 read_json(asset_file(staged, ".png.meta")), read_json(asset_file(staged, ".plist.meta")),
-                base, options.client_root, work_root=options.work_root)
+                base, options.client_root, work_root=options.work_root,
+                prepared_ktx=asset_file(staged, '.ktx'), prepared_entries=converted['entries'])
             report["resources"].append({"image": image, "status": "generated", "target": str(base),
                                         "frames": len(frames), "sourceFrames": [str(p) for p in frames], "emptyFrames": empty})
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
@@ -523,7 +543,7 @@ class PrefabBuilder:
                 "reason": "Default frame is rendered; animation timing and playback require runtime adaptation"})
             if resource.get('frameKnown') and resource.get('selectedFrame') is not None:
                 frame = int(resource['selectedFrame'])
-        data = self._resolve_frame(name,image,frame,image_type if self.visual_facts else 0) if image and frame>=0 else None
+        data = self._resolve_frame(name,image,frame,image_type) if image and frame>=0 else None
         owner_id=node_id
         # A distinct background paint rectangle needs an internal renderer, while the original node keeps the hit rectangle.
         paint=resource.get("stablePaintRect");fact_rect=self.layout_facts["nodes"].get(name,{}).get("rect") if self.layout_facts else None
@@ -569,10 +589,10 @@ class PrefabBuilder:
         self.sprite_targets[name]=owner_id
         obj = {"__type__": "cc.Sprite", "_name": "", "_objFlags": 0, "node": {"__id__": owner_id},
                "_enabled": True, "_materials": [{"__uuid__": SPRITE_MATERIAL_UUID}], "_srcBlendFactor": 770,
-               "_dstBlendFactor": 771, "_spriteFrame": {"__uuid__": data["uuid"]} if data else None,
+               "_dstBlendFactor": 771, "_spriteFrame": self._frame_reference(data),
                "_type": 1 if image_type in {10,11,12,17,18,19} else 0, "_sizeMode": 0,
                "_fillType": 0, "_fillCenter": _vec2(0, 0), "_fillStart": 0, "_fillRange": 0,
-               "_isTrimmedMode": False, "_atlas": {"__uuid__": data["atlas_uuid"]} if data else None, "_id": ""}
+               "_isTrimmedMode": False, "_atlas": {"__uuid__": data["atlas_uuid"]} if data and data.get('atlas_uuid') else None, "_id": ""}
         if image_type in {1,2,3,4}:
             percent=max(0,min(1,_num(cfg.get('AnimatePercent',cfg.get('ImagePercent')),1)))
             obj.update(_type=3,_fillType=0 if image_type in {1,2} else 1,
@@ -681,7 +701,8 @@ class PrefabBuilder:
         from .visual import path_key,resource_frames,source_asset
         image=cfg.get("Image","")
         record=next((v for v in self.visual_assets["images"].values() if v["rawPath"].casefold()==image.casefold()),None)
-        if record and record.get("directImage"):
+        from .single_image import IMAGE_EXTENSIONS
+        if (record and record.get("directImage")) or Path(image).suffix.lower() in IMAGE_EXTENSIONS:
             return {"normal":[{"frame_index":0,"interval_ms":0}]}
         groups={int(k):v for k,v in record["groups"].items()} if record else {}
         fact = (self.visual_facts or {}).get("nodes", {}).get(name,{})
@@ -713,6 +734,13 @@ class PrefabBuilder:
         state = (self.visual_facts or {}).get("nodes", {}).get(name, {}).get("state", {})
         return not (_bool(cfg.get(key)) or _bool(cfg.get("Disable")) or bool(state.get("disabled", False)))
 
+    def _frame_reference(self, data: dict | None):
+        if not data:
+            return None
+        if 'embeddedFrame' in data:
+            return copy.deepcopy(data['embeddedFrame'])
+        return {'__uuid__': data['uuid']}
+
     def _apply_button_visual(self,name: str,cfg: dict,component_id: int, checked: bool | None = None) -> None:
         node_id=self.node_ids[name]
         if cfg.get("._WndType") not in {"WndButton","WndCheckBox"}:return
@@ -731,11 +759,14 @@ class PrefabBuilder:
                     if state in states:self.report["warnings"].append({"code":"button_state_group_unresolved","node":name,"state":state})
                     continue
                 sequence=[]
+                first_reference = None
                 for frame in frames:
                     data=self._resolve_frame(name,cfg["Image"],frame["frame_index"],image_type)
+                    if not sequence:
+                        first_reference = self._frame_reference(data)
                     sequence.append({**frame,"uuid":data["uuid"] if data else None})
                 mapped[state]=sequence
-                component[field]={"__uuid__":sequence[0]["uuid"]} if sequence[0]["uuid"] else None
+                component[field]=first_reference
                 if len(sequence)>1:self.report["warnings"].append({"code":"button_state_animation_required","node":name,"state":state})
             for field in ("_N$normalColor","_N$pressedColor","_N$hoverColor","_N$disabledColor"):component[field]=_color(255,255,255)
             for state,field in [("hover","hoverSprite"),("pressed","pressedSprite")]:
@@ -1704,6 +1735,8 @@ def convert_ini(options: ConversionOptions) -> ConversionResult:
     if options.prepare_resources:
         report = {"warnings": [], "errors": [], "resources": []}
         prepare_atlases(options, parse_ini(options.ini_path), report)
+        if report['warnings'] or report['errors']:
+            raise RuntimeError(f'Resource preparation failed: {report}')
         resource_report = report
         options.prepare_resources = False
     audit = audit_ini(options.ini_path)
@@ -1711,6 +1744,7 @@ def convert_ini(options: ConversionOptions) -> ConversionResult:
     if resource_report is not None:
         plan["resourcePreparation"] = resource_report
         plan["warnings"].extend(resource_report["warnings"])
+        plan["warnings"].extend(resource_report.get('converterWarnings', []))
     plan_path = report_path.with_suffix(".plan.json")
     report_store = ReportStore()
     write_report(plan_path, plan, store=report_store)

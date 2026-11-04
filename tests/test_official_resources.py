@@ -1,0 +1,226 @@
+"""Exercise the installed official converters on disposable source fixtures."""
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+import pytest
+from PIL import Image
+
+from ini_to_prefab import official_resources as official, single_image, toolkit, visual
+from ini_to_prefab.atlas import asset_file, check_texture_links
+from ini_to_prefab.core import AtlasResolver, ConversionOptions, PrefabBuilder, prepare_atlases
+from ini_to_prefab.creator_atlas import IdentityStore
+from ini_to_prefab.publication import Publication
+from ini_to_prefab.toolkit import read_json, write_json, sha256
+
+OFFICIAL = Path('G:/HD/sword3-products/tools/CocosCreator/project/Tools/TexUnpacker/TexUnpackerCode')
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    if not (OFFICIAL / 'TGAToPNG.py').is_file():
+        pytest.skip('Installed official converters required')
+    monkeypatch.setattr(official, 'script_path', lambda client, name: OFFICIAL / (name + '.py'))
+    client = tmp_path / '中文工程/client'
+    (client / 'ui/Image/Panel').mkdir(parents=True)
+    return client
+
+
+def make_tga(client, mode='RGBA'):
+    source = client / 'ui/Image/Panel/Background.tga'
+    image = Image.new(mode, (12, 8))
+    for y in range(8):
+        for x in range(12):
+            image.putpixel((x, y), (x * 20, y * 30, 70, (x + y) * 12)[:len(mode)])
+    image.save(source)
+    return source
+
+
+def make_uitex(client, name='Panel/Frames', sizes=((4, 4), (0, 0), (6, 3))):
+    source = client / ('ui/Image/' + name + '.UITex')
+    source.parent.mkdir(parents=True, exist_ok=True)
+    frames = b''.join(struct.pack('<5i', 0, 0, 0, w, h) for w, h in sizes)
+    groups = struct.pack('<i4i', 2, 0, 100, len(sizes) - 1, 250) + struct.pack('<i', 0)
+    source.write_bytes(struct.pack('<6I', 0x14955, 12, 8, len(sizes), 2, 0)
+                      + source.with_suffix('.Tga').name.encode().ljust(64, b'\0') + frames + groups)
+    Image.new('RGBA', (12, 8), (50, 100, 150, 190)).save(source.with_suffix('.Tga'))
+    return source
+
+
+@pytest.mark.parametrize('mode', ['RGB', 'RGBA'])
+@pytest.mark.parametrize('cfg,size', [(None, (12, 8)), ('[PreSize]\nWidth=9\nHeight=5', (9, 5)),
+    ('[PreSize]\nWidth=12\nHeight=8', (12, 8)), ('[PreSize]\nWidth=bad\nHeight=5', (12, 8))])
+def test_single_png_matches_official_pixels_and_cfg(installed, tmp_path, cfg, size, mode):
+    source = make_tga(installed, mode)
+    if cfg is not None: source.with_suffix('.cfg').write_text(cfg, encoding='utf-8')
+    before = {p: sha256(p) for p in source.parent.iterdir()}
+    dest = tmp_path / 'assets/UIAtlas2/dx/Panel/Background'
+    result = single_image.prepare(source, dest, installed, tmp_path / 'work')
+    subprocess.run([sys.executable, '-B', str(OFFICIAL / 'TGAToPNG.py'), '-i', str(source),
+        '--src-root', str(installed / 'ui/Image'), '--dst-root', str(tmp_path / 'reference'), '--overwrite'],
+        check=True, capture_output=True)
+    with Image.open(asset_file(dest, '.png')) as actual, Image.open(tmp_path / 'reference/Panel/Background.png') as expected:
+        assert actual.size == expected.size == size
+        assert actual.mode == expected.mode == 'RGBA'
+        assert actual.tobytes() == expected.tobytes()
+    assert sorted(p.name for p in dest.parent.iterdir()) == ['Background.png', 'Background.png.meta']
+    assert bool(result['warnings']) == bool(cfg and 'bad' in cfg)
+    assert {p: sha256(p) for p in before} == before
+    assert single_image.validate(dest)['subMetas']['Background']['rawWidth'] == size[0]
+
+
+def test_invalid_cfg_size_and_atlas_companion_fail(installed, tmp_path):
+    source = make_tga(installed)
+    source.with_suffix('.cfg').write_text('[PreSize]\nWidth=0\nHeight=5')
+    with pytest.raises(RuntimeError, match='转换失败'):
+        single_image.prepare(source, tmp_path / 'bad/Image', installed, tmp_path / 'work')
+    source.with_suffix('.cfg').unlink()
+    source.with_suffix('.uitex').write_bytes(b'atlas-companion')
+    with pytest.raises(RuntimeError, match='未生成 PNG'):
+        single_image.prepare(source, tmp_path / 'skipped/Image', installed, tmp_path / 'work')
+    assert not (tmp_path / 'skipped/Image.png').exists()
+
+
+def test_official_atlas_sparse_frames_animations_and_slices(installed, tmp_path):
+    source = make_uitex(installed)
+    options = ConversionOptions(source, tmp_path / 'assets/Prefab', installed,
+                                tmp_path / 'assets/UIAtlas2/dx', work_root=tmp_path / 'work').resolve()
+    report = {'warnings': [], 'errors': [], 'resources': []}
+    prepare_atlases(options, {'a': {'Image': 'ui/Image/Panel/Frames.UITex'}}, report)
+    assert not report['warnings'], report
+    base = options.atlas_root / 'Panel/Frames'
+    meta = check_texture_links(base)
+    assert set(meta['subMetas']) == {'Panel_Frames_0.png', 'Panel_Frames_2.png'}
+    entries = read_json(asset_file(base, '.json'))
+    assert entries[-1] == {'name': 'animates', 'animates': {
+        '0': [{'frame': 0, 'interval': 100}, {'frame': 2, 'interval': 250}], '1': []}}
+    cuts = [Path(p) for p in report['resources'][0]['sourceFrames']]
+    assert {p.name for p in cuts} == set(meta['subMetas'])
+    assert all(p.parent.parts[-2:] == ('Frames_slices', 'Frames') for p in cuts)
+    assert AtlasResolver(options, report).resolve('ui/Image/Panel/Frames.UITex', 2)['uuid'] == meta['subMetas']['Panel_Frames_2.png']['uuid']
+
+
+def test_single_cache_cfg_changes_and_rollback(installed, tmp_path, monkeypatch):
+    source = make_tga(installed)
+    existing = tmp_path / 'live/Panel/Background'
+    cache = tmp_path / 'state/single.json'
+    def convert(label, fail=False):
+        work = tmp_path / label
+        pub = Publication(work, tmp_path / 'journals', [existing.parent, cache])
+        identities = IdentityStore(tmp_path / 'identity', tmp_path / 'project')
+        record = single_image.prepare(source, work / 'Background', installed, work,
+            existing=existing, cache=cache, identities=identities, publication=pub)
+        for suffix in single_image.SUFFIXES:
+            pub.add(asset_file(work / 'Background', suffix), asset_file(existing, suffix))
+        identities.stage(work, pub)
+        def check():
+            single_image.validate(existing)
+            if fail: raise RuntimeError('injected failure')
+        pub.commit(check)
+        return record
+    assert convert('first')['packingStatus'] == 'rebuilt'
+    identity = read_json(asset_file(existing, '.png.meta'))
+    assert convert('repeat')['packingStatus'] == 'reused'
+    cfg = source.with_suffix('.cfg')
+    cfg.write_text('[PreSize]\nWidth=9\nHeight=5')
+    assert convert('cfg-added')['width'] == 9
+    cfg.write_text('[PreSize]\nWidth=6\nHeight=4')
+    before = {p: p.read_bytes() for p in [cache, *existing.parent.iterdir()] if p.is_file()}
+    with pytest.raises(RuntimeError, match='injected'):
+        convert('rollback', True)
+    assert {p: p.read_bytes() for p in before} == before
+    assert convert('cfg-edited')['width'] == 6
+    cfg.unlink()
+    assert convert('cfg-deleted')['width'] == 12
+    after = read_json(asset_file(existing, '.png.meta'))
+    assert after['uuid'] == identity['uuid']
+    assert after['subMetas']['Background']['uuid'] == identity['subMetas']['Background']['uuid']
+
+
+def test_visual_single_has_no_atlas_index_and_embeds_native_slices(installed, tmp_path, monkeypatch):
+    source = make_tga(installed)
+    monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
+    sections = {'Root': {'._WndType': 'WndFrame', 'Width': '200', 'Height': '100'},
+        'Image': {'._WndType': 'Image', '._Parent': 'Root', 'Image': 'ui/Image/Panel/Background.tga',
+                  'ImageType': '10', 'Width': '100', 'Height': '50'},
+        'Button': {'._WndType': 'WndButton', '._Parent': 'Root', 'Image': 'ui/Image/Panel/Background.tga',
+                   'ImageType': '11', 'Width': '100', 'Height': '30'}}
+    facts = {'nodes': {}}
+    manifest = visual.prepare_visual_assets([{'sections': sections, 'visual': facts}], installed,
+        tmp_path / 'old', tmp_path / 'assets', work_root=tmp_path / 'work')
+    assert not manifest['unknowns'] and 'gameIndex' not in manifest
+    assert not manifest['sourceFrames']
+    options = ConversionOptions(source, tmp_path / 'assets/Prefab', installed, Path(manifest['atlasAssetRoot']), visual_assets=manifest)
+    report = {'warnings': [], 'errors': []}
+    b = PrefabBuilder('Root', sections, report, AtlasResolver(options, report), visual_assets=manifest, visual_facts=facts)
+    objects = b.build()
+    frames = [o['_spriteFrame']['content'] for o in objects if o.get('__type__') == 'cc.Sprite']
+    assert {tuple(f['capInsets']) for f in frames} == {(4, 2, 4, 2), (4, 0, 4, 0)}
+    assert all(o['_atlas'] is None for o in objects if o.get('__type__') == 'cc.Sprite')
+    button = next(o for o in objects if o.get('__type__') == 'cc.Button')
+    assert button['_N$normalSprite']['__type__'] == 'cc.SpriteFrame'
+    from ini_to_prefab.planning import symbolic_plan
+    plan = symbolic_plan(objects, 'test/single')
+    target = tmp_path / 'assets/Prefab/Single.prefab'
+    target.parent.mkdir(parents=True)
+    toolkit.call_json('prefab_tool', 'create', target, '--plan', '-', '--force', '--allow-unknown', request=plan)
+    assert not toolkit.call_json('prefab_tool', 'validate', target).get('errors')
+    before = {p: p.read_bytes() for p in (tmp_path / 'assets').rglob('*') if p.is_file()}
+    from ini_to_prefab.validation import render_prefab
+    rendered = render_prefab(target, tmp_path / 'preview.png', (200, 100))
+    assert rendered['nativeSpriteFramePreview']['frames'] >= 2
+    assert rendered.get('missingSpriteFrames', 0) == 0
+    with Image.open(tmp_path / 'preview.png') as preview:
+        assert preview.getchannel('A').getextrema()[1] > 0
+    assert {p: p.read_bytes() for p in before} == before
+
+
+@pytest.mark.parametrize('artifact', ['.ktx', '.json', '.plist'])
+def test_converter_zero_exit_with_incomplete_outputs_is_rejected(installed, tmp_path, monkeypatch, artifact):
+    source = make_uitex(installed)
+    original = official.run_converter
+    def damaged(*args, **kwargs):
+        base, log = original(*args, **kwargs)
+        asset_file(base, artifact).write_bytes(b'incomplete')
+        return base, log
+    monkeypatch.setattr(official, 'run_converter', damaged)
+    with pytest.raises((ValueError, OSError)):
+        official.convert_atlas(source, installed, tmp_path / 'work')
+
+
+def test_single_input_changed_during_conversion_blocks_publication(installed, tmp_path, monkeypatch):
+    source = make_tga(installed)
+    cfg = source.with_suffix('.cfg')
+    original = single_image.run_converter
+    def race(*args, **kwargs):
+        result = original(*args, **kwargs)
+        cfg.write_text('[PreSize]\nWidth=4\nHeight=4')
+        return result
+    monkeypatch.setattr(single_image, 'run_converter', race)
+    existing = tmp_path / 'live/Background'
+    work = tmp_path / 'work'
+    pub = Publication(work, tmp_path / 'journal', [existing.parent])
+    with pytest.raises(RuntimeError, match='changed'):
+        single_image.prepare(source, work / 'Background', installed, work, existing=existing, publication=pub)
+    assert not asset_file(existing, '.png').exists()
+
+
+def test_real_game_index_accepts_multiple_animates_records(installed, tmp_path):
+    from ini_to_prefab.atlas_publication import validate_game_index
+    mui = tmp_path / 'client/mui'
+    atlases = {}
+    for name in ('First', 'Second'):
+        base = mui / 'UIAtlas2/dx' / name
+        payload = asset_file(base, '.json')
+        write_json(payload, [{'name': name + '_0.png', 'rect': {'x': 0, 'y': 0, 'w': 4, 'h': 4}},
+                             {'name': 'animates', 'animates': {'0': [{'frame': 0, 'interval': 100}]}}])
+        atlases[base] = payload
+    cwd = tmp_path / 'index-work'
+    cwd.mkdir()
+    output = mui / 'Lua/Tab'
+    output.mkdir(parents=True)
+    (cwd / 'SpriteNameToFile.ini').write_text(output.as_posix() + '\n' + (mui / 'UIAtlas2').as_posix() + '\n', encoding='utf-8')
+    executable = OFFICIAL.parents[1] / 'SpriteNameToFile/SpriteNameToFile.exe'
+    subprocess.run([str(executable)], cwd=cwd, check=True, capture_output=True)
+    validate_game_index(output / 'UISpriteNameToFileTab.lua', atlases, mui)

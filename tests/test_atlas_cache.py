@@ -1,7 +1,6 @@
 import copy
 import plistlib
 import struct
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -17,12 +16,12 @@ from ini_to_prefab.toolkit import read_json, sha256, write_json
 
 
 @pytest.fixture
-def cached_atlas(tmp_path):
+def cached_atlas(tmp_path, monkeypatch):
     client = tmp_path/'client'
-    raw = 'ui/Image/Common/Test.png'
+    raw = 'ui/Image/Common/Test.UITex'
     source = client/raw
     source.parent.mkdir(parents=True)
-    Image.new('RGBA', (12, 12), (50, 100, 150, 255)).save(source)
+    Image.new('RGBA', (12, 12), (50, 100, 150, 255)).save(source, format='PNG')
     packed = {'metadata': {'size': '{12,12}'}, 'frames': {
         'legacy_0000.png': {'frame': '{{0,0},{12,12}}', 'offset': '{-1,1}', 'sourceSize': '{14,14}', 'rotated': False},
         'legacy_0000__slice10.png': {'frame': '{{0,0},{12,12}}', 'offset': '{-1,1}', 'sourceSize': '{14,14}', 'rotated': False}}}
@@ -42,6 +41,8 @@ def cached_atlas(tmp_path):
     state = tmp_path/'state'
     cache = cache_file(state, base)
     write_json(cache, {'fingerprint': fingerprint, 'files': {s: sha256(asset_file(base,s)) for s in SUFFIXES}})
+    from atlas_backend_fixture import fake_backend
+    fake_backend(monkeypatch, source, base, packed)
     return client, raw, source, atlas_root, base, state, cache, fingerprint
 
 
@@ -153,32 +154,16 @@ def test_unchanged_metadata_uses_existing_preparation_path(cached_atlas, tmp_pat
 
 def test_changed_source_rebuilds_pixels_and_compression(cached_atlas, tmp_path, monkeypatch):
     client, raw, source, atlas_root, base, state, cache, fingerprint = cached_atlas
-    Image.new('RGBA', (12,12), (0,0,255,255)).save(source)
+    Image.new('RGBA', (12,12), (0,0,255,255)).save(source, format='PNG')
     monkeypatch.setattr(resource_identity,'packing_fingerprint',lambda client: {k:v for k,v in fingerprint.items() if k!='source'})
     monkeypatch.setattr(toolkit,'read_ini',lambda path: {})
-    monkeypatch.setattr(atlas,'encoder_for',lambda client: Path('astcenc-test.exe'))
-    packer = client.parent/'tools/CocosCreator/project/Tools/TexturePacker/bin/TexturePacker.exe'
-    packer.parent.mkdir(parents=True); packer.touch()
-    calls=[]
-    def run(args, **kwargs):
-        if Path(str(args[0])).name=='TexturePacker.exe':
-            calls.append('pack')
-            sheet=Path(kwargs['cwd'])/args[args.index('--sheet')+1];packed=Path(kwargs['cwd'])/args[args.index('--data')+1]
-            sheet.write_bytes(source.read_bytes())
-            frame_name='frame_0000.png'
-            packed.write_bytes(plistlib.dumps({'metadata':{'size':'{12,12}'},'frames':{frame_name:{
-                'frame':'{{0,0},{12,12}}','offset':'{-1,1}','sourceSize':'{14,14}','rotated':False}}}))
-        elif Path(str(args[0])).name=='astcenc-test.exe':
-            calls.append('encode')
-            (Path(kwargs['cwd'])/'output.ktx').write_bytes(asset_file(base,'.ktx').read_bytes())
-        else:raise AssertionError(args)
-        return subprocess.CompletedProcess(args,0,b'',b'')
-    monkeypatch.setattr(visual.subprocess,'run',run)
+    from atlas_backend_fixture import fake_backend
+    calls = fake_backend(monkeypatch, source, base, plistlib.loads(asset_file(base, '.plist').read_bytes()))
     audit={'sections':{'Image':{'._WndType':'Image','Image':raw,'Frame':'0'}},
            'visual':{'nodes':{'Image':{'resource':{'selectedFrame':0,'frameKnown':True}}}}}
     manifest=visual.prepare_visual_assets([audit],client,atlas_root,tmp_path/'candidate/project/assets',
         atlas_destination=atlas_root,state_root=state,work_root=tmp_path/'work')
-    assert calls==['pack','encode']
+    assert calls == [source]
     assert manifest['cacheSummary']=={'packedReused':0,'metadataRefreshed':0,'rebuilt':1}
     dest=tmp_path/'candidate/project/assets/UIAtlas2/dx/Common/Test'
     with Image.open(asset_file(dest,'.png')) as image:assert image.getpixel((0,0))==(0,0,255,255)

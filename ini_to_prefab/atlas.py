@@ -247,7 +247,8 @@ def check_texture_links(base: Path) -> dict:
 
 def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Path,
                   client: Path, *, prepared_ktx: Path | None = None, work_root: Path | None = None,
-                  asset_metas: dict | None = None, existing_json: Path | None = None) -> list[Path]:
+                  asset_metas: dict | None = None, existing_json: Path | None = None,
+                  prepared_entries: list | None = None) -> list[Path]:
     """Stage and validate a complete bundle; never modify the source or overwrite targets."""
     targets = [asset_file(dest, suffix) for suffix in SUFFIXES]
     for target in targets:
@@ -268,7 +269,17 @@ def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Pat
         write_meta(asset_file(base, ".png.meta"), png_meta)
         asset_file(base, ".plist").write_text(plist_text(packed), encoding="utf-8", newline="")
         write_meta(asset_file(base, ".plist.meta"), meta)
-        asset_file(base, ".json").write_text(game_json_text(game_frames(meta), existing_json), encoding="utf-8", newline="")
+        entries = game_frames(meta)
+        if prepared_entries is not None:
+            # Keep official frame fields and animation records. Only slice aliases
+            # are converter additions, with their Creator-derived centerRect.
+            originals = {entry['name']: entry for entry in prepared_entries if entry.get('name') != 'animates'}
+            entries = [copy.deepcopy(originals.get(entry['name'], entry)) for entry in entries]
+            animations = [entry for entry in prepared_entries if entry.get('name') == 'animates']
+            if len(animations) != 1:
+                raise ValueError('Official atlas JSON must have one animates record')
+            entries.extend(copy.deepcopy(animations))
+        asset_file(base, ".json").write_text(game_json_text(entries, existing_json), encoding="utf-8", newline="")
         ktx = asset_file(base, ".ktx")
         if prepared_ktx is not None:
             shutil.copy2(prepared_ktx, ktx)

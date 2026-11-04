@@ -58,3 +58,46 @@ def verify_published_identities(records):
         if path not in cache: cache[path] = dict((key, uid) for uid, key in definitions(read_json(Path(path))))
         if cache[path].get(record['key']) != record['uuid']:
             raise ValueError(f'Creator resource identity changed during publication: {path} {record["key"]}')
+
+
+def include_embedded_textures(prefab: Path, references: dict) -> dict:
+    """Creator's native SpriteFrame serializer uses a UUID string in content.texture.
+
+    The native CLI scans __uuid__ references. Probe these additional dependencies
+    through the same resolver and retain their actual location for UUID repair.
+    """
+    import copy
+    import tempfile
+    from .toolkit import call_json, write_json
+    embedded = []
+    def walk(value, index, trail=''):
+        if isinstance(value, dict):
+            if value.get('__type__') == 'cc.SpriteFrame':
+                texture = value.get('content', {}).get('texture')
+                if isinstance(texture, str) and texture:
+                    embedded.append({'id': index, 'type': objects[index].get('__type__', ''),
+                                     'field': trail + '.content.texture', 'uuid': texture, 'literal': True})
+            for key, child in value.items():
+                walk(child, index, (trail + '.' if trail else '') + key)
+        elif isinstance(value, list):
+            for i, child in enumerate(value): walk(child, index, trail + '.' + str(i))
+    objects = read_json(prefab)
+    for index, obj in enumerate(objects):
+        walk(obj, index)
+    if not embedded:
+        return references
+    assets = next((p for p in Path(prefab).resolve().parents if p.name.lower() == 'assets'), None)
+    if assets is None:
+        raise ValueError('Embedded SpriteFrame requires a Prefab inside Creator assets')
+    with tempfile.TemporaryDirectory(prefix='ini_sprite_refs_') as directory:
+        probe = Path(directory) / 'references.prefab'
+        write_json(probe, [{'__type__': 'cc.Prefab', 'data': {'__id__': 1}},
+            {'__type__': 'cc.Node', '_name': 'SpriteFrameReferences', '_parent': None,
+             '_children': [], '_components': [], 'textures': [{'__uuid__': r['uuid']} for r in embedded]}])
+        resolved = call_json('prefab_tool', 'uuid', probe, '--resolve', '--assets', assets)
+    by_uuid = {r['uuid']: r for r in resolved['refs']}
+    result = copy.deepcopy(references)
+    for ref in embedded:
+        result['refs'].append(dict(by_uuid[ref['uuid']], **ref))
+    result['count'] = len(result['refs'])
+    return result

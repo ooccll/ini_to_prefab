@@ -1,0 +1,64 @@
+# 正式图集与单图转换
+
+本工具直接调用客户端对应 Cocos 工程下 `Tools/TexUnpacker/TexUnpackerCode/` 中的正式 Python 工具。正式脚本、依赖及源资源均不修改，不再为 UITex 维护另一套拆帧和打包实现。`MergeTgaCli` 仍用于读取源帧与动画事实、检查源数据；不用于正式流程的帧图片提取。
+
+## 输入和产物
+
+| 输入 | 转换方式 | 发布资源 |
+| --- | --- | --- |
+| UITex＋TGA | `UITexToAtlas.py --keep-slices --astc` | PNG、PLIST、JSON、KTX 及四份 `.meta` |
+| 独立 TGA＋可选同名 CFG | `TGAToPNG.py --overwrite` | PNG、PNG `.meta` |
+| PNG | 复制原图 | PNG、PNG `.meta` |
+| JPG/JPEG/BMP | Pillow 转 RGBA PNG | PNG、PNG `.meta` |
+
+两个正式工具使用当前 Python 解释器，`--src-root` 固定为 `<client>/ui/Image`，`--dst-root` 指向任务独立暂存目录。正式输出仍放在用户选择的 `assets/UIAtlas2` 子目录，保持源图片相对 `ui/Image` 的路径。独立图片虽然放在相同资源根中，但不是图集，不生成 PLIST、游戏 JSON 或 KTX，不参与图集索引。
+
+TGAToPNG 读取同名 CFG 的 `[PreSize] Width/Height`，通过 LANCZOS 缩放还原尺寸。本工具直接采用 PNG 像素和最终尺寸，不重复缩放或裁切。没有 CFG 时使用 TGA 实际尺寸；字段缺失、解析失败等回退行为由正式工具决定，工具输出的警告会记录到 `visual-assets.json` 和转换报告。非法尺寸导致转换失败时停止发布。
+
+有同名 UITex 的 TGA 会被正式工具跳过；本工具检查实际产物，未生成独立 PNG 时明确报错，不能把退出码 0 当作转换成功。正式工具缺失、超时、异常或图集产物不完整时不回退旧实现。单次转换超时 600 秒；Windows 超时会结束本次启动的转换进程树。
+
+Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil，以及正式工具目录下的 TexturePacker 和 ASTC 编码器。
+
+## 帧、动画和九宫格
+
+新图集使用正式名称，例如 `ChatPanel_EditBox_14.png`；帧号不补零、不压缩空帧编号。有效帧缺失、非法几何或 KTX 不完整会阻断发布。全空图集不发布，空帧仍产生空 SpriteFrame 引用。
+
+正式 JSON 的普通帧字段及末尾 `animates` 保留；动画组的组号、帧顺序、间隔用于 Prefab 原生动画。只有九宫格需要附加资源别名。全局索引由原 `SpriteNameToFile.exe` 按原配置扫描，校验只检查真实图素和切片别名，不把各图集共用的 `animates` 元数据名当作图素。
+
+九宫格边距按每帧尺寸三等分并向下取整；横向三段只设左右，纵向三段只设上下。图集通过共享像素的切片别名和 `.meta` 边距表达。单图的 PNG SpriteFrame 覆盖整张转换结果，`cc.Sprite._atlas` 为 null；单图九宫格使用 Prefab 内嵌的原生 `cc.SpriteFrame`，引用同一 PNG 纹理并设置 `capInsets`，支持同图不同边距。没有新增运行时脚本组件。
+
+单图 `.meta` 的纹理类型为 `sprite`，完整矩形使用 `trimType=custom`，避免导入器按透明边裁切。本工具负责 `.meta`、UUID、引用验证及身份记录；正式转换工具不生成 `.meta`。引用检查和修复同时覆盖普通 UUID 引用及内嵌 SpriteFrame 的 `content.texture` UUID 字符串。
+
+旧静态预览程序不能直接读取内嵌 SpriteFrame。渲染差异图时，将必要资源复制到一次性预览目录，把内嵌帧映射为临时 subMeta 供预览程序读取；正式 PNG、META、Prefab 均不因此改写。预览完成后临时目录删除，报告标记 `nativeSpriteFramePreview`。
+
+## 中间散图、缓存与事务
+
+正式 UITex 工具保留的帧 PNG 位于：
+
+```text
+<任务暂存目录>/official_<ID>/<相对目录>/<名称>_slices/<名称>/<前缀>_<帧号>.png
+```
+
+例如 `ChatPanel/EditBox_slices/EditBox/ChatPanel_EditBox_14.png`。本工具还延续源切图发布：正式发布时复制到 Creator 工程的 `UIAtlas2/<输出子目录>/<图集相对路径>/`，使用正式帧名；独立结果包内保存源切图。任务暂存目录按原成功清理策略清理，失败时保留诊断和正式工具日志。
+
+图集缓存包含正式脚本、依赖模块、Python/库版本、打包器和编码器、源 UITex、实际读取的 TGA 以及参数指纹。旧打包规则缓存失效。有效缓存继续复用 PNG/PLIST/JSON/KTX，META 变化只刷新元数据；散图缺失时由正式工具重新转换恢复，不再调用旧拆图实现。
+
+单图使用独立缓存结构，只记录 PNG、META 及相关依赖。TGA 的同名 CFG 内容、存在状态和同名 UITex 状态均参与指纹；CFG 新增、修改、删除触发重新转换。原生 PNG 不依赖图集打包器或索引程序。后续重复转换保留已生成资源 UUID。
+
+目录 META、资源、源切图、身份库、缓存、索引和 Prefab 仍参与发布事务。输入及目标并发变化阻断发布，索引或最终验证失败整组回滚；回滚恢复文件内容和原时间戳。旧测试图集不提供名称迁移流程。
+
+## 验证
+
+```powershell
+python -m pytest tests -q
+python tests/verify_official_resources.py
+```
+
+后一个命令使用本机正式工具和 Creator 2.4.9，在 `temp/official-resources/<ID>/` 内验证：
+
+- 正式单图输出与直接调用 TGAToPNG 的字节一致，包含实际 EYSLogo TGA/CFG；实际 RevivePanel UITex 转换和引用有效。
+- 单图 META 与 Creator 自动生成的 META 在 UUID、名称归一后内容一致；全部候选 META 冷导入及重启后字节不变。
+- 从真实 Prefab 加载普通单图、内嵌九宫格、按钮、图集九宫格，执行 WebGL 渲染及像素比较。
+- 正式源资源和工具脚本哈希保持不变。
+
+2026-11-04 验证记录：`temp/official-resources/cc98b50c1328/verification.json`；15 份 META 稳定，4 项 WebGL 比较最大通道差均为 0。该临时证据不随 Git 分发，可用上面的命令重建。

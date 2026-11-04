@@ -35,7 +35,7 @@ def live_atlas(tmp_path, monkeypatch):
     assets.mkdir()
     subprocess.run(['cmd', '/c', 'mklink', '/J', str(assets/'UIAtlas2'), str(mui/'UIAtlas2')],
                    check=True, capture_output=True)
-    raw = 'ui/Image/Common/Test.png'
+    raw = 'ui/Image/Common/Test.UITex'
     source = client/raw
     source.parent.mkdir(parents=True)
     seed, packed, texture, meta, ktx = make_source(tmp_path)
@@ -56,6 +56,8 @@ def live_atlas(tmp_path, monkeypatch):
     write_json(mui/'Resource/Other.json', [{'name': 'unrelated-frame'}])
     monkeypatch.setattr(resource_identity, 'packing_fingerprint', lambda _: {'packing': 'fixture'})
     monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
+    from atlas_backend_fixture import fake_backend
+    fake_backend(monkeypatch, source, base, packed)
     audit = {'sections': {'Image': {'._WndType': 'Image', 'Image': raw, 'Frame': '0'}},
              'visual': {'nodes': {'Image': {'resource': {'selectedFrame': 0, 'frameKnown': True}}}}}
     data = dict(client=client, project=project, assets=assets, base=base, cuts=cuts,

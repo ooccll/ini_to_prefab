@@ -15,7 +15,8 @@ from .workspace import scratch_directory, safe_remove_task
 
 
 def missing_references(prefab: Path):
-    refs = call_json('prefab_tool', 'uuid', prefab, '--resolve')['refs']
+    from .asset_identity import include_embedded_textures
+    refs = include_embedded_textures(prefab, call_json('prefab_tool', 'uuid', prefab, '--resolve'))['refs']
     from .animations import clip_dependencies
     if not clip_dependencies(prefab, refs)['ok']:
         raise ValueError('动画资源内部帧引用已失效；请完整重新转换界面以重新生成原生动画资源')
@@ -109,7 +110,8 @@ def repair_references(prefab: Path, *, report_path: Path | None = None, progress
             for index, (component, references) in enumerate(grouped.items(), 1):
                 args = ['set', str(candidate), '--id', str(component), '--force']
                 for ref in references:
-                    args.extend(['--attr', ref['field'] + '.__uuid__', '--value', json.dumps(mapping[ref['uuid']]['uuid'])])
+                    field = ref['field'] if ref.get('literal') else ref['field'] + '.__uuid__'
+                    args.extend(['--attr', field, '--value', json.dumps(mapping[ref['uuid']]['uuid'])])
                 call_json('prefab_tool', *args)
                 if progress and index % 100 == 0: progress(f'已修复 {index}/{len(grouped)} 个组件')
             if call_json('prefab_tool', 'validate', candidate).get('errors', 0):

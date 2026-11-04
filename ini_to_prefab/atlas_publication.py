@@ -120,6 +120,8 @@ def validate_game_index(path: Path, atlases: dict[Path, Path], mui: Path):
         expected = base.relative_to(mui).as_posix()
         names = set()
         for frame in frames:
+            if isinstance(frame, dict) and frame.get('name') == 'animates' and isinstance(frame.get('animates'), dict):
+                continue
             name = frame.get('name') if isinstance(frame, dict) else None
             if not isinstance(name, str) or not name or name in names:
                 raise ValueError(f'Invalid or duplicate atlas frame name: {staged_json}')
