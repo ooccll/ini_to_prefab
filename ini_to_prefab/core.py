@@ -188,11 +188,6 @@ class AtlasResolver:
             sub = list(data.get("subMetas", {}).items())
             matches = [item for item in sub if re.search(fr'_0*{frame}\.(?:png|tga)$', item[0], re.I)]
             chosen = matches[0][1] if len(matches) == 1 else None
-            if chosen and image_type in {10,11,12,17,18,19}:
-                original=Path(matches[0][0]);alias=original.stem+f"__slice{image_type}"+original.suffix
-                chosen=data.get("subMetas",{}).get(alias)
-                if not chosen:
-                    self.report["warnings"].append({"code":"atlas_slice_mapping_missing","image":image,"frame":frame,"imageType":image_type})
             if not chosen:
                 self.report["warnings"].append({"code": "atlas_frame_missing", "image": image, "frame": frame})
                 self.frames[key] = {}
@@ -204,6 +199,9 @@ class AtlasResolver:
                 "width": int(chosen.get("rawWidth", chosen.get("width", 0)) or 0),
                 "height": int(chosen.get("rawHeight", chosen.get("height", 0)) or 0),
             }
+            if image_type in {10, 11, 12, 17, 18, 19}:
+                from .creator_atlas import embedded_frame
+                result['embeddedFrame'] = embedded_frame(matches[0][0], chosen, image_type)
             self.frames[key] = result
             return result
         except (OSError, ValueError, KeyError, IndexError) as exc:

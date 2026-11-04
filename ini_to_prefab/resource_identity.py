@@ -95,8 +95,8 @@ def metadata_reusable(base: Path, cache: Path) -> bool:
 def prepare_cached_atlas(base: Path, work_root: Path, identity: str) -> list[Path]:
     """Rebuild geometry from verified packed data; preserve live identities later.
 
-    Only normal frames seed the metadata. Slice aliases are recreated by the
-    existing slice/preservation rules, including aliases unused by this screen.
+    Only official frames seed the metadata. Old converter slice aliases are
+    discarded; per-use borders live in native embedded SpriteFrames instead.
     Neither the source atlas nor its current metadata is modified here.
     """
     from .core import _write_atlas_meta
@@ -153,8 +153,7 @@ def source_frames(cache: Path, directory: Path) -> list[Path] | None:
 
 def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict, *, identity_store=None,
                    empty_frames=()) -> tuple[dict, dict, dict]:
-    """Regenerate pixels while preserving names, identities and shared INI slices."""
-    from .visual import slice_borders
+    """Preserve normal-frame identities while keeping the official output names."""
     old_plist = asset_file(base, '.plist')
     if not any(asset_file(base, suffix).exists() for suffix in SUFFIXES):
         return packed, texture, meta
@@ -178,6 +177,8 @@ def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict, *, ident
     # PLIST is the name authority even when its importer metadata was lost.
     for name in dict.fromkeys([*old_packed['frames'], *old_subs]):
         key = frame_key(name)
+        if key[1] is not None:
+            continue
         if key in previous:
             raise ValueError(f'Ambiguous existing frame identity: {base}/{name}')
         if name in old_subs and not isinstance(old_subs[name], dict):
@@ -186,27 +187,21 @@ def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict, *, ident
     current = {}
     for name in meta['subMetas']:
         key = frame_key(name)
+        if key[1] is not None:
+            continue
         if key in current:
             raise ValueError(f'Ambiguous generated frame identity: {name}')
         current[key] = name
     for key, old_name in previous.items():
         if key not in current:
-            index, image_type = key
+            index, _ = key
             if index in empty_frames:
                 continue
-            original = current.get((index, None))
-            if image_type not in {10, 11, 12, 17, 18, 19} or original is None:
-                raise ValueError(f'Source update would remove an existing shared frame: {base}/{old_name}')
-            clone = copy.deepcopy(meta['subMetas'][original])
-            left, right, top, bottom = slice_borders(clone['rawWidth'], clone['rawHeight'], image_type)
-            clone.update(borderLeft=left, borderRight=right, borderTop=top, borderBottom=bottom)
-            meta['subMetas'][old_name] = clone
-            packed['frames'][old_name] = copy.deepcopy(packed['frames'][original])
-            current[key] = old_name
+            raise ValueError(f'Source update would remove an existing shared frame: {base}/{old_name}')
     frames, subs = {}, {}
     for key, name in current.items():
         old_name = previous.get(key)
-        final_name = old_name or name
+        final_name = name
         item = copy.deepcopy(meta['subMetas'][name])
         if old_name:
             prior = old_subs.get(old_name, {})

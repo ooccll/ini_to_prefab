@@ -109,7 +109,7 @@ UITex 通过正式工具生成 PNG、PLIST、含 `animates` 的游戏 JSON、AST
 
 PLIST 的 `textureFileName` / `realTextureFileName` 必须指向最终 PNG 文件名，图集及所有 SpriteFrame 的 `rawTextureUuid` 必须匹配 `.png.meta`。`prepare-visual` 在暂存副本校验和修复关联并保留 UUID；`plan` 拒绝引用纹理关联损坏的帧。图片能预览不能替代此项检查。图集的 8 个文件、单图的 2 个文件分别参与计划哈希校验。
 
-图集打包参数和新帧名由正式 UITexToAtlas 决定；`src-root` 固定为 `client/ui/Image`，例如 `ChatPanel_EditBox_14.png`。本工具保留动画组并补充九宫格别名；单图九宫格用内嵌原生 SpriteFrame 复用 PNG。META 使用 Creator 字段顺序、两空格、无末尾换行。具体接口、缓存和验证方式见 [正式图集与单图转换](official-resource-conversion.md)。
+图集打包参数和帧名由正式 UITexToAtlas 决定；`src-root` 固定为 `client/ui/Image`，例如 `ChatPanel_EditBox_14.png`。本工具不改名、不添加 `__slice…` 后缀。图集和单图的九宫格均用同名内嵌原生 SpriteFrame 表达每处使用的边距，动画也遵循相同规则。META 使用 Creator 字段顺序、两空格、无末尾换行。重新转换会清除旧切片别名，曾引用旧别名的界面需重新转换。具体接口、缓存和验证方式见 [正式图集与单图转换](official-resource-conversion.md)。
 
 正式发布将源切图保存到所属 Creator 工程的 `UIAtlas2/<图集相对路径>/`。资源就位后，在临时工作目录运行原 `SpriteNameToFile.exe`，原配置全部扫描目录与顺序继续使用，原配置不修改；生成并校验全局 `UISpriteNameToFileTab.lua` 后才发布 Prefab。索引超时为 120 秒，失败整组回滚。独立结果包和 `prepare-visual` 只生成包内切图及资源，不更新正式游戏目录或索引。损坏 META 原文备份位于 `state/atlas-meta-backup/`，身份记录位于 `state/atlas-identities/`。
 

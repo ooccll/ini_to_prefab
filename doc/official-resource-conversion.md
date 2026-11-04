@@ -25,11 +25,13 @@ Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil
 
 新图集使用正式名称，例如 `ChatPanel_EditBox_14.png`；帧号不补零、不压缩空帧编号。有效帧缺失、非法几何或 KTX 不完整会阻断发布。全空图集不发布，空帧仍产生空 SpriteFrame 引用。
 
-正式 JSON 的普通帧字段及末尾 `animates` 保留；动画组的组号、帧顺序、间隔用于 Prefab 原生动画。只有九宫格需要附加资源别名。全局索引由原 `SpriteNameToFile.exe` 按原配置扫描，校验只检查真实图素和切片别名，不把各图集共用的 `animates` 元数据名当作图素。
+正式 JSON 的普通帧字段及末尾 `animates` 保留；动画组的组号、帧顺序、间隔用于 Prefab 原生动画。本工具不添加后缀、不重命名、不生成九宫格资源别名，PLIST、JSON 和 META 使用正式工具的帧名。全局索引由原 `SpriteNameToFile.exe` 按原配置扫描，校验只检查正式图素，不把各图集共用的 `animates` 元数据名当作图素。
 
-九宫格边距按每帧尺寸三等分并向下取整；横向三段只设左右，纵向三段只设上下。图集通过共享像素的切片别名和 `.meta` 边距表达。单图的 PNG SpriteFrame 覆盖整张转换结果，`cc.Sprite._atlas` 为 null；单图九宫格使用 Prefab 内嵌的原生 `cc.SpriteFrame`，引用同一 PNG 纹理并设置 `capInsets`，支持同图不同边距。没有新增运行时脚本组件。
+九宫格边距按每帧尺寸三等分并向下取整；横向三段只设左右，纵向三段只设上下。图集和单图统一使用 Prefab 或 AnimationClip 内嵌的原生 `cc.SpriteFrame` 表达每处使用的 `capInsets`；其名称仍为原帧名，矩形、原尺寸、偏移和纹理引用来自正式资源。不同控件可用同名帧表达不同边距，不修改共享帧的设置。单图的 PNG SpriteFrame 覆盖整张转换结果，`cc.Sprite._atlas` 为 null。没有新增运行时脚本组件。
 
-单图 `.meta` 的纹理类型为 `sprite`，完整矩形使用 `trimType=custom`，避免导入器按透明边裁切。本工具负责 `.meta`、UUID、引用验证及身份记录；正式转换工具不生成 `.meta`。引用检查和修复同时覆盖普通 UUID 引用及内嵌 SpriteFrame 的 `content.texture` UUID 字符串。
+重新转换时会清除旧产物中本工具曾生成的 `__slice10`、`__slice11` 等别名，保留能按原始帧号匹配的正式帧 UUID；旧图集缓存首次重建。曾引用这些旧别名的界面也需要重新转换，不能把旧 Prefab 与已清除别名的新图集混用。本次代码更新不主动改写已有正式目录。
+
+单图 `.meta` 的纹理类型为 `sprite`，完整矩形使用 `trimType=custom`，避免导入器按透明边裁切。本工具负责 `.meta`、UUID、引用验证及身份记录；正式转换工具不生成 `.meta`。引用检查覆盖 Prefab 和 AnimationClip 中的内嵌 SpriteFrame 纹理；Prefab 引用修复支持 `content.texture` UUID 字符串。
 
 旧静态预览程序不能直接读取内嵌 SpriteFrame。渲染差异图时，将必要资源复制到一次性预览目录，把内嵌帧映射为临时 subMeta 供预览程序读取；正式 PNG、META、Prefab 均不因此改写。预览完成后临时目录删除，报告标记 `nativeSpriteFramePreview`。
 
@@ -66,3 +68,7 @@ python tests/verify_official_resources.py
 2026-11-04 验证记录：`temp/official-resources/cc98b50c1328/verification.json`；15 份 META 稳定，4 项 WebGL 比较最大通道差均为 0。该临时证据不随 Git 分发，可用上面的命令重建。
 
 同日补充 WinError 206 回归：300 帧、长英文工作目录转换通过；完整测试 407 项通过。实际 `NewPet.ini` 在隔离目录完成 32 组资源准备、Prefab 生成、引用检查和静态渲染校验，报告位于 `temp/newpet-short-path-430bfc6608/package/result.json`。此前失败的 CommonPanel、newPetsName、newPetsName2 图集均已通过；验证未发布到正式资源目录。
+
+保留正式名称后的验证：`temp/official-resources/7476f6a276ed/verification.json`。15 份 META 冷导入和重启后稳定，普通单图、单图九宫格、按钮、图集九宫格、原生动画共 5 项 WebGL 比较最大通道差均为 0，候选 Prefab、PLIST、JSON 和 META 不含工具切片别名。
+
+实际 NewPet 整套复测：`temp/newpet-official-names-604cabec03/package/result.json`；32 组资源转换成功，全部候选资源及 Prefab/AnimationClip 均无旧切片别名。静态预览处理 18 处内嵌帧，缺失 SpriteFrame 为 0；本次仍只生成隔离结果包。

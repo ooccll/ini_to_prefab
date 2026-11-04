@@ -30,7 +30,7 @@ def tool_fingerprint(client: Path, atlas: bool) -> dict:
         root = script.parents[2]
         dependencies += [root / 'TexturePacker/bin/TexturePacker.exe', root / 'Astcenc/astcenc-avx2.exe']
         packages += ['click', 'psutil']
-    return {'backend': script.stem, 'version': 1, 'srcRoot': 'ui/Image',
+    return {'backend': script.stem, 'version': 2 if atlas else 1, 'srcRoot': 'ui/Image',
             'arguments': ['--keep-slices', '--astc'] if atlas else ['--overwrite'],
             'python': sys.version, 'executable': str(Path(sys.executable).resolve()),
             'packages': {name: importlib.metadata.version(name) for name in packages},

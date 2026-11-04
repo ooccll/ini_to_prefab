@@ -128,15 +128,11 @@ def prepare(source: Path, dest: Path, client: Path, work: Path, *, existing: Pat
 
 
 def resolve(base: Path, image_type: int) -> dict:
-    from .visual import slice_borders
+    from .creator_atlas import embedded_frame
     meta = validate(base)
     sub = meta['subMetas'][base.name]
     result = {'uuid': sub['uuid'], 'atlas_uuid': None, 'texture_uuid': meta['uuid'],
               'path': str(asset_file(base, '.png')), 'width': sub['rawWidth'], 'height': sub['rawHeight']}
     if image_type in {10, 11, 12, 17, 18, 19}:
-        left, right, top, bottom = slice_borders(result['width'], result['height'], image_type)
-        result['embeddedFrame'] = {'__type__': 'cc.SpriteFrame', 'content': {
-            'name': base.name + f'__slice{image_type}', 'texture': meta['uuid'],
-            'rect': [0, 0, result['width'], result['height']], 'offset': [0, 0],
-            'originalSize': [result['width'], result['height']], 'capInsets': [left, top, right, bottom]}}
+        result['embeddedFrame'] = embedded_frame(base.name, sub, image_type)
     return result

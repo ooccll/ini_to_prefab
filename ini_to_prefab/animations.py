@@ -45,10 +45,10 @@ def add_animations(b):
         frames=[]; t=0.; missing=False
         for i in order:
             index = group[i]['frame_index']
-            data=b._resolve_frame(name,cfg['Image'],index,int(fact.get('imageType',0)))
+            data=b._resolve_frame(name,cfg['Image'],index,int(fact.get('imageType',cfg.get('ImageType',0))))
             if (not data or not data.get('uuid')) and not b._is_empty_frame(cfg['Image'],index):
                 missing=True;break
-            frames.append({'frame':t,'value':{'__uuid__':data['uuid']} if data else None})
+            frames.append({'frame':t,'value':b._frame_reference(data)})
             t=round(t+float(group[i]['interval_ms'])/1000,9)
         if missing:continue
         frames.append({'frame':t,'value':frames[0 if loops<0 else -1]['value']})
@@ -115,5 +115,7 @@ def clip_dependencies(prefab, refs):
             {'__type__':'cc.Node','_name':'AnimationReferences','_parent':None,'_children':[],
              '_components':[],'animationResources':payload}])
         checked=call_json('prefab_tool','uuid',probe,'--resolve','--assets',assets)
+        from .asset_identity import include_embedded_textures
+        checked = include_embedded_textures(probe, checked, assets_root=assets)
     missing=[dict(r,clip=paths[int(r['field'].split('.')[1])]) for r in checked['refs'] if r.get('asset')=='(未找到)']
     return {'ok':not missing,'clips':len(paths),'references':checked['count'],'missing':missing}

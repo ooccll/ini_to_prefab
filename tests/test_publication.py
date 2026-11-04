@@ -129,7 +129,7 @@ def sample_frame(uid, width=12):
             'borderLeft':0,'borderRight':0,'borderTop':0,'borderBottom':0}
 
 
-def test_repacking_preserves_frame_names_uuids_and_unused_slice(tmp_path):
+def test_repacking_uses_official_names_preserves_uuids_and_removes_old_slices(tmp_path):
     base=tmp_path/'Atlas'
     old={'uuid':'old-atlas','subMetas':{
         'old_0000.tga':sample_frame('old-frame'),
@@ -144,10 +144,10 @@ def test_repacking_preserves_frame_names_uuids_and_unused_slice(tmp_path):
     result,texture,meta=preserve_atlas(base,packed,{'uuid':'new-texture','width':48,'height':12},fresh)
     assert texture['uuid']=='old-texture' and texture['filterMode']=='custom'
     assert meta['uuid']=='old-atlas'
-    assert meta['subMetas']['old_0000.tga']['uuid']=='old-frame'
-    assert meta['subMetas']['old_0000__slice10.tga']['uuid']=='old-slice'
-    assert meta['subMetas']['old_0000__slice10.tga']['borderLeft']==6
-    assert meta['subMetas']['old_0001.tga']['uuid']=='old-other'
+    assert meta['subMetas']['new_0000.tga']['uuid']=='old-frame'
+    assert set(meta['subMetas']) == set(fresh['subMetas'])
+    assert not any('__slice' in name for name in result['frames'])
+    assert meta['subMetas']['new_0001.tga']['uuid']=='old-other'
     assert 'new_0002.tga' in result['frames']
     del fresh['subMetas']['new_0001.tga']
     with pytest.raises(ValueError,match='remove an existing'): preserve_atlas(base,packed,texture,fresh)

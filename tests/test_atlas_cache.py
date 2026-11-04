@@ -127,9 +127,8 @@ def test_cache_hit_repairs_geometry_and_links_preserving_live_identities(cached_
     restored=fixed['subMetas']['legacy_0000.png']
     assert restored['uuid']=='live-frame' and restored['width']==12 and restored['rawWidth']==14 and restored['trimX']==0
     assert restored['offsetX']==-1 and restored['borderLeft']==2 and restored['borderRight']==3
-    assert fixed['subMetas']['legacy_0000__slice10.png']['uuid']=='live-unused-slice'
-    assert fixed['subMetas']['legacy_0000__slice10.png']['borderLeft']==4
-    assert fixed['subMetas']['legacy_0000__slice11.png']['borderLeft']==4
+    assert set(fixed['subMetas']) == {'legacy_0000.png'}
+    assert not any('__slice' in entry['name'] for entry in read_json(asset_file(dest, '.json')))
     assert read_json(asset_file(dest,'.png.meta'))['filterMode']=='custom'
     assert read_json(asset_file(dest,'.json.meta'))['uuid']=='live-json'
     assert read_json(asset_file(dest,'.ktx.meta'))['uuid']=='live-ktx'

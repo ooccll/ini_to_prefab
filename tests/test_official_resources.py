@@ -99,6 +99,38 @@ def test_official_atlas_sparse_frames_animations_and_slices(installed, tmp_path)
     assert {p.name for p in cuts} == set(meta['subMetas'])
     assert all(p.parent.parts[-2:] == ('Frames_slices', 'Frames') for p in cuts)
     assert AtlasResolver(options, report).resolve('ui/Image/Panel/Frames.UITex', 2)['uuid'] == meta['subMetas']['Panel_Frames_2.png']['uuid']
+    resolver = AtlasResolver(options, report)
+    for image_type, borders in [(10, [2, 1, 2, 1]), (11, [2, 0, 2, 0]), (12, [0, 1, 0, 1])]:
+        frame = resolver.resolve('ui/Image/Panel/Frames.UITex', 2, image_type)['embeddedFrame']['content']
+        sub = meta['subMetas']['Panel_Frames_2.png']
+        assert frame['name'] == 'Panel_Frames_2.png'
+        assert frame['capInsets'] == borders
+        assert frame['rect'] == [sub['trimX'], sub['trimY'], 6, 3]
+    from ini_to_prefab.animations import materialize_clips, clip_dependencies
+    sections = {'Root': {'._WndType': 'WndFrame'}, 'Animated': {
+        '._WndType': 'Animate', '._Parent': 'Root', 'Image': 'ui/Image/Panel/Frames.UITex',
+        'Group': '0', 'ImageType': '11'}}
+    assets = {'fonts': {}, 'images': {'frames': {'rawPath': 'ui/Image/Panel/Frames.UITex',
+        'groups': {0: [{'frame_index': 0, 'interval_ms': 100}, {'frame_index': 2, 'interval_ms': 250}]}}}}
+    builder = PrefabBuilder('Root', sections, report, resolver, visual_assets=assets)
+    objects = builder.build()
+    prefab = options.prefab_root / 'Animated.prefab'
+    materialize_clips(builder.animation_assets, prefab)
+    write_json(prefab, objects)
+    refs = toolkit.call_json('prefab_tool', 'uuid', prefab, '--resolve')['refs']
+    assert clip_dependencies(prefab, refs)['ok']
+    values = builder.animation_assets[0]['data']['curveData']['comps']['cc.Sprite']['spriteFrame']
+    assert [f['value']['content']['name'] for f in values] == ['Panel_Frames_0.png', 'Panel_Frames_2.png', 'Panel_Frames_0.png']
+    texture_meta = asset_file(base, '.png.meta')
+    original = texture_meta.read_bytes()
+    texture = read_json(texture_meta); texture['uuid'] = 'missing-texture-for-test'
+    write_json(texture_meta, texture)
+    assert not clip_dependencies(prefab, refs)['ok']
+    texture_meta.write_bytes(original)
+    from ini_to_prefab.validation import render_prefab
+    rendered = render_prefab(prefab, tmp_path / 'atlas-preview.png', (100, 100))
+    assert rendered['nativeSpriteFramePreview']['frames'] == 1
+    assert rendered.get('missingSpriteFrames', 0) == 0
 
 
 def test_single_cache_cfg_changes_and_rollback(installed, tmp_path, monkeypatch):

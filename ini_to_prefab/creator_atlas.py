@@ -296,6 +296,18 @@ def merge_metas(packed: dict, width: int, height: int, texture: dict, atlas: dic
     return texture, atlas
 
 
+def embedded_frame(name: str, sub: dict, image_type: int) -> dict:
+    """Per-use native insets, without adding or renaming an atlas resource."""
+    from .visual import slice_borders
+    left, right, top, bottom = slice_borders(sub['rawWidth'], sub['rawHeight'], image_type)
+    return {'__type__': 'cc.SpriteFrame', 'content': {
+        'name': name, 'texture': sub['rawTextureUuid'],
+        'rect': [sub['trimX'], sub['trimY'], sub['width'], sub['height']],
+        'offset': [sub['offsetX'], sub['offsetY']],
+        'originalSize': [sub['rawWidth'], sub['rawHeight']],
+        'rotated': int(sub.get('rotated', False)), 'capInsets': [left, top, right, bottom]}}
+
+
 def asset_meta(old: dict, kind: str = 'json') -> dict:
     if kind not in {'json', 'ktx'}:
         raise ValueError(f'Unknown atlas asset kind: {kind}')

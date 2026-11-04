@@ -271,10 +271,9 @@ def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Pat
         write_meta(asset_file(base, ".plist.meta"), meta)
         entries = game_frames(meta)
         if prepared_entries is not None:
-            # Keep official frame fields and animation records. Only slice aliases
-            # are converter additions, with their Creator-derived centerRect.
+            # Only official frame names/fields and the animation record survive.
             originals = {entry['name']: entry for entry in prepared_entries if entry.get('name') != 'animates'}
-            entries = [copy.deepcopy(originals.get(entry['name'], entry)) for entry in entries]
+            entries = [copy.deepcopy(originals[entry['name']]) for entry in entries]
             animations = [entry for entry in prepared_entries if entry.get('name') == 'animates']
             if len(animations) != 1:
                 raise ValueError('Official atlas JSON must have one animates record')

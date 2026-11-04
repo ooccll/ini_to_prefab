@@ -62,6 +62,7 @@ def main():
         'Nine': {'._WndType': 'Image', 'Image': 'ui/Image/Panel/Background.tga', 'ImageType': '10', 'Width': '18', 'Height': '12'},
         'Button': {'._WndType': 'WndButton', 'Image': 'ui/Image/Panel/Background.tga', 'ImageType': '11', 'Width': '18', 'Height': '6'},
         'Atlas': {'._WndType': 'Image', 'Image': 'ui/Image/Panel/Frames.UITex', 'Frame': '2', 'ImageType': '10', 'Width': '18', 'Height': '12'},
+        'Animated': {'._WndType': 'Animate', 'Image': 'ui/Image/Panel/Frames.UITex', 'Group': '0', 'ImageType': '11', 'Width': '12', 'Height': '8'},
         'ProductionSingle': {'._WndType': 'Image', 'Image': 'ui/Image/EYaSha/EYSLogo.tga', 'Width': '349', 'Height': '162'},
         'ProductionAtlas': {'._WndType': 'Image', 'Image': 'ui/Image/UItimate/UICommon/RevivePanel.UITex', 'Frame': '0'},
     }
@@ -87,11 +88,19 @@ def main():
     graph = symbolic_plan(objects, 'official-resource-oracle')
     prefab = project / 'assets/Prefab/Official.prefab'
     prefab.parent.mkdir(parents=True)
+    from ini_to_prefab.animations import materialize_clips, clip_dependencies
+    materialize_clips(b.animation_assets, prefab)
     # Run the same graph writer as production, including embedded native assets.
     toolkit.call_json('prefab_tool', 'create', prefab, '--plan', '-', '--force', '--allow-unknown', request=graph)
     assert not toolkit.call_json('prefab_tool', 'validate', prefab).get('errors')
     refs = include_embedded_textures(prefab, toolkit.call_json('prefab_tool', 'uuid', prefab, '--resolve'))
     assert not [r for r in refs['refs'] if r.get('literal') and r.get('asset') == '(未找到)']
+    assert clip_dependencies(prefab, refs['refs'])['ok']
+    assert '__slice' not in prefab.read_text(encoding='utf-8')
+    for record in manifest['images'].values():
+        if not record['directImage']:
+            for suffix in ('.json', '.plist', '.plist.meta'):
+                assert '__slice' not in asset_file(Path(record['target']), suffix).read_text(encoding='utf-8')
     write_json(out / 'references.json', refs)
     # Compare our standalone META to a fresh native import, normalized for identity/name.
     generated = project / 'assets/UIAtlas2/dx/Panel/Background'
@@ -117,7 +126,17 @@ def main():
   const selected = instance.getChildByName(request.node);
   const actualSprite = selected.getComponent(cc.Sprite);
   let frame = actualSprite.spriteFrame;
-  if (request.node !== 'Atlas' && actualSprite.spriteAtlas) throw Error('Standalone image has an atlas');
+  if (!['Atlas', 'Animated'].includes(request.node) && actualSprite.spriteAtlas) throw Error('Standalone image has an atlas');
+  if (frame.name.includes('__slice')) throw Error('Converter renamed an official frame');
+  if (request.node === 'Animated') {
+    const animation = selected.getComponent(cc.Animation);
+    const frames = animation.defaultClip.curveData.comps['cc.Sprite'].spriteFrame;
+    for (const key of frames) {
+      if (!(key.value instanceof cc.SpriteFrame) || key.value.name.includes('__slice') || key.value.insetTop !== 0)
+        throw Error('Animated native SpriteFrame did not retain its name or horizontal insets');
+    }
+    frame = frames[0].value;
+  }
   const button = selected.getComponent(cc.Button);
   if (button && (!(button.normalSprite instanceof cc.SpriteFrame) || button.normalSprite.insetLeft !== 3))
     throw Error('Button native SpriteFrame binding failed');
@@ -135,7 +154,8 @@ def main():
     requests = []
     prefab_uuid = read_json(Path(str(prefab) + '.meta'))['uuid']
     for name, size, insets in [('Plain', (9, 6), [0, 0, 0, 0]), ('Nine', (18, 12), [3, 3, 2, 2]),
-                              ('Button', (18, 6), [3, 3, 0, 0]), ('Atlas', (18, 12), [2, 2, 1, 1])]:
+                              ('Button', (18, 6), [3, 3, 0, 0]), ('Atlas', (18, 12), [2, 2, 1, 1]),
+                              ('Animated', (12, 8), [1, 1, 0, 0])]:
         for reference in (False, True):
             requests.append({'prefab': prefab_uuid, 'node': name, 'reference': reference,
                 'mode': 'copy' if name == 'Plain' else 'sliced', 'insets': insets,

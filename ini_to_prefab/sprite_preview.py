@@ -64,10 +64,14 @@ def projected_prefab(prefab: Path):
                     meta_path = Path(str(png) + '.meta')
                     meta = read_json(meta_path)
                     identifier = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(content, sort_keys=True)))
-                    frame = copy.deepcopy(meta['subMetas'][png.stem])
+                    frame = copy.deepcopy(meta.get('subMetas', {}).get(png.stem, {}))
                     x, y, w, h = content['rect']
                     left, top, right, bottom = content['capInsets']
                     frame.update(uuid=identifier, trimX=x, trimY=y, width=w, height=h,
+                                 importer='sprite-frame', rawTextureUuid=texture,
+                                 rawWidth=content['originalSize'][0], rawHeight=content['originalSize'][1],
+                                 offsetX=content['offset'][0], offsetY=content['offset'][1],
+                                 rotated=bool(content.get('rotated', False)), trimType='custom',
                                  borderLeft=left, borderTop=top, borderRight=right, borderBottom=bottom)
                     meta['subMetas']['preview_' + identifier] = frame
                     write_json(meta_path, meta)

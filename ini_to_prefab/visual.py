@@ -361,43 +361,18 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         plist = plistlib.loads(paths[2].read_bytes())
         meta = read_json(paths[3])
         from .resource_identity import frame_key
+        # Drop converter-generated aliases from older packages/cache entries.
+        plist['frames'] = {key: value for key, value in plist['frames'].items() if frame_key(key)[1] is None}
+        meta['subMetas'] = {key: value for key, value in meta['subMetas'].items() if frame_key(key)[1] is None}
         available_frames = {frame_key(key)[0] for key in meta['subMetas']}
         for frame in sorted(used_frames - set(empty_frames) - available_frames):
             manifest['unknowns'].append({'code': 'atlas_frame_missing', 'image': raw, 'frame': frame})
-        used_slices = set()
-        for name, cfg, fact in uses:
-            image_type = int(fact.get('resource', {}).get('imageType', cfg.get('ImageType', '0')))
-            if image_type in {10, 11, 12, 17, 18, 19}:
-                for frames in resource_frames(cfg, fact, groups).values():
-                    used_slices.update((int(frame['frame_index']), image_type) for frame in frames)
         for key, sub in meta['subMetas'].items():
             packed_frame = plist['frames'].get(key)
             if packed_frame:
                 x, y, w, h = parse_numbers(packed_frame['frame'], 4)
                 ox, oy = parse_numbers(packed_frame['offset'], 2)
                 sub.update(trimX=x, trimY=y, width=w, height=h, offsetX=ox, offsetY=oy)
-        for frame, image_type in sorted(used_slices):
-            if frame in empty_frames:
-                continue
-            matches = [key for key in meta['subMetas'] if frame_key(key) == (frame, None)]
-            if len(matches) != 1:
-                manifest['unknowns'].append({'code': 'slice_frame_missing', 'image': raw, 'frame': frame})
-                continue
-            original = matches[0]
-            stem = Path(original)
-            alias = stem.stem + f'__slice{image_type}' + stem.suffix
-            clone = copy.deepcopy(meta['subMetas'][original])
-            previous_alias = meta['subMetas'].get(alias, {})
-            if isinstance(previous_alias, dict) and isinstance(previous_alias.get('uuid'), str) and previous_alias['uuid']:
-                for field in ('uuid', 'trimType', 'trimThreshold', 'spriteType', 'subMetas'):
-                    if field in previous_alias:
-                        clone[field] = copy.deepcopy(previous_alias[field])
-            else:
-                clone['uuid'] = str(uuid.uuid4())
-            left, right, top, bottom = slice_borders(clone['rawWidth'], clone['rawHeight'], image_type)
-            clone.update(borderLeft=left, borderRight=right, borderTop=top, borderBottom=bottom)
-            meta['subMetas'][alias] = clone
-            plist['frames'][alias] = copy.deepcopy(plist['frames'][original])
         texture = read_json(paths[1])
         if existing:
             plist, texture, meta = preserve_atlas(existing, plist, texture, meta, identity_store=identities,

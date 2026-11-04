@@ -60,7 +60,7 @@ def verify_published_identities(records):
             raise ValueError(f'Creator resource identity changed during publication: {path} {record["key"]}')
 
 
-def include_embedded_textures(prefab: Path, references: dict) -> dict:
+def include_embedded_textures(prefab: Path, references: dict, *, assets_root: Path | None = None) -> dict:
     """Creator's native SpriteFrame serializer uses a UUID string in content.texture.
 
     The native CLI scans __uuid__ references. Probe these additional dependencies
@@ -86,7 +86,7 @@ def include_embedded_textures(prefab: Path, references: dict) -> dict:
         walk(obj, index)
     if not embedded:
         return references
-    assets = next((p for p in Path(prefab).resolve().parents if p.name.lower() == 'assets'), None)
+    assets = assets_root or next((p for p in Path(prefab).resolve().parents if p.name.lower() == 'assets'), None)
     if assets is None:
         raise ValueError('Embedded SpriteFrame requires a Prefab inside Creator assets')
     with tempfile.TemporaryDirectory(prefix='ini_sprite_refs_') as directory:

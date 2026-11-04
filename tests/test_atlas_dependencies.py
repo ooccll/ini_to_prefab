@@ -110,7 +110,7 @@ def test_valid_candidate_can_replace_broken_meta_without_bypassing_uuid_conflict
     assert target.read_bytes() == b'{invalid old json'
 
 
-def test_standalone_visual_preparation_preserves_existing_slice_identity_and_settings(
+def test_standalone_visual_preparation_removes_legacy_slice_aliases(
         cached_atlas, tmp_path, monkeypatch):
     client, raw, source, atlas_root, base, state, cache, fingerprint = cached_atlas
     old_meta = read_json(asset_file(base, '.plist.meta'))
@@ -141,10 +141,6 @@ def test_standalone_visual_preparation_preserves_existing_slice_identity_and_set
     assert not manifest['unknowns'] and len(encodes) == 1
     dest = Path(manifest['atlasAssetRoot']) / 'Common' / 'Test'
     prepared = check_texture_links(dest)
-    existing = prepared['subMetas'][alias]
-    assert existing['uuid'] == prior_id and existing['trimType'] == 'custom'
-    assert existing['trimThreshold'] == 7 and existing['spriteType'] == 'normal'
-    assert (existing['borderLeft'], existing['borderRight'], existing['borderTop'], existing['borderBottom']) == (4, 4, 4, 4)
-    new_id = prepared['subMetas']['legacy_0000__slice11.png']['uuid']
-    assert new_id != prior_id and uuid.UUID(new_id).version == 4
+    assert set(prepared['subMetas']) == {'legacy_0000.png'}
+    assert prepared['subMetas']['legacy_0000.png']['uuid'] == old_meta['subMetas']['legacy_0000.png']['uuid']
     assert {suffix: asset_file(base, suffix).read_bytes() for suffix in SUFFIXES} == before
