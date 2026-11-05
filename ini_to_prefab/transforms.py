@@ -83,3 +83,53 @@ def apply_pivots(builder):
         for ref in node['_children']:
             visit(ref['__id__'],center,pivot,desired)
     visit(objects[0]['data']['__id__'],(0.,0.),(0.,0.),IDENTITY)
+
+
+def apply_sfx_scales(builder):
+    """SFX model Scale is independent of PivotScale and must survive its pass."""
+    import copy
+    from .core import _trs, _vec3, _color, _file_id
+    from .item_events import event_mask, MOUSE_EVENTS
+    for name, cfg in builder.sections.items():
+        if cfg.get('._WndType') not in {'SFX', 'WndSFX'}:
+            continue
+        try:
+            scale = float(cfg.get('Scale', 1))
+            if not math.isfinite(scale):
+                raise ValueError()
+        except (ValueError, TypeError):
+            builder.report['warnings'].append({'code': 'sfx_scale_invalid', 'node': name,
+                                               'sourceScale': cfg.get('Scale'), 'fallback': 1})
+            scale = 1.
+        # KItemSFX/KWndSFX ignore non-positive model scales, retaining 1 initially.
+        if scale <= 0:
+            scale = 1.
+        if scale == 1:
+            continue
+        node_id = builder.node_ids[name]
+        node = builder.objects[node_id]
+        if node['_children'] or event_mask(cfg.get('EventID')) & MOUSE_EVENTS:
+            # Model scaling must not resize source descendants or pointer bounds.
+            child = copy.deepcopy(node)
+            child_name = name + '__sfx'
+            while child_name in builder.sections:
+                child_name += '_'
+            child.update(_name=child_name, _parent={'__id__': node_id}, _children=[], _components=[],
+                         _active=True, _opacity=255, _color=_color(255,255,255), _trs=_trs(0,0),
+                         _eulerAngles=_vec3(0,0,0), _skewX=0, _skewY=0,
+                         _migrationOrigin={'kind':'internal','owner':name,'role':'sfx'})
+            child_id = builder.add(child)
+            for ref in list(node['_components']):
+                component = builder.objects[ref['__id__']]
+                if component['__type__'] == 'cc.SFX':
+                    component['node'] = {'__id__': child_id}
+                    child['_components'].append(ref)
+                    node['_components'].remove(ref)
+            info = builder.add({'__type__':'cc.PrefabInfo','root':{'__id__':1},'asset':{'__id__':0},
+                                'fileId':_file_id(),'sync':False})
+            child['_prefab'] = {'__id__': info}
+            node['_children'].insert(0, {'__id__': child_id})
+            node = child
+        node['_trs']['array'][7:10] = [value * scale for value in node['_trs']['array'][7:10]]
+        builder.visual_bindings.setdefault(name, {})['sfxScale'] = {
+            'sourceScale': scale, 'targetNode': node['_name'], 'mapping': 'native_node_scale'}

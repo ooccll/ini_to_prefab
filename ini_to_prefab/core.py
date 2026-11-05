@@ -1202,8 +1202,9 @@ class PrefabBuilder:
                 elif visibility.get("paintEligible") is True:
                     self.objects[node_id]["_active"]=not _bool(self.sections[name].get("LockShowAndHide"))
         self._apply_page_defaults()
-        from .transforms import apply_pivots
+        from .transforms import apply_pivots, apply_sfx_scales
         apply_pivots(self)
+        apply_sfx_scales(self)
         from .animations import add_animations
         add_animations(self)
         from .scrollbars import bind_native_scrollbars

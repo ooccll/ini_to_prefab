@@ -94,6 +94,8 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 `EventID` 按 KGUI 位定义识别鼠标交互，包括仅悬停、移入移出、移动、区域检测及滚轮的控件；这些节点生成原生 `cc.Button`，关闭默认视觉过渡。缺省、零值和仅键盘事件不加按钮，已有 Button、Toggle 等交互组件不重复添加。交互文字的 Label 与描边、阴影保留在内部显示子节点，原节点保留名称、交互矩形和源子节点，避免目标导出器将它识别为 Button 后丢失文字。`visualBindings.itemEvents` 保存原掩码、映射和未实现位；Button 只提供基础交互，未严格复刻源事件过滤，也不自动迁移右键、双击、拖拽、滚轮或旧 Lua 回调。
 
+`SFX`、`WndSFX` 的 `Scale` 映射到承载现有 `cc.SFX` 的原生节点缩放，在锚点变换后与 `PivotScaleX/Y` 相乘一次。缺省为 1，非正数按源运行时保留初始 1；无效数值记录告警。包含源子节点或鼠标交互时，仅内部特效节点缩放，避免改变其他内容和交互范围；普通叶节点直接设置自身缩放，例如 `Scale=5.300` 输出为 5.3。此映射保留静态特效缩放，不代表已迁移 Tween 动画或验证了游戏 PSS 播放效果。
+
 PivotX/Y、PivotScaleX/Y、PivotRotate 使用 Node 已有的锚点、坐标、缩放、四元数、角度和 skew 属性；转换补偿 KGUI 与 Cocos 的嵌套变换顺序，并用原生状态工具核对世界顶点。祖先矩阵退化时告警；嵌套补偿是转换时的静态结果，修改祖先变换后需要重新验证。遇到与 Pivot 冲突的 Widget 会禁用并记录原因。文本探针缺少信息时回退到源文字/字体方案，应用 FontScale 后只计算一次字号和字间距，不把未测文字清空。
 
 此前试验性 Legacy* 脚本、Yoga 依赖和脚本发布逻辑已移除。带 runtimeAssets 或非允许组件类型的旧计划在 dry-run/生成前即被拒绝，需用当前工具重新 plan/转换；不能继续使用旧暂存样例来验证当前转换结果。原生动画是数据资源，不是新组件或代码：保存到 assets/Animation/IniConverted，按内容生成路径和 UUID，元数据沿用目标工程 animation-clip 格式，随图集/字体/Prefab 一起事务发布；内容或 UUID 冲突时停止。带动画资源的输出须位于 Creator assets 内；dry-run 不写资源。不创建 Scripts 目录。

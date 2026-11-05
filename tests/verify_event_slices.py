@@ -53,8 +53,12 @@ async function verifyExport(request) {
   const sub = sprite.object.meta;
   if (!sub || sub.borderLeft !== 64 || sub.borderRight !== 64 || sub.borderTop || sub.borderBottom)
     throw Error('Exporter did not read resource borders');
+  const effect = nodes.SFX_MedalCollect_Bg;
+  const effectProps = effect && (effect.object.node || effect.object);
+  if (!effectProps || effectProps.scaleX !== 5.3 || effectProps.scaleY !== 5.3 || !effectProps.sfx)
+    throw Error('Exporter lost SFX model scale');
   return {output, nodes: Object.keys(nodes).length, eventButtons: true, eventLabel: true,
-    spriteFrame: sprite.object.spriteFrameName, borders: [64,64,0,0]};
+    spriteFrame: sprite.object.spriteFrameName, borders: [64,64,0,0], sfxScale: [5.3,5.3]};
 }
 """
 
