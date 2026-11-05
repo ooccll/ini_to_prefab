@@ -67,6 +67,14 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 **转换边界：只使用目标工程已有功能。** 不新增组件类型，不生成或发布适配脚本和额外运行时库。原有 Layout、Widget、Button、Toggle、ToggleObject、EditBox、Label、Sprite 等组件继续按源事实设置；不能等价表达的行为保留静态结果、原始约束和告警。
 
+**保留节点的单行动态居中：** 固定尺寸且 `HandleType=3、HAlign=1` 的纯文字 Handle，在最终矩形证明文字连续、单行居中，且直接父 Handle 的子项按原顺序独占一行时，使用现有 Layout 组合映射。父级改用纵向 Layout（尺寸不变、保留各子项横坐标及行距），文字 Handle 使用横向 Layout + `ResizeMode.CONTAINER`，水平锚点保持 0.5，中心和高度不变，宽度随各 Label 的实际宽度变化。独立文字节点、名称、路径和 fileId 均保留，仍分别更新原 Label；不添加容器、RichText 或脚本组件。报告的 `handle_dynamic_centering` 保留源宽度和映射边界，Label 字体重新测量的变化继续由 `layoutRefresh` 记录。
+
+此映射不换行、不自动增高；超长内容从原中心向两侧延伸，父级固定为单列。缺少最终矩形、父级多列、非连续行、Pivot/变换、显式滚动布局、初始隐藏项或不兼容文字等情况不强行套用；固定居中的 Handle 保留静态位置并报告 `handle_centering_static`。动态显隐的隐藏项占位、父容器以后改成多列及文本内换行均不在保证范围。已有 AutoSize 单行左锚点映射保持原行为。
+
+**空文字更新边界：** 目标引擎的 Label 设为 `string=""` 时保留旧宽度。业务逻辑若希望空文字不占位，需同时设置该文字节点 `active=false`，恢复非空文字时设回 `active=true`；布局会按剩余可见节点重新居中，报告记录 `emptyTextRequiresHide=true`。全部文字隐藏时 Layout 可以保留上次宽度，重新显示后继续排版。编辑器按需停止绘制时结果可能等待后续帧；运行中的连续帧会通过原生 Label 尺寸事件更新 Layout。
+
+可运行 `python tests/verify_dynamic_centering.py` 在隔离 Creator 2.4.9 工程中验证同一实例的 Label 连续更新，检查原生生命周期自动重新排版、中心和兄弟位置以及节点身份；测试持续请求普通编辑器重绘帧，不调用 Label 或 Layout 的刷新方法，空文字按上述显隐约定测试。生成的验证工程、编辑器脚本和报告仅放在 `temp/dynamic-centering/`，不发布到目标工程。
+
 **节点定位：** 转换后的普通子节点使用已有 `cc.Widget`，`alignMode` 固定为 `ON_WINDOW_RESIZE`（序列化值 `1`）。普通非文字节点默认使用 Left/Top；文字节点按旧 INI 的 `HAlign/VAlign` 映射 Anchor 和 Widget：水平左/中/右对应 `LEFT`/`HORIZONTAL_CENTER`/`RIGHT`，垂直上/中/下对应 `TOP`/`VERTICAL_CENTER`/`BOTTOM`。直接父级 `AnchorArgs` 优先于测量结果，因此父级居中的文字会保留 HorizontalCenter/VerticalCenter。根节点由 Prefab 使用方定位；Layout、ScrollView 内容、滚动条滑块和 EditBox 内部节点继续由对应原生组件控制。运行期间脚本直接修改 Position 不会触发持续对齐，应调整 Widget 偏移或在需要时显式刷新布局。转换报告的 `positioning` 字段记录每个节点的定位方式、对齐值和跳过原因。
 
 | 功能 | 当前转换方式 | 未等价部分 |

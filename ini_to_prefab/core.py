@@ -337,6 +337,8 @@ class PrefabBuilder:
             parent = cfg.get("._Parent")
             if parent in sections:
                 self.children[parent].append(name)
+        from .centered_layout import centered_layouts
+        self.centered_layouts = centered_layouts(self)
         self.objects.append({"__type__": "cc.Prefab", "_name": "", "_objFlags": 0, "_native": "",
                             "data": {"__id__": 1}, "optimizationPolicy": 0, "asyncLoadAssets": False,
                             "readonly": False})
@@ -436,6 +438,9 @@ class PrefabBuilder:
                     if height <= 0:
                         height = float(frame_data.get("height", 0))
         x, y = self._node_pos(name, parent_name, width, height)
+        centered = self.centered_layouts.get(name, {})
+        if centered.get('kind') == 'row':
+            width = centered['width']
         # Preserve each source node's own initial visibility, including windows.
         # Runtime show/hide locking is not implemented by the active flag.
         active = not _bool(cfg.get("LockShowAndHide"))
@@ -940,6 +945,14 @@ class PrefabBuilder:
         """
         typ = cfg.get("._WndType", "")
         if typ == "Handle":
+            centered = self.centered_layouts.get(name, {})
+            if centered.get('kind') == 'static':
+                return None
+            if centered.get('kind') == 'row':
+                return self._layout(name, node_id, cfg, layout_type=1, resize=1, spacing_x=0)
+            if centered.get('kind') == 'column':
+                return self._layout(name, node_id, cfg, layout_type=2, resize=0,
+                                    spacing_y=centered['spacingY'])
             handle_type = _int(cfg.get("HandleType"))
             if handle_type == 0:
                 return None
@@ -1381,6 +1394,8 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
         origin = obj.get("_migrationOrigin", {})
         if obj.get("__type__") == "cc.Node" and origin.get("kind") == "source":
             source_nodes[origin.get("section", obj.get("_name", ""))] = index
+    static_handles = {source_nodes[w['node']] for w in report.get('warnings', [])
+                      if w.get('code') == 'handle_centering_static' and w.get('node') in source_nodes}
 
     def component_types(node: dict[str, Any]) -> set[str]:
         return {objects[ref["__id__"]].get("__type__", "") for ref in node.get("_components", [])
@@ -1512,6 +1527,13 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
             if existing is not None:
                 existing["_enabled"] = False
             record.update({"mode": "component_controlled", "reason": "Direct child placement is controlled by parent cc.Layout"})
+            continue
+        if parent_id in static_handles:
+            existing = widget_component(node)
+            if existing is not None:
+                existing['_enabled'] = False
+            record.update(mode='static_handle_alignment',
+                          reason='Unrepresentable centered flow retains source child positions and anchors')
             continue
         if node_id in scroll_content_ids:
             existing = widget_component(node)
