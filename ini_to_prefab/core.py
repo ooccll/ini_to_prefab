@@ -447,6 +447,17 @@ class PrefabBuilder:
         # Preserve each source node's own initial visibility, including windows.
         # Runtime show/hide locking is not implemented by the active flag.
         active = not _bool(cfg.get("LockShowAndHide"))
+        if cfg.get('._WndType') == 'WndSFX':
+            # InitWndSFX reads normalized Alpha, multiplies by 255 and truncates;
+            # KWndSFX::SetAlpha then clamps to the byte range. Item SFX uses bytes.
+            alpha = _num(cfg.get('Alpha'), 1)
+            if not math.isfinite(alpha):
+                self.report['warnings'].append({'code': 'sfx_alpha_invalid', 'node': name,
+                                                'sourceAlpha': cfg.get('Alpha'), 'fallback': 255})
+                alpha = 1
+            opacity = int(max(0, min(1, alpha)) * 255)
+        else:
+            opacity = _int(cfg.get('Alpha'), 255)
         autosize_single_row = self._autosize_single_row_handle(name, cfg)
         if autosize_single_row:
             # Cocos positions a node by its anchor point.  The source Handle
@@ -457,8 +468,8 @@ class PrefabBuilder:
                 "_migrationOrigin":{"kind":"source","section":name},
                 "_parent": {"__id__": parent_id} if parent_id is not None else None,
                 "_children": [], "_active": active, "_components": [],
-                "_prefab": None, "_opacity": _int(cfg.get("Alpha"), 255),
-                "_color": _color(255, 255, 255, _int(cfg.get("Alpha"), 255)),
+                "_prefab": None, "_opacity": opacity,
+                "_color": _color(255, 255, 255, opacity),
                 "_contentSize": _size(width, height),
                 "_anchorPoint": _vec2(0, 0.5) if autosize_single_row else _vec2(0.5, 0.5),
                 "_trs": _trs(x, y), "_eulerAngles": _vec3(0, 0, 0), "_skewX": 0, "_skewY": 0,

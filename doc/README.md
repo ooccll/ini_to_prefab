@@ -96,6 +96,8 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 `SFX`、`WndSFX` 的 `Scale` 映射到承载现有 `cc.SFX` 的原生节点缩放，在锚点变换后与 `PivotScaleX/Y` 相乘一次。缺省为 1，非正数按源运行时保留初始 1；无效数值记录告警。包含源子节点或鼠标交互时，仅内部特效节点缩放，避免改变其他内容和交互范围；普通叶节点直接设置自身缩放，例如 `Scale=5.300` 输出为 5.3。此映射保留静态特效缩放，不代表已迁移 Tween 动画或验证了游戏 PSS 播放效果。
 
+特效透明度使用原生节点 `Opacity`：`SFX` 的 `Alpha` 为 0～255 整数，缺省 255；`WndSFX` 的 `Alpha` 为 0～1，缺省 1，转换时乘 255 后截断并限制到 0～255，例如 `0.5 → 127`、`1 → 255`。节点颜色 Alpha 与 Opacity 保持一致；内部特效显示节点保持 255，从父节点继承透明度，避免重复相乘。目标导出器保留节点 opacity 和透明度继承设置。
+
 PivotX/Y、PivotScaleX/Y、PivotRotate 使用 Node 已有的锚点、坐标、缩放、四元数、角度和 skew 属性；转换补偿 KGUI 与 Cocos 的嵌套变换顺序，并用原生状态工具核对世界顶点。祖先矩阵退化时告警；嵌套补偿是转换时的静态结果，修改祖先变换后需要重新验证。遇到与 Pivot 冲突的 Widget 会禁用并记录原因。文本探针缺少信息时回退到源文字/字体方案，应用 FontScale 后只计算一次字号和字间距，不把未测文字清空。
 
 此前试验性 Legacy* 脚本、Yoga 依赖和脚本发布逻辑已移除。带 runtimeAssets 或非允许组件类型的旧计划在 dry-run/生成前即被拒绝，需用当前工具重新 plan/转换；不能继续使用旧暂存样例来验证当前转换结果。原生动画是数据资源，不是新组件或代码：保存到 assets/Animation/IniConverted，按内容生成路径和 UUID，元数据沿用目标工程 animation-clip 格式，随图集/字体/Prefab 一起事务发布；内容或 UUID 冲突时停止。带动画资源的输出须位于 Creator assets 内；dry-run 不写资源。不创建 Scripts 目录。
