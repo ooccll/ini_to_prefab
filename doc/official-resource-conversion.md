@@ -23,6 +23,8 @@ Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil
 
 ## 帧、动画和九宫格
 
+字体沿用已有 Cocos 字体 UUID；没有同内容且元数据有效的字体时，回退到 `assets/Fonts/Base/fzht_GBK.TTF`，缺失回退资源则报错。转换只在校验包中复制选定的已有字体，不向正式工程导入字体；字号与文字样式不随字体替换重置。详细规则见 [字体与一键转换](README.md)。
+
 新图集使用正式工具输出的名称。有同名 GBK TXT 帧表时，正式工具按原图素文件名生成拼音名称，例如 `ChatPanel_EditBox_(new)beijingtiao.png`；同名冲突时由正式工具追加帧号消歧，本工具不参与命名。无 TXT 或该帧没有有效文件名时，回退为 `ChatPanel_EditBox_14.png`。帧号不压缩空帧编号。有效帧缺失、非法几何或 KTX 不完整会阻断发布。全空图集不发布，空帧仍产生空 SpriteFrame 引用。
 
 以 2026-11-05 的正式源码为准：TXT 缺行、File 为空、读取失败均回退为帧号命名；File 为空不等于空帧。正式 MD 当前“File 为空会跳过”的描述与源码不一致，本工具采用源码行为；零尺寸帧保持空引用，越界或其他有效帧缺失仍阻断发布。
@@ -89,3 +91,5 @@ python tests/verify_event_slices.py
 2026-11-05 事件按钮及共享宫格修正：完整回归 491 项通过。`temp/official-resources/562bc638eed1/verification.json` 记录 19 份 META 冷导入、重启稳定及 5 项 WebGL 像素比较（最大差为 0）；同次验证执行了交互 Handle、文字的原生按下/单击检查。`temp/newpet-creator/7ff8a1ba7dcd/verification.json` 记录 NewPet 副本的真实 Creator 导入、目标导出器结果及 Image_ClassNormal 的 200×29 三宫渲染。图片、Prefab 元数据保持稳定，已有字体 META 在副本中仅发生排版规范化。
 
 此次已正式重新生成 NewPet，重复转换报告为 `reports/publish_20261105_151503_176g0ci7/result.json`：32 组图集全部复用、无重新打包，800 处资源引用可解析，源 INI、Prefab UUID 和关键图素 UUID 保持不变。报告仍保留未迁移 Lua 业务及其他非等价行为的复核标记，不代表完整游戏逻辑已经迁移。
+
+2026-11-05 字体回退验证：完整回归 549 项通过，NewPet 发布报告为 `reports/publish_20261105_182215__6y5jwpk/result.json`。缺少匹配 Cocos 资源的 `fzxk.ttf` 回退到 Base 方正黑体，41 个 Label 均使用有效字体资源；32 组图集全部复用、806 处引用可解析，正式 Fonts 目录 35 个文件的内容及 META 哈希均不变。`temp/newpet-creator/f13bfaf30219/verification.json` 记录真实 Creator 导入和目标导出器验证，包含独立的缺失字体样例：中文文本使用方正黑体 UUID、24px 字号及原描边/阴影，Creator 生成有效文字渲染数据。校验样例及所需字体副本仅在临时目录中，未向正式工程导入字体。

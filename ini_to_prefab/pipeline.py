@@ -112,6 +112,12 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         save('visual-assets', visual)
         report['resourceCache'] = visual.get('cacheSummary', {})
         report['resourceWarnings'] = visual.get('warnings', [])
+        report['fontMappings'] = [
+            {k: v for k, v in record.items() if k != 'stagedPath'}
+            for record in visual.get('fonts', {}).values()
+        ]
+        if visual.get('fallbackFont'):
+            report['fallbackFont'] = {k: v for k, v in visual['fallbackFont'].items() if k != 'stagedPath'}
         report['sourceFrameCount'] = len(visual.get('sourceFrames', []))
         if visual.get('gameIndex'):
             report['gameIndex'] = visual['gameIndex']
@@ -167,6 +173,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             record['uuid'] for record in visual.get('fonts', {}).values()
             if record.get('publish') is False and record.get('uuid')
         }
+        if visual.get('fallbackFont', {}).get('uuid'):
+            external_font_uuids.add(visual['fallbackFont']['uuid'])
         unresolved = [r for r in references.get('refs', [])
                       if r.get('asset') == '(未找到)' and r.get('uuid') not in ({SPRITE_MATERIAL_UUID} | external_font_uuids)]
         external = [r for r in references.get('refs', []) if r.get('uuid') in external_font_uuids]
@@ -276,7 +284,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         result = _convert_package(ini, out_root=task / 'package', **kwargs)
         report.update({k: v for k, v in result.report.items() if k in
                        {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications',
-                        'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'visualStateCoverage', 'resourceCache', 'layoutRefresh', 'sourceFrameCount', 'gameIndex'}})
+                        'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'visualStateCoverage', 'resourceCache', 'layoutRefresh', 'sourceFrameCount', 'gameIndex', 'fontMappings', 'fallbackFont'}})
         if not result.ok:
             raise RuntimeError(result.report.get('error', 'Conversion failed'))
         if result.report.get('resourceReferences', {}).get('unresolved'):
@@ -291,20 +299,12 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         publication.add(result.prefab_path, final_prefab)
         publication.add(Path(str(result.prefab_path)+'.meta'), Path(str(final_prefab)+'.meta'))
         staged_assets = task / 'package/project/assets'
-        skipped_font_files = {
-            Path(record['stagedPath']).resolve()
-            for record in visual.get('fonts', {}).values()
-            if record.get('publish') is False and record.get('stagedPath')
-        }
-        skipped_font_files.update(Path(str(path) + '.meta') for path in tuple(skipped_font_files))
-        for sub, target_root in [(atlas_asset_subdir, atlas_output_root), (Path('Fonts'), fonts),
+        for sub, target_root in [(atlas_asset_subdir, atlas_output_root),
                                  (Path('Animation/IniConverted'), assets / 'Animation/IniConverted')]:
             source_root = staged_assets / sub
             if source_root.exists():
                 for source in source_root.rglob('*'):
                     if source.is_file():
-                        if sub == Path('Fonts') and source.resolve() in skipped_font_files:
-                            continue
                         if sub == Path('Animation/IniConverted'):
                             from .animations import preserve_clip
                             preserve_clip(source, target_root / source.relative_to(source_root))

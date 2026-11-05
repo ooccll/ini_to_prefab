@@ -77,7 +77,8 @@ def main():
         if name != 'Root': cfg['._Parent'] = 'Root'
     facts = {'nodes': {}}
     manifest = visual.prepare_visual_assets([{'sections': sections, 'visual': facts}], client,
-        out / 'old', project / 'assets', work_root=out / 'work')
+        out / 'old', project / 'assets', work_root=out / 'work',
+        imported_font_root=game.parent / 'tools/CocosCreator/project/assets/Fonts')
     assert not manifest['unknowns'], manifest['unknowns']
     write_json(out / 'visual-assets.json', manifest)
     from ini_to_prefab.frame_mapping import read_frame_mapping

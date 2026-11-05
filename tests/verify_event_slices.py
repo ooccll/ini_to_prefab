@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from ini_to_prefab.toolkit import read_json, write_json, call_json, sha256
 from verify_atlas_parity import CREATOR, REFERENCE, RENDER_MAIN, RENDER_SCENE
+from font_fallback_oracle import prepare_probe, SCENE as FONT_SCENE
 
 GAME = Path('G:/HD/sword3-products')
 ASSETS = GAME / 'tools/CocosCreator/project/assets'
@@ -57,8 +58,9 @@ async function verifyExport(request) {
   const effectProps = effect && (effect.object.node || effect.object);
   if (!effectProps || effectProps.scaleX !== 5.3 || effectProps.scaleY !== 5.3 || !effectProps.sfx)
     throw Error('Exporter lost SFX model scale');
+  const fontFallback = await verifyFontFallback(request, parse, uuidmap);
   return {output, nodes: Object.keys(nodes).length, eventButtons: true, eventLabel: true,
-    spriteFrame: sprite.object.spriteFrameName, borders: [64,64,0,0], sfxScale: [5.3,5.3]};
+    spriteFrame: sprite.object.spriteFrameName, borders: [64,64,0,0], sfxScale: [5.3,5.3], fontFallback};
 }
 """
 
@@ -99,6 +101,7 @@ def main():
     frame_meta = read_json(project / 'assets/UIAtlas2/dx/UItimate/UICommon/Button_Paper.plist.meta')
     frame_name = 'UItimate_UICommon_Button_Paper_zhizhiyeqianxia1_0.png'
     frame_uuid = frame_meta['subMetas'][frame_name]['uuid']
+    font_probe = prepare_probe(out, project, ASSETS/'Fonts')
     before = {p: sha256(p) for p in (project / 'assets').rglob('*.meta') if p.name != 'Main.fire.meta'}
     before_values = {p: read_json(p) for p in before}
     write_json(project / 'oracle-actions.json', [])
@@ -111,12 +114,12 @@ def main():
     write_json(package / 'package.json', config)
     (package / 'main.js').write_text(RENDER_MAIN, encoding='utf-8')
     scene = RENDER_SCENE.replace('.some(value => value !== 3)', '.some((value,i) => value !== [64,64,0,0][i])')
-    scene = scene.replace('async function render(request) {', EXPORT_SCENE + '\nasync function render(request) {\n  const exported = await verifyExport(request);')
+    scene = scene.replace('async function render(request) {', EXPORT_SCENE + FONT_SCENE + '\nasync function render(request) {\n  const exported = await verifyExport(request);')
     scene = scene.replace('return {mode: request.mode,', 'return {exported, mode: request.mode,')
     (package / 'scene-script.js').write_text(scene, encoding='utf-8')
     write_json(project / 'render-requests.json', [{'uuid': frame_uuid, 'mode': 'sliced', 'width': 200,
         'height': 29, 'output': str(out / 'ClassNormal.rgba'), 'source': str(target),
-        'exporter': str(EXPORTER), 'frameName': frame_name, 'exportOutput': str(out / 'export')}])
+        'exporter': str(EXPORTER), 'frameName': frame_name, 'exportOutput': str(out / 'export'), 'fontProbe':font_probe}])
     env = dict(os.environ); env.pop('ELECTRON_RUN_AS_NODE', None)
     startup = subprocess.STARTUPINFO(); startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW; startup.wShowWindow = 0
     with (out / 'export-render.log').open('wb') as log:

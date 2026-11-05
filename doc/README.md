@@ -16,7 +16,9 @@
 - 图集：`G:/HD/sword3-products/client/mui/UIAtlas2/dx`
 - 字体：由 Prefab 所属 Creator 工程的 `assets/Fonts` 确定，复用已有字体与 UUID。
 
-一键发布遇到源字体文件名为 `fzht_GBK.TTF`（大小写不敏感）时，直接绑定现有的 `tools/CocosCreator/project/assets/Fonts/Base/fzht_GBK.TTF` 及其 `.meta` UUID。该字体只在临时转换包中复制用于渲染校验，不会再次发布到最终工程；字体文件、`.meta` 或 UUID 缺失/无效时会直接终止转换。其它字体和独立 `--out-root` 结果包沿用原有复制与 UUID 复用逻辑。
+字体只复用目标工程现有资源，不自动导入源字体。先按字体文件内容匹配 `assets/Fonts` 中具有有效 `.meta` UUID 的 TTF/OTF；同名但内容不同不算匹配。找不到匹配、源文件缺失或字体方案没有有效路径时，统一引用 `assets/Fonts/Base/fzht_GBK.TTF` 的 UUID；源字体本身是方正黑体时也固定使用这个 Base 资源。需要回退时，该文件、`.meta`、UUID 或字体 importer 缺失/无效会终止转换，不改用系统 Arial。多个匹配副本按路径排序确定复用对象，已有旧字体副本不自动清理。
+
+字号、FontScale、字间距、颜色、描边、阴影和文本保持源方案。字体替换可能改变文字宽度，差异继续保留在布局/视觉报告中。校验包仅复制选定的 Cocos 已有字体用于渲染和引用检查，多个源字体回退到同一个 Base 资源时只暂存一次；正式发布不会新增、覆盖或删除字体及 `.meta`。`visual-assets.json` 的 `fontPolicy=existing-or-fzht`、`fonts`、`fallbackFont`、`fontStyles` 记录绑定结果，最终报告的 `fontMappings` 和 `fallbackFont` 保留复用/回退原因；`font_fallback_to_fzht` 是非阻断告警。
 
 Prefab 直接写到 `<Prefab 输出目录>/<界面名>.prefab`。图集保留原有相对目录，输出 PNG、PLIST、JSON、KTX 及配套 meta。选定的图集输出目录必须是 Creator `assets/UIAtlas2` 下的子目录；默认子目录为 `dx`。工具按解析后的真实路径校验。正式图集还必须位于当前客户端 `mui/UIAtlas2`，并由工程 `Tools/SpriteNameToFile/SpriteNameToFile.ini` 的原扫描目录覆盖，以生成游戏索引；当前 HD 工程通过目录链接连接 `assets/UIAtlas2` 的用法继续有效，工具不改动链接。GUI 路径和保留层级选项保存在工具根目录 `gui-settings.json`，下次启动自动恢复；配置损坏会提示并使用默认值。
 
@@ -55,7 +57,7 @@ python -m ini_to_prefab.cli plan --audit '<run>/audit.json' --client-root '<clie
 python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project/assets/Prefab/Screen.prefab' --report '<run>/result.json' --dry-run
 ```
 
-检查计划后去掉 --dry-run 生成候选。没有结构简化时省略 --decisions。--imported-font-root 可选；仅在源字体字节完全一致时复用该目录中的既有 UUID，否则按源字体身份暂存导入。资源准备是明确的写入步骤；audit 与 plan 保持只读，报告写入调用方指定位置。
+检查计划后去掉 --dry-run 生成候选。没有结构简化时省略 --decisions。`--imported-font-root` 指定已有 Cocos 字体目录；未指定时从客户端对应的 `tools/CocosCreator/project/assets/Fonts` 查找。一键正式发布始终使用 Prefab 所属工程的 `assets/Fonts`。分阶段和独立结果包也遵循“同内容复用，否则方正黑体”的规则，仅暂存所选已有字体，不再复制不匹配的源字体。资源准备是明确的写入步骤；audit 与 plan 保持只读，报告写入调用方指定位置。
 
 **中间报告存储：** `audit.json` 的 `layout`、`plan.json` 和生成报告的 `layoutContract` 使用共享文件引用，包含 `format: gzip-json-v1`、相对路径及压缩文件 SHA-256。完整布局证据保存为同目录的 `layout-<sha256>.json.gz`，使用紧凑 UTF-8 JSON 和 gzip 一级压缩，按快照分块编码；一键任务内只编码一次。小报告仍使用缩进 JSON，资源 JSON、Creator `.meta` 和发布日志格式不变。
 

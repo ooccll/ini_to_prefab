@@ -639,8 +639,12 @@ class PrefabBuilder:
         metadata=self.visual_facts["nodes"].get(name,{}).get("text",{}) if self.visual_facts and use_visual else {}
         text = metadata['resolved'] if cfg.get('._WndType')=='Text' and 'resolved' in metadata else self._text_value(cfg, '$Text')
         from .visual import path_key
-        font_record=self.visual_assets["fonts"].get(path_key(metadata["fontPath"])) if metadata.get("fontPath") else None
-        target_font=font_record["uuid"] if font_record else self.font_uuid
+        font_record=self.visual_assets.get("fonts",{}).get(path_key(metadata["fontPath"])) if metadata.get("fontPath") else None
+        fallback_font=self.visual_assets.get('fallbackFont',{})
+        style = self.visual_assets.get('fontStyles', {}).get(cfg.get('FontScheme', '0'), {})
+        target_font=font_record["uuid"] if font_record else (style.get('fontUuid') or self.font_uuid or fallback_font.get('uuid'))
+        if not target_font and self.visual_assets.get('fontPolicy') == 'existing-or-fzht':
+            raise ValueError(f'font_mapping_unresolved: {name}: 缺少有效 Cocos 字体或 fzht_GBK.TTF')
         source_text_metadata = bool(metadata)
         if not metadata:
             style = self.visual_assets.get('fontStyles', {}).get(cfg.get('FontScheme', '0'), {})
@@ -666,7 +670,7 @@ class PrefabBuilder:
         if target_font is None and scheme not in self._unresolved_fonts:
             self._unresolved_fonts.add(scheme)
             self.report["warnings"].append({"code": "font_mapping_unresolved", "fontScheme": scheme,
-                                            "fallback": "system Arial for candidate preview only"})
+                                            "fallback": "no valid Cocos font or fzht_GBK.TTF"})
         obj = {"__type__": "cc.Label", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
                 "_enabled": True, "_materials": [{"__uuid__": SPRITE_MATERIAL_UUID}], "_srcBlendFactor": 770,
                 "_dstBlendFactor": 771, "_string": text, "_N$string": text,

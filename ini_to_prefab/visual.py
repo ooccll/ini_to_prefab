@@ -6,7 +6,6 @@ import plistlib
 import re
 import shutil
 import subprocess
-import uuid
 from pathlib import Path
 
 from .toolkit import call_json,read_json,sha256,tool,write_json
@@ -24,10 +23,6 @@ def normalize_atlas_asset_subdir(value: str | Path | None = None) -> Path:
     if any(part in {'.', '..'} for part in path.parts):
         raise ValueError('Atlas staging directory must not contain path traversal')
     return path
-
-
-SHARED_FZHT_FONT_NAME = 'fzht_gbk.ttf'
-SHARED_FZHT_FONT_RELATIVE = Path('Base/fzht_GBK.TTF')
 
 
 def path_key(path: str | Path) -> str:
@@ -144,56 +139,12 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                 effective=dict(cfg,Image=raw,Frame=str(resource['selectedFrame']))
             if raw:
                 images.setdefault(raw,[]).append((name,effective,fact))
-    imported={}
-    if imported_font_root:
-        for p in imported_font_root.rglob('*'):
-            if p.is_file() and p.suffix.lower() in {'.ttf','.otf'} and Path(str(p)+'.meta').is_file():
-                imported.setdefault(sha256(p),(p,read_json(Path(str(p)+'.meta'))))
+    from .fonts import ExistingFonts
+    font_root = imported_font_root or (project_root or client.parent / 'tools/CocosCreator/project') / 'assets/Fonts'
+    font_resolver = ExistingFonts(font_root, assets_root, manifest, publication)
+    manifest['fontPolicy'] = 'existing-or-fzht'
     for src in sorted(font_paths):
-        if not src.is_file():manifest['unknowns'].append({'code':'font_source_missing','path':str(src)});continue
-        digest=sha256(src)
-        direct_existing = None
-        direct_meta = None
-        # Final publication reuses the shared Creator font instead of selecting a
-        # same-content generated copy (for example 204..._fzht_GBK.ttf).
-        if publication and src.name.casefold() == SHARED_FZHT_FONT_NAME:
-            if not imported_font_root:
-                raise ValueError('最终发布模式缺少 Creator 字体目录，无法复用方正黑体')
-            direct_existing = (imported_font_root / SHARED_FZHT_FONT_RELATIVE).resolve()
-            direct_meta_path = Path(str(direct_existing) + '.meta')
-            if not direct_existing.is_file():
-                raise FileNotFoundError(f'方正黑体资源不存在: {direct_existing}')
-            if not direct_meta_path.is_file():
-                raise FileNotFoundError(f'方正黑体元数据不存在: {direct_meta_path}')
-            direct_meta = read_json(direct_meta_path)
-            try:
-                uuid.UUID(str(direct_meta.get('uuid')))
-            except (ValueError, TypeError, AttributeError) as exc:
-                raise ValueError(f'方正黑体元数据 UUID 无效: {direct_meta_path}') from exc
-            publication.watch(direct_existing)
-            publication.watch(direct_meta_path)
-        matched=imported.get(digest) if direct_existing is None else (direct_existing, direct_meta)
-        font_identity=src.relative_to(client).as_posix().casefold()
-        stable_prefix=uuid.uuid5(uuid.NAMESPACE_URL,font_identity).hex[:12]
-        relative_font = matched[0].relative_to(imported_font_root) if matched else Path(f'{stable_prefix}_{src.name}')
-        target=assets_root/'Fonts'/relative_font
-        existing_font = imported_font_root / relative_font if imported_font_root else None
-        if publication and existing_font:
-            publication.watch(existing_font); publication.watch(Path(str(existing_font)+'.meta'))
-        target.parent.mkdir(parents=True,exist_ok=True)
-        if target.exists():raise FileExistsError(target)
-        shutil.copy2(src,target)
-        meta=copy.deepcopy(matched[1]) if matched else {'ver':'1.1.2','uuid':str(uuid.uuid5(uuid.NAMESPACE_URL,'legacy-font/'+font_identity)), 'importer':'ttf-font','subMetas':{}}
-        if not matched and existing_font and Path(str(existing_font)+'.meta').is_file():
-            meta = read_json(Path(str(existing_font)+'.meta'))
-            if not meta.get('uuid'): raise ValueError(f'Invalid existing font identity: {existing_font}')
-        write_json(Path(str(target)+'.meta'),meta)
-        record={'uuid':meta['uuid'],'path':str(direct_existing or target),'source':str(src),
-            'sourceIdentity':font_identity,'sourceSha256':digest,'reusedImportedUuid':bool(matched)}
-        if direct_existing is not None:
-            record.update({'publish':False,'stagedPath':str(target),'existingPath':str(direct_existing)})
-        manifest['fonts'][path_key(src)]=record
-        manifest['inputs'].append({'path':str(src),'sha256':digest})
+        font_resolver.resolve(src, client)
     from .creator_atlas import IdentityStore, folder_meta, write_meta, parse_numbers
     from .toolkit import PROJECT_ROOT
     from .atlas import frame_catalog
@@ -444,6 +395,8 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         for cfg in audit['sections'].values():
             for key in ('FontScheme','PlaceholderFontScheme','NormalFont','MouseOverFont','MouseDownFont','DisableFont','UncheckFont','CheckFont'):
                 if cfg.get(key):used_schemes.add(cfg[key])
+            if cfg.get('._WndType') == 'Text' or cfg.get('$Text') or cfg.get('._WndType') == 'WndEdit':
+                used_schemes.add(cfg.get('FontScheme','0'))
             if cfg.get('._WndType') == 'WndEdit': used_schemes.add(cfg.get('PlaceholderFontScheme','0'))
     manifest['fontStyles']={}
     for key in sorted(used_schemes):
@@ -452,6 +405,11 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         raw_font=definition.get('File')
         source=source_asset(client,raw_font) if raw_font else None
         mapping=manifest['fonts'].get(path_key(source)) if source else None
+        if mapping is None:
+            mapping=font_resolver.resolve(source, client) if source else font_resolver.fallback()
+            if source is None:
+                manifest['warnings'].append({'code': 'font_fallback_to_fzht', 'fontScheme': key,
+                    'reason': 'source_font_mapping_missing', 'fallback': mapping['path'], 'uuid': mapping['uuid']})
         manifest['fontStyles'][key]={'fontUuid':mapping['uuid'] if mapping else None,
             'fontPath':str(source) if source else None,
             'fontScale':max(0,float(scheme.get('FontScale','1'))),
