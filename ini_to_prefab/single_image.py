@@ -36,7 +36,7 @@ def image_meta(base: Path, width: int, height: int, old: dict) -> dict:
     texture['type'] = 'sprite'
     sub = atlas['subMetas'][name]
     sub.pop('spriteType', None)  # Texture importer omits the atlas-only default.
-    sub.update(trimType='custom', borderLeft=0, borderRight=0, borderTop=0, borderBottom=0)
+    sub.update(trimType='custom')
     texture['subMetas'] = {name: sub}
     return texture
 
@@ -56,7 +56,7 @@ def validate(base: Path) -> dict:
 
 
 def prepare(source: Path, dest: Path, client: Path, work: Path, *, existing: Path | None = None,
-            cache: Path | None = None, identities=None, publication=None) -> dict:
+            cache: Path | None = None, identities=None, publication=None, image_types=()) -> dict:
     fp = fingerprint(source, client)
     watched = [source]
     if source.suffix.lower() == '.tga':
@@ -106,6 +106,8 @@ def prepare(source: Path, dest: Path, client: Path, work: Path, *, existing: Pat
     if not identities and existing and asset_file(existing, '.png.meta').is_file():
         old = read_json(asset_file(existing, '.png.meta'))
     meta = image_meta(dest, width, height, old)
+    from .resource_slices import apply_frame_slices
+    apply_frame_slices(meta['subMetas'][dest.name], image_types)
     dest.parent.mkdir(parents=True, exist_ok=True)
     for suffix in SUFFIXES:
         if asset_file(dest, suffix).exists(): raise FileExistsError(asset_file(dest, suffix))
@@ -128,11 +130,9 @@ def prepare(source: Path, dest: Path, client: Path, work: Path, *, existing: Pat
 
 
 def resolve(base: Path, image_type: int) -> dict:
-    from .creator_atlas import embedded_frame
     meta = validate(base)
     sub = meta['subMetas'][base.name]
     result = {'uuid': sub['uuid'], 'atlas_uuid': None, 'texture_uuid': meta['uuid'],
-              'path': str(asset_file(base, '.png')), 'width': sub['rawWidth'], 'height': sub['rawHeight']}
-    if image_type in {10, 11, 12, 17, 18, 19}:
-        result['embeddedFrame'] = embedded_frame(base.name, sub, image_type)
+              'path': str(asset_file(base, '.png')), 'width': sub['rawWidth'], 'height': sub['rawHeight'],
+              'borders': [sub.get('border' + side, 0) for side in ('Left', 'Right', 'Top', 'Bottom')]}
     return result

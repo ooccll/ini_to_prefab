@@ -273,7 +273,10 @@ def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Pat
         if prepared_entries is not None:
             # Only official frame names/fields and the animation record survive.
             originals = {entry['name']: entry for entry in prepared_entries if entry.get('name') != 'animates'}
-            entries = [copy.deepcopy(originals[entry['name']]) for entry in entries]
+            # Geometry/animation/frame IDs remain official. The shared META owns
+            # the center rectangle, including changes on a packed cache hit.
+            entries = [dict(copy.deepcopy(originals[entry['name']]), centerRect=entry['centerRect'])
+                       if 'centerRect' in entry else copy.deepcopy(originals[entry['name']]) for entry in entries]
             animations = [entry for entry in prepared_entries if entry.get('name') == 'animates']
             if len(animations) != 1:
                 raise ValueError('Official atlas JSON must have one animates record')

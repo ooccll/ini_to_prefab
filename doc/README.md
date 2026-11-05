@@ -90,7 +90,9 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 生成报告及一键结果中的 `layoutRefresh` 比较序列化图与 `prefab_render` 刷新后的宽、高、X、Y，逐节点记录变化；固定尺寸不代表 Layout 不会重排子节点。隐藏分支标记 skipped，静态几何相同不代表游戏交互通过。发现变化保留候选并标记 needs_review；检查执行失败阻止一键发布。
 
-图片模式 1–4 映射为原生 Sprite Filled，按源 ImagePercent/AnimatePercent 设置裁切方向和比例；7/8/9 的翻转及 6 的弧度旋转只作用于内部 Sprite 渲染节点，源子节点与点击区域不跟随图片变换。按钮的绘制区域使用未裁切尺寸，避免对已裁切/变换的 paintRect 再处理一次。径向计时、模糊和过小九宫目标仍报告差异，不更改共享图集边距来掩盖问题。
+图片模式 1–4 映射为原生 Sprite Filled，按源 ImagePercent/AnimatePercent 设置裁切方向和比例；7/8/9 的翻转及 6 的弧度旋转只作用于内部 Sprite 渲染节点，源子节点与点击区域不跟随图片变换。按钮的绘制区域使用未裁切尺寸，避免对已裁切/变换的 paintRect 再处理一次。径向计时、模糊和过小九宫目标仍报告差异，不缩小共享边距来掩盖过小目标问题。
+
+`EventID` 按 KGUI 位定义识别鼠标交互，包括仅悬停、移入移出、移动、区域检测及滚轮的控件；这些节点生成原生 `cc.Button`，关闭默认视觉过渡。缺省、零值和仅键盘事件不加按钮，已有 Button、Toggle 等交互组件不重复添加。交互文字的 Label 与描边、阴影保留在内部显示子节点，原节点保留名称、交互矩形和源子节点，避免目标导出器将它识别为 Button 后丢失文字。`visualBindings.itemEvents` 保存原掩码、映射和未实现位；Button 只提供基础交互，未严格复刻源事件过滤，也不自动迁移右键、双击、拖拽、滚轮或旧 Lua 回调。
 
 PivotX/Y、PivotScaleX/Y、PivotRotate 使用 Node 已有的锚点、坐标、缩放、四元数、角度和 skew 属性；转换补偿 KGUI 与 Cocos 的嵌套变换顺序，并用原生状态工具核对世界顶点。祖先矩阵退化时告警；嵌套补偿是转换时的静态结果，修改祖先变换后需要重新验证。遇到与 Pivot 冲突的 Widget 会禁用并记录原因。文本探针缺少信息时回退到源文字/字体方案，应用 FontScale 后只计算一次字号和字间距，不把未测文字清空。
 
@@ -117,7 +119,7 @@ UITex 通过正式工具生成 PNG、PLIST、含 `animates` 的游戏 JSON、AST
 
 PLIST 的 `textureFileName` / `realTextureFileName` 必须指向最终 PNG 文件名，图集及所有 SpriteFrame 的 `rawTextureUuid` 必须匹配 `.png.meta`。`prepare-visual` 在暂存副本校验和修复关联并保留 UUID；`plan` 拒绝引用纹理关联损坏的帧。图片能预览不能替代此项检查。图集的 8 个文件、单图的 2 个文件分别参与计划哈希校验。
 
-图集打包参数和帧名由正式 UITexToAtlas 决定；`src-root` 固定为 `client/ui/Image`。新版正式工具优先使用同名 TXT 帧表的拼音名称，并在 JSON 的 `frame` 字段记录原帧号；本工具按该字段映射普通图片、按钮、动画和九宫格，不从名称尾部猜帧号，不改名、不添加 `__slice…`。TXT 新增、修改、删除会使图集缓存失效，转换按帧号保留 UUID。TXT 空 File、缺行或读取失败时遵循源码回退为数字名称。九宫格仍用同名内嵌原生 SpriteFrame 表达边距。旧工具切片别名会在重新转换时清除，曾引用它们的界面需重新转换。具体接口、缓存和验证方式见 [正式图集与单图转换](official-resource-conversion.md)。
+图集打包参数和帧名由正式 UITexToAtlas 决定；`src-root` 固定为 `client/ui/Image`。新版正式工具优先使用同名 TXT 帧表的拼音名称，并在 JSON 的 `frame` 字段记录原帧号；本工具按该字段映射普通图片、按钮、动画和九宫格，不从名称尾部猜帧号，不改名、不添加 `__slice…`。TXT 新增、修改、删除会使图集缓存失效，转换按帧号保留 UUID。TXT 空 File、缺行或读取失败时遵循源码回退为数字名称。宫格边距写入共享 SpriteFrame 资源，Prefab 和动画通过 UUID 引用；同一帧的不同宫格要求统一合并为九宫。旧工具切片别名会在重新转换时清除，曾引用它们的界面需重新转换。具体接口、缓存和验证方式见 [正式图集与单图转换](official-resource-conversion.md)。
 
 正式发布将源切图保存到所属 Creator 工程的 `UIAtlas2/<图集相对路径>/`。资源就位后，在临时工作目录运行原 `SpriteNameToFile.exe`，原配置全部扫描目录与顺序继续使用，原配置不修改；生成并校验全局 `UISpriteNameToFileTab.lua` 后才发布 Prefab。索引超时为 120 秒，失败整组回滚。独立结果包和 `prepare-visual` 只生成包内切图及资源，不更新正式游戏目录或索引。损坏 META 原文备份位于 `state/atlas-meta-backup/`，身份记录位于 `state/atlas-identities/`。
 

@@ -87,7 +87,8 @@ def test_official_atlas_sparse_frames_animations_and_slices(installed, tmp_path)
     options = ConversionOptions(source, tmp_path / 'assets/Prefab', installed,
                                 tmp_path / 'assets/UIAtlas2/dx', work_root=tmp_path / 'work').resolve()
     report = {'warnings': [], 'errors': [], 'resources': []}
-    prepare_atlases(options, {'a': {'Image': 'ui/Image/Panel/Frames.UITex'}}, report)
+    prepare_atlases(options, {'a': {'._WndType': 'Animate', 'Image': 'ui/Image/Panel/Frames.UITex',
+                                  'Group': '0', 'ImageType': '11'}}, report)
     assert not report['warnings'], report
     base = options.atlas_root / 'Panel/Frames'
     meta = check_texture_links(base)
@@ -100,12 +101,11 @@ def test_official_atlas_sparse_frames_animations_and_slices(installed, tmp_path)
     assert all(p.parent.parts[-2:] == ('Frames_slices', 'Frames') for p in cuts)
     assert AtlasResolver(options, report).resolve('ui/Image/Panel/Frames.UITex', 2)['uuid'] == meta['subMetas']['Panel_Frames_2.png']['uuid']
     resolver = AtlasResolver(options, report)
-    for image_type, borders in [(10, [2, 1, 2, 1]), (11, [2, 0, 2, 0]), (12, [0, 1, 0, 1])]:
-        frame = resolver.resolve('ui/Image/Panel/Frames.UITex', 2, image_type)['embeddedFrame']['content']
-        sub = meta['subMetas']['Panel_Frames_2.png']
-        assert frame['name'] == 'Panel_Frames_2.png'
-        assert frame['capInsets'] == borders
-        assert frame['rect'] == [sub['trimX'], sub['trimY'], 6, 3]
+    sub = meta['subMetas']['Panel_Frames_2.png']
+    assert [sub[k] for k in ('borderLeft', 'borderRight', 'borderTop', 'borderBottom')] == [2, 2, 0, 0]
+    for image_type in (10, 11, 12):
+        frame = resolver.resolve('ui/Image/Panel/Frames.UITex', 2, image_type)
+        assert frame['uuid'] == sub['uuid'] and 'embeddedFrame' not in frame
     from ini_to_prefab.animations import materialize_clips, clip_dependencies
     sections = {'Root': {'._WndType': 'WndFrame'}, 'Animated': {
         '._WndType': 'Animate', '._Parent': 'Root', 'Image': 'ui/Image/Panel/Frames.UITex',
@@ -120,16 +120,17 @@ def test_official_atlas_sparse_frames_animations_and_slices(installed, tmp_path)
     refs = toolkit.call_json('prefab_tool', 'uuid', prefab, '--resolve')['refs']
     assert clip_dependencies(prefab, refs)['ok']
     values = builder.animation_assets[0]['data']['curveData']['comps']['cc.Sprite']['spriteFrame']
-    assert [f['value']['content']['name'] for f in values] == ['Panel_Frames_0.png', 'Panel_Frames_2.png', 'Panel_Frames_0.png']
-    texture_meta = asset_file(base, '.png.meta')
+    assert [f['value'] for f in values] == [{'__uuid__': meta['subMetas'][f'Panel_Frames_{i}.png']['uuid']}
+                                           for i in (0, 2, 0)]
+    texture_meta = asset_file(base, '.plist.meta')
     original = texture_meta.read_bytes()
-    texture = read_json(texture_meta); texture['uuid'] = 'missing-texture-for-test'
+    texture = read_json(texture_meta); texture['subMetas']['Panel_Frames_2.png']['uuid'] = 'missing-frame-for-test'
     write_json(texture_meta, texture)
     assert not clip_dependencies(prefab, refs)['ok']
     texture_meta.write_bytes(original)
     from ini_to_prefab.validation import render_prefab
     rendered = render_prefab(prefab, tmp_path / 'atlas-preview.png', (100, 100))
-    assert rendered['nativeSpriteFramePreview']['frames'] == 1
+    assert rendered.get('nativeSpriteFramePreview', {}).get('frames', 0) == 0
     assert rendered.get('missingSpriteFrames', 0) == 0
 
 
@@ -170,7 +171,7 @@ def test_single_cache_cfg_changes_and_rollback(installed, tmp_path, monkeypatch)
     assert after['subMetas']['Background']['uuid'] == identity['subMetas']['Background']['uuid']
 
 
-def test_visual_single_has_no_atlas_index_and_embeds_native_slices(installed, tmp_path, monkeypatch):
+def test_visual_single_has_no_atlas_index_and_references_shared_slices(installed, tmp_path, monkeypatch):
     source = make_tga(installed)
     monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
     sections = {'Root': {'._WndType': 'WndFrame', 'Width': '200', 'Height': '100'},
@@ -187,11 +188,13 @@ def test_visual_single_has_no_atlas_index_and_embeds_native_slices(installed, tm
     report = {'warnings': [], 'errors': []}
     b = PrefabBuilder('Root', sections, report, AtlasResolver(options, report), visual_assets=manifest, visual_facts=facts)
     objects = b.build()
-    frames = [o['_spriteFrame']['content'] for o in objects if o.get('__type__') == 'cc.Sprite']
-    assert {tuple(f['capInsets']) for f in frames} == {(4, 2, 4, 2), (4, 0, 4, 0)}
+    meta = single_image.validate(Path(manifest['atlasAssetRoot']) / 'Panel/Background')
+    frame = meta['subMetas']['Background']
+    assert [frame[k] for k in ('borderLeft', 'borderRight', 'borderTop', 'borderBottom')] == [4, 4, 2, 2]
+    assert all(o['_spriteFrame'] == {'__uuid__': frame['uuid']} for o in objects if o.get('__type__') == 'cc.Sprite')
     assert all(o['_atlas'] is None for o in objects if o.get('__type__') == 'cc.Sprite')
     button = next(o for o in objects if o.get('__type__') == 'cc.Button')
-    assert button['_N$normalSprite']['__type__'] == 'cc.SpriteFrame'
+    assert button['_N$normalSprite'] == {'__uuid__': frame['uuid']}
     from ini_to_prefab.planning import symbolic_plan
     plan = symbolic_plan(objects, 'test/single')
     target = tmp_path / 'assets/Prefab/Single.prefab'
@@ -201,7 +204,7 @@ def test_visual_single_has_no_atlas_index_and_embeds_native_slices(installed, tm
     before = {p: p.read_bytes() for p in (tmp_path / 'assets').rglob('*') if p.is_file()}
     from ini_to_prefab.validation import render_prefab
     rendered = render_prefab(target, tmp_path / 'preview.png', (200, 100))
-    assert rendered['nativeSpriteFramePreview']['frames'] >= 2
+    assert rendered.get('nativeSpriteFramePreview', {}).get('frames', 0) == 0
     assert rendered.get('missingSpriteFrames', 0) == 0
     with Image.open(tmp_path / 'preview.png') as preview:
         assert preview.getchannel('A').getextrema()[1] > 0

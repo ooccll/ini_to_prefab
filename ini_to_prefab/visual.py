@@ -236,6 +236,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                 manifest['outputs'].append({'path': str(folder_output), 'sha256': sha256(folder_output)})
             folder = folder.parent
     for raw, uses in images.items():
+        from .resource_slices import slice_requirements, apply_atlas_slices
         source = source_asset(client, raw)
         relative = Path(re.sub(r'^ui[/\\]image[/\\]', '', raw, flags=re.I).replace('\\', '/')).with_suffix('')
         base = atlas_root / relative
@@ -244,7 +245,8 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         cache = cache_file(state_root, existing) if existing else None
         if source.suffix.lower() in IMAGE_EXTENSIONS:
             record = prepare_image(source, dest, client, work_root or assets_root.parent,
-                                   existing=existing, cache=cache, identities=identities, publication=publication)
+                                   existing=existing, cache=cache, identities=identities, publication=publication,
+                                   image_types=slice_requirements(uses, direct=True).get(0, ()))
             record['rawPath'] = raw
             manifest['images'][path_key(source)] = record
             manifest['inputs'].extend(record['inputs'])
@@ -393,6 +395,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         if existing:
             plist, texture, meta = preserve_atlas(existing, plist, texture, meta, identity_store=identities,
                                                  empty_frames=empty_frames, entries=prepared_entries)
+        apply_atlas_slices(meta, mapping, slice_requirements(uses, groups))
         auxiliary = {kind: identities.read(asset_file(existing, '.' + kind)) for kind in ('json', 'ktx')} if existing else None
         outputs = publish_atlas(paths[0], plist, texture, meta, dest, client, prepared_ktx=prepared_ktx,
                                 work_root=work_root, asset_metas=auxiliary,

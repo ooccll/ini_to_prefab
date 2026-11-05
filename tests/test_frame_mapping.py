@@ -108,7 +108,8 @@ def test_txt_changes_rebuild_named_atlas_preserving_uuid_and_cache(installed, tm
     assert next(r for r in records if r['uuid'] == old_uid)['frame'] == 2
     options = ConversionOptions(source, tmp_path / 'Prefab', installed, destination)
     resolved = AtlasResolver(options, {'warnings': []}).resolve('ui/Image/Panel/Frames.UITex', 2, 11)
-    assert resolved['embeddedFrame']['content']['name'] == 'Panel_Frames_anniu_99.png'
+    assert resolved['uuid'] == old_uid and 'embeddedFrame' not in resolved
+    assert meta['subMetas']['Panel_Frames_anniu_99.png']['borderLeft'] == 2
     assert prepare('named-repeat')[0]['cacheSummary']['packedReused'] == 1
     # Named metadata refresh and missing cuts must not parse numeric suffixes.
     write_json(asset_file(base, '.png.meta'), dict(read_json(asset_file(base, '.png.meta')), width=999))

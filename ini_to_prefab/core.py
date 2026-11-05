@@ -200,10 +200,8 @@ class AtlasResolver:
                 "path": str(plist),
                 "width": int(chosen.get("rawWidth", chosen.get("width", 0)) or 0),
                 "height": int(chosen.get("rawHeight", chosen.get("height", 0)) or 0),
+                "borders": [chosen.get('border' + side, 0) for side in ('Left', 'Right', 'Top', 'Bottom')],
             }
-            if image_type in {10, 11, 12, 17, 18, 19}:
-                from .creator_atlas import embedded_frame
-                result['embeddedFrame'] = embedded_frame(matches[0][0], chosen, image_type)
             self.frames[key] = result
             return result
         except (OSError, ValueError, KeyError, IndexError) as exc:
@@ -240,8 +238,10 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
     from .atlas import frame_catalog
     from .official_resources import convert_atlas, report_warnings
     from .single_image import IMAGE_EXTENSIONS, prepare as prepare_image, validate as validate_image
+    from .resource_slices import prepare_bundle_slices, slice_requirements
     images = sorted({cfg.get("Image", "") for cfg in sections.values() if cfg.get("Image", "")})
     for image in images:
+        uses = [(name, cfg, {}) for name, cfg in sections.items() if cfg.get('Image') == image]
         base = _atlas_base(options, image)
         direct = Path(image).suffix.lower() in IMAGE_EXTENSIONS
         files = [asset_file(base, suffix) for suffix in (('.png', '.png.meta') if direct else SUFFIXES)]
@@ -255,6 +255,7 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
             except (OSError, ValueError, KeyError) as exc:
                 report["warnings"].append({"code": "atlas_bundle_invalid", "image": image, "error": str(exc)})
                 continue
+            prepare_bundle_slices(base, uses, direct=direct)
             report["resources"].append({"image": image, "status": "reused", "target": str(base)})
             continue
         if any(path.exists() for path in files):
@@ -266,7 +267,8 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
             continue
         try:
             if direct:
-                record = prepare_image(source, base, options.client_root, options.work_root or options.prefab_root.parent)
+                record = prepare_image(source, base, options.client_root, options.work_root or options.prefab_root.parent,
+                                       image_types=slice_requirements(uses, direct=True).get(0, ()))
                 report.setdefault('converterWarnings', []).extend(record['warnings'])
                 report['resources'].append(dict(record, image=image, status='generated'))
                 continue
@@ -284,6 +286,7 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
                 read_json(asset_file(staged, ".png.meta")), read_json(asset_file(staged, ".plist.meta")),
                 base, options.client_root, work_root=options.work_root,
                 prepared_ktx=asset_file(staged, '.ktx'), prepared_entries=converted['entries'])
+            prepare_bundle_slices(base, uses)
             report["resources"].append({"image": image, "status": "generated", "target": str(base),
                                         "frames": len(frames), "sourceFrames": [str(p) for p in frames], "emptyFrames": empty})
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
@@ -509,6 +512,8 @@ class PrefabBuilder:
         if widget is not None:
             component_ids.append(widget)
         component_ids.extend(self.text_effect_ids.get(node_id,[]))
+        from .item_events import add_item_button
+        add_item_button(self, name, node_id, component_ids)
         node["_components"] = [{"__id__": cid} for cid in component_ids]
         for child in self.children.get(name, []):
             child_id = self._node(child, node_id, name)
@@ -607,7 +612,7 @@ class PrefabBuilder:
                 'reason':'Radial timer/blur or unknown mode has no verified equivalent native configuration'})
         if data and image_type in {10,11,12,17,18,19}:
             from .visual import slice_borders
-            l,r,t,b=slice_borders(data.get('width',0),data.get('height',0),image_type)
+            l,r,t,b=data.get('borders', slice_borders(data.get('width',0),data.get('height',0),image_type))
             size=self.objects[owner_id]['_contentSize']
             if size['width']<l+r or size['height']<t+b:
                 self.report['warnings'].append({'code':'nine_slice_small_target_review','node':name,
@@ -776,9 +781,9 @@ class PrefabBuilder:
             for field in ("_N$normalColor","_N$pressedColor","_N$hoverColor","_N$disabledColor"):component[field]=_color(255,255,255)
             for state,field in [("hover","hoverSprite"),("pressed","pressedSprite")]:
                 component[field]=component.get("_N$"+field)
-            self.visual_bindings[name]={"spriteStates":mapped,"targetNode":self.objects[self.sprite_targets.get(name,node_id)]["_name"],
+            self.visual_bindings.setdefault(name, {}).update({"spriteStates":mapped,"targetNode":self.objects[self.sprite_targets.get(name,node_id)]["_name"],
                 "fontStates":{k:cfg[k] for k in ("NormalFont","MouseOverFont","MouseDownFont","DisableFont","UncheckFont","CheckFont") if k in cfg},
-                "sourceState":fact.get("state",{})}
+                "sourceState":fact.get("state",{})})
             if checked is not None:
                 self.visual_bindings[name]["targetState"] = dict(fact.get("state", {}), checked=checked)
             for state,frames in states.items():

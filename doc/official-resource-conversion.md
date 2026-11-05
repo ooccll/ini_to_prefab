@@ -31,7 +31,9 @@ Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil
 
 正式 JSON 的普通帧字段及末尾 `animates` 保留；动画组的组号、帧顺序、间隔用于 Prefab 原生动画。本工具不添加后缀、不重命名、不生成九宫格资源别名，PLIST、JSON 和 META 使用正式工具的帧名。全局索引由原 `SpriteNameToFile.exe` 按原配置扫描，校验只检查正式图素，不把各图集共用的 `animates` 元数据名当作图素。
 
-九宫格边距按每帧尺寸三等分并向下取整；横向三段只设左右，纵向三段只设上下。图集和单图统一使用 Prefab 或 AnimationClip 内嵌的原生 `cc.SpriteFrame` 表达每处使用的 `capInsets`；其名称仍为原帧名，矩形、原尺寸、偏移和纹理引用来自正式资源。不同控件可用同名帧表达不同边距，不修改共享帧的设置。单图的 PNG SpriteFrame 覆盖整张转换结果，`cc.Sprite._atlas` 为 null。没有新增运行时脚本组件。
+宫格边距按每帧原尺寸三等分并向下取整；横向三宫只设左右，纵向三宫只设上下，九宫设四边。边距写入图集 `.plist.meta` 或单图 `.png.meta` 的 SpriteFrame，同时更新图集 JSON 的 `centerRect`。Prefab、按钮状态和 AnimationClip 都通过 UUID 引用正式资源，不再内嵌 SpriteFrame，也不生成资源变体。图片仍为 `cc.Sprite`，宫格模式使用 Sliced；普通模式保持 Simple。
+
+同一帧的不同宫格要求按轴合并为九宫；已发布资源的有效宫格轴参与后续合并，避免跨界面转换降级。普通图片引用不清零共享边距。改变共享设置可能改变其他 Sliced 引用的拉伸表现，这是统一共享资源的约定；三宫、九宫冲突不再按控件保存独立边距。单图覆盖整张转换结果，`cc.Sprite._atlas` 为 null。缓存命中仅更新元数据与 JSON，不重新压缩纹理；最终边距随资源身份记录、缓存和发布事务一起提交或回滚。没有新增运行时脚本组件。
 
 重新转换时会清除旧产物中本工具曾生成的 `__slice10`、`__slice11` 等别名，保留能按原始帧号匹配的正式帧 UUID；旧图集缓存首次重建。别名只在没有显式 frame 字段的旧格式中识别，新版正式 TXT 名称即使恰好含 `__slice11` 也完整保留。曾引用旧工具别名的界面需要重新转换，不能把旧 Prefab 与已清除别名的新图集混用。本次代码更新不主动改写已有正式目录。
 
@@ -62,14 +64,17 @@ Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil
 ```powershell
 python -m pytest tests -q
 python tests/verify_official_resources.py
+python tests/verify_event_slices.py
 ```
 
-后一个命令使用本机正式工具和 Creator 2.4.9，在 `temp/official-resources/<ID>/` 内验证：
+`verify_official_resources.py` 使用本机正式工具和 Creator 2.4.9，在 `temp/official-resources/<ID>/` 内验证：
 
 - 正式单图输出与直接调用 TGAToPNG 的字节一致，包含实际 EYSLogo TGA/CFG；实际 RevivePanel UITex 转换和引用有效。
-- 单图 META 与 Creator 自动生成的 META 在 UUID、名称归一后内容一致；全部候选 META 冷导入及重启后字节不变。
-- 从真实 Prefab 加载普通单图、内嵌九宫格、按钮、图集九宫格，执行 WebGL 渲染及像素比较。
+- 单图 META 与 Creator 自动生成的 META 在 UUID、名称及设定边距归一后内容一致；全部候选 META 冷导入及重启后字节不变。
+- 从真实 Prefab 加载普通单图、共享九宫资源、按钮、图集九宫和动画，执行 WebGL 渲染及像素比较，并验证交互 Handle、文字的原生按下和单击事件。
 - 正式源资源和工具脚本哈希保持不变。
+
+`verify_event_slices.py` 读取已发布的 NewPet，在 `temp/newpet-creator/<ID>/` 创建独立 Creator 工程，导入副本并调用目标项目的真实导出器。检查两个 Handle、悬停图片、交互文字均导出为 Button，文字子节点导出为 Label，Image_ClassNormal 导出为引用原图素的 Sliced Sprite，资源边距为 `[64,64,0,0]`；同时渲染该三宫资源。原工程和源文件不被验证脚本修改。
 
 2026-11-04 验证记录：`temp/official-resources/cc98b50c1328/verification.json`；15 份 META 稳定，4 项 WebGL 比较最大通道差均为 0。该临时证据不随 Git 分发，可用上面的命令重建。
 
@@ -80,3 +85,7 @@ python tests/verify_official_resources.py
 实际 NewPet 整套复测：`temp/newpet-official-names-604cabec03/package/result.json`；32 组资源转换成功，全部候选资源及 Prefab/AnimationClip 均无旧切片别名。静态预览处理 18 处内嵌帧，缺失 SpriteFrame 为 0；本次仍只生成隔离结果包。
 
 2026-11-05 TXT 命名同步验证：完整回归 429 项通过。`temp/official-resources/beaea9f9563c/verification.json` 包含真实 Button_Paper UITex/TGA/TXT 和带拼音、数字尾缀的测试帧；19 份 META 经 Creator 冷导入和重启后稳定，5 项 WebGL 比较最大通道差均为 0。NewPet 完整转换报告为 `temp/newpet-txt-map-765d375fbb/package/result.json`，32 组资源成功，Button_Paper 的 133 帧按正式 JSON 映射解析。以上仅生成隔离结果包。
+
+2026-11-05 事件按钮及共享宫格修正：完整回归 491 项通过。`temp/official-resources/562bc638eed1/verification.json` 记录 19 份 META 冷导入、重启稳定及 5 项 WebGL 像素比较（最大差为 0）；同次验证执行了交互 Handle、文字的原生按下/单击检查。`temp/newpet-creator/7ff8a1ba7dcd/verification.json` 记录 NewPet 副本的真实 Creator 导入、目标导出器结果及 Image_ClassNormal 的 200×29 三宫渲染。图片、Prefab 元数据保持稳定，已有字体 META 在副本中仅发生排版规范化。
+
+此次已正式重新生成 NewPet，重复转换报告为 `reports/publish_20261105_151503_176g0ci7/result.json`：32 组图集全部复用、无重新打包，800 处资源引用可解析，源 INI、Prefab UUID 和关键图素 UUID 保持不变。报告仍保留未迁移 Lua 业务及其他非等价行为的复核标记，不代表完整游戏逻辑已经迁移。

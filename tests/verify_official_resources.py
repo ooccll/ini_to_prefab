@@ -70,6 +70,8 @@ def main():
         'ProductionSingle': {'._WndType': 'Image', 'Image': 'ui/Image/EYaSha/EYSLogo.tga', 'Width': '349', 'Height': '162'},
         'ProductionAtlas': {'._WndType': 'Image', 'Image': 'ui/Image/UItimate/UICommon/RevivePanel.UITex', 'Frame': '0'},
         'NamedProductionAtlas': {'._WndType': 'Image', 'Image': 'ui/Image/UItimate/UICommon/Button_Paper.UITex', 'Frame': '58', 'ImageType': '11'},
+        'MouseHandle': {'._WndType': 'Handle', 'EventID': '273', 'Width': '207', 'Height': '29'},
+        'HoverText': {'._WndType': 'Text', 'EventID': '256', '$Text': 'Hover label', 'OrgText': '1', 'Width': '100', 'Height': '24'},
     }
     for name, cfg in sections.items():
         if name != 'Root': cfg['._Parent'] = 'Root'
@@ -132,6 +134,8 @@ def main():
     native_meta['uuid'] = ours['uuid']
     sub = native_meta['subMetas'].pop('Native')
     sub.update(uuid=ours['subMetas']['Background']['uuid'], rawTextureUuid=ours['uuid'])
+    for key in ('borderLeft', 'borderRight', 'borderTop', 'borderBottom'):
+        sub[key] = ours['subMetas']['Background'][key]
     native_meta['subMetas']['Background'] = sub
     assert native_meta == ours, {'native': native_meta, 'generated': ours}
     oracle.run_creator(project, 'official-restart')
@@ -139,6 +143,21 @@ def main():
     # Reuse the existing WebGL harness, loading the frame through the actual Prefab.
     loader = r"""const prefab = await loadAsset(request.prefab);
   const instance = cc.instantiate(prefab);
+  scene.addChild(instance);
+  for (const name of ['MouseHandle', 'HoverText']) {
+    const node = instance.getChildByName(name), button = node.getComponent(cc.Button);
+    if (!button || button.transition !== cc.Button.Transition.NONE) throw Error('Missing event button: ' + name);
+    let clicks = 0, downs = 0;
+    node.on('click', () => ++clicks);
+    node.on('touchstart', () => ++downs);
+    button._registerNodeEvent();
+    node.emit('touchstart', {stopPropagation() {}});
+    node.emit('touchend', {stopPropagation() {}});
+    button._unregisterNodeEvent();
+    if (clicks !== 1 || downs !== 1) throw Error('Native button press/click failed: ' + name);
+  }
+  const text = instance.getChildByName('HoverText').getChildByName('HoverText__text');
+  if (!text || text.getComponent(cc.Label).string !== 'Hover label') throw Error('Interactive label lost');
   const selected = instance.getChildByName(request.node);
   const actualSprite = selected.getComponent(cc.Sprite);
   let frame = actualSprite.spriteFrame;
@@ -148,8 +167,8 @@ def main():
     const animation = selected.getComponent(cc.Animation);
     const frames = animation.defaultClip.curveData.comps['cc.Sprite'].spriteFrame;
     for (const key of frames) {
-      if (!(key.value instanceof cc.SpriteFrame) || key.value.name.includes('__slice') || key.value.insetTop !== 0)
-        throw Error('Animated native SpriteFrame did not retain its name or horizontal insets');
+      if (!(key.value instanceof cc.SpriteFrame) || key.value.name.includes('__slice') || !key.value._uuid)
+        throw Error('Animated SpriteFrame did not retain its resource identity');
     }
     frame = frames[0].value;
   }
@@ -159,7 +178,8 @@ def main():
   if (request.reference) {
     frame = new cc.SpriteFrame(frame.getTexture(), frame.getRect(), false, frame.getOffset(), frame.getOriginalSize());
     [frame.insetLeft, frame.insetRight, frame.insetTop, frame.insetBottom] = request.insets;
-  }"""
+  }
+  instance.active = false;"""
     scene = RENDER_SCENE.replace('const frame = await loadAsset(request.uuid);', loader)
     scene = scene.replace('.some(value => value !== 3)', '.some((value, i) => value !== request.insets[i])')
     package = project / 'packages/meta-parity'
@@ -170,7 +190,7 @@ def main():
     requests = []
     prefab_uuid = read_json(Path(str(prefab) + '.meta'))['uuid']
     for name, size, insets in [('Plain', (9, 6), [0, 0, 0, 0]), ('Nine', (18, 12), [3, 3, 2, 2]),
-                              ('Button', (18, 6), [3, 3, 0, 0]), ('Atlas', (18, 12), [2, 2, 1, 1]),
+                              ('Button', (18, 6), [3, 3, 2, 2]), ('Atlas', (18, 12), [2, 2, 1, 1]),
                               ('Animated', (12, 8), [1, 1, 0, 0])]:
         for reference in (False, True):
             requests.append({'prefab': prefab_uuid, 'node': name, 'reference': reference,
