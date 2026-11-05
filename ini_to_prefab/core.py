@@ -943,6 +943,25 @@ class PrefabBuilder:
             handle_type = _int(cfg.get("HandleType"))
             if handle_type == 0:
                 return None
+            if (handle_type in {1, 2, 3, 4} and self._layout_resize(cfg) == 0
+                    and _int(cfg.get("HAlign")) in {1, 2}):
+                # Grid has no row alignment. Even ResizeMode.NONE would
+                # overwrite the source's centered/right-aligned rectangles.
+                from .layout import rect_geometry
+                facts = (self.layout_facts or {}).get("nodes", {})
+                unresolved = [child for child in [name, *self.children.get(name, [])]
+                              if rect_geometry(facts.get(child, {}), root=child == self.root_name) is None]
+                self.report["warnings"].append({
+                    "code": "handle_alignment_static", "node": name, "type": typ,
+                    "sourceAlignment": {key: cfg[key] for key in
+                        ("HandleType", "HAlign", "VAlign", "ContentVAlign", "AutoSize") if key in cfg},
+                    "layoutStatus": "unresolved" if unresolved else "final",
+                    "unresolvedNodes": unresolved, "dynamicLayoutImplemented": False,
+                    "reason": ("Final source rectangles are missing; alignment restoration is unverified"
+                               if unresolved else "Source aligned rectangles retained without Grid reflow")
+                              + "; text/visibility/size changes do not reflow the row",
+                })
+                return None
             if not _bool(cfg.get('IgnoreInvisibleChild')):
                 self._layout_warning(name, typ, ['IgnoreInvisibleChild'],
                     'Source may reserve hidden item space; native Layout skips inactive children')
@@ -1382,6 +1401,9 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
         if obj.get("__type__") == "cc.Node" and origin.get("kind") == "source":
             source_nodes[origin.get("section", obj.get("_name", ""))] = index
 
+    static_handle_ids = {source_nodes[w["node"]] for w in report.get("warnings", [])
+                         if w.get("code") == "handle_alignment_static" and w.get("node") in source_nodes}
+
     def component_types(node: dict[str, Any]) -> set[str]:
         return {objects[ref["__id__"]].get("__type__", "") for ref in node.get("_components", [])
                 if 0 <= ref.get("__id__", -1) < len(objects)}
@@ -1512,6 +1534,13 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
             if existing is not None:
                 existing["_enabled"] = False
             record.update({"mode": "component_controlled", "reason": "Direct child placement is controlled by parent cc.Layout"})
+            continue
+        if parent_id in static_handle_ids:
+            existing = widget_component(node)
+            if existing is not None:
+                existing["_enabled"] = False
+            record.update({"mode": "static_handle_alignment",
+                           "reason": "Parent Handle row alignment uses baked source positions; no Widget or anchor rewrite"})
             continue
         if node_id in scroll_content_ids:
             existing = widget_component(node)

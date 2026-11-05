@@ -67,6 +67,8 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 **转换边界：只使用目标工程已有功能。** 不新增组件类型，不生成或发布适配脚本和额外运行时库。原有 Layout、Widget、Button、Toggle、ToggleObject、EditBox、Label、Sprite 等组件继续按源事实设置；不能等价表达的行为保留静态结果、原始约束和告警。
 
+**Handle 整行对齐：** 固定尺寸（按 AutoSize 及尺寸声明判定）、`HandleType=1～4` 且 `HAlign=1/2` 的 Handle 保留源最终布局，不生成会把内容重新排到左边的 Grid Layout。直接子节点保持相对位置、尺寸和锚点，定位后处理不再添加 Widget 或重写文字锚点；节点层级与身份不变。报告以 `handle_alignment_static` 记录原始对齐参数、最终布局证据及动态排版未实现，缺少最终矩形时标记 `unresolved`，不宣称对齐已还原。已有 AutoSize 单行 Layout 映射继续使用。此规则仅还原转换时的静态排版；文字、显隐或容器尺寸变化后不会自动重新居中。Label 自身自动测量的尺寸变化仍由 `layoutRefresh` 单独报告。
+
 **节点定位：** 转换后的普通子节点使用已有 `cc.Widget`，`alignMode` 固定为 `ON_WINDOW_RESIZE`（序列化值 `1`）。普通非文字节点默认使用 Left/Top；文字节点按旧 INI 的 `HAlign/VAlign` 映射 Anchor 和 Widget：水平左/中/右对应 `LEFT`/`HORIZONTAL_CENTER`/`RIGHT`，垂直上/中/下对应 `TOP`/`VERTICAL_CENTER`/`BOTTOM`。直接父级 `AnchorArgs` 优先于测量结果，因此父级居中的文字会保留 HorizontalCenter/VerticalCenter。根节点由 Prefab 使用方定位；Layout、ScrollView 内容、滚动条滑块和 EditBox 内部节点继续由对应原生组件控制。运行期间脚本直接修改 Position 不会触发持续对齐，应调整 Widget 偏移或在需要时显式刷新布局。转换报告的 `positioning` 字段记录每个节点的定位方式、对齐值和跳过原因。
 
 | 功能 | 当前转换方式 | 未等价部分 |
