@@ -18,17 +18,38 @@ def definitions(value, trail=''):
 
 
 def verify_project_identities(files: dict, assets: Path) -> list[dict]:
+    from .frame_mapping import frame_mapping
+    candidates = {Path(target).resolve(): Path(source) for target, source in files.items()}
     expected = {}
     records = []
     for target, source in files.items():
         target = Path(target).resolve()
         if target.suffix != '.meta': continue
-        for identifier, key in definitions(read_json(source)):
+        meta = read_json(source)
+        mapping = {}
+        if target.name.lower().endswith('.plist.meta'):
+            json_target = Path(str(target)[:-len('.plist.meta')] + '.json')
+            json_source = candidates.get(json_target, json_target)
+            if json_source.is_file():
+                mapping = frame_mapping(meta.get('subMetas', {}), read_json(json_source))
+            else:
+                # Identity verification also accepts ordinary non-INI atlases.
+                # Without mapping evidence, record only their exact frame key.
+                try:
+                    mapping = frame_mapping(meta.get('subMetas', {}))
+                except ValueError:
+                    mapping = {}
+        for identifier, key in definitions(meta):
             location = (target, key)
             if identifier in expected and expected[identifier] != location:
                 raise ValueError(f'Duplicate output UUID {identifier}: {expected[identifier]} and {location}')
             expected[identifier] = location
-            records.append({'uuid': identifier, 'meta': str(target), 'key': key})
+            record = {'uuid': identifier, 'meta': str(target), 'key': key}
+            if key.startswith('/subMetas/') and key[len('/subMetas/'):] in mapping:
+                index, alias = mapping[key[len('/subMetas/'):]]
+                if alias is None:
+                    record['frame'] = index
+            records.append(record)
     seen_dirs = set()
     for folder, directories, names in os.walk(assets, followlinks=True):
         folder = Path(folder)

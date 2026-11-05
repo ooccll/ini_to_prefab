@@ -136,7 +136,7 @@ def test_frame_resolver_does_not_guess_by_submeta_order(tmp_path):
     report={'warnings':[]}
     resolver=AtlasResolver(ConversionOptions(tmp_path/'x.ini',tmp_path,tmp_path,root),report)
     assert resolver.resolve('test.UITex',0) is None
-    assert any(w['code']=='atlas_frame_missing' for w in report['warnings'])
+    assert any(w['code']=='atlas_meta_invalid' for w in report['warnings'])
 
 
 def test_execute_rejects_changed_source_before_creating_output(tmp_path):

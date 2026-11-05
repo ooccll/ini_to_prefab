@@ -19,19 +19,25 @@ TGAToPNG 读取同名 CFG 的 `[PreSize] Width/Height`，通过 LANCZOS 缩放�
 
 有同名 UITex 的 TGA 会被正式工具跳过；本工具检查实际产物，未生成独立 PNG 时明确报错，不能把退出码 0 当作转换成功。正式工具缺失、超时、异常或图集产物不完整时不回退旧实现。单次转换超时 600 秒；Windows 超时会结束本次启动的转换进程树。
 
-Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil，以及正式工具目录下的 TexturePacker 和 ASTC 编码器。
+Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil、pypinyin，以及正式工具目录下的 TexturePacker 和 ASTC 编码器。指纹包含这些 Python 包的版本，缺少依赖时提示对应包及解释器路径。
 
 ## 帧、动画和九宫格
 
-新图集使用正式名称，例如 `ChatPanel_EditBox_14.png`；帧号不补零、不压缩空帧编号。有效帧缺失、非法几何或 KTX 不完整会阻断发布。全空图集不发布，空帧仍产生空 SpriteFrame 引用。
+新图集使用正式工具输出的名称。有同名 GBK TXT 帧表时，正式工具按原图素文件名生成拼音名称，例如 `ChatPanel_EditBox_(new)beijingtiao.png`；同名冲突时由正式工具追加帧号消歧，本工具不参与命名。无 TXT 或该帧没有有效文件名时，回退为 `ChatPanel_EditBox_14.png`。帧号不压缩空帧编号。有效帧缺失、非法几何或 KTX 不完整会阻断发布。全空图集不发布，空帧仍产生空 SpriteFrame 引用。
+
+以 2026-11-05 的正式源码为准：TXT 缺行、File 为空、读取失败均回退为帧号命名；File 为空不等于空帧。正式 MD 当前“File 为空会跳过”的描述与源码不一致，本工具采用源码行为；零尺寸帧保持空引用，越界或其他有效帧缺失仍阻断发布。
+
+帧号通过正式 JSON 条目的整数 `frame` 字段定位，PLIST/META 名称仅作为资源键。例如名称 `anniu_99.png` 的 `frame` 为 1 时，它就是第 1 帧。图素名和帧号必须各自唯一，JSON、PLIST、META 帧集合必须对应；混合缺失、非法或重复 frame 均报错。新生成图集要求完整 frame 字段；仅读取完全没有 frame 字段的旧数字命名资源时，允许按旧规则解析。散图缓存也按正式名称集合校验。
 
 正式 JSON 的普通帧字段及末尾 `animates` 保留；动画组的组号、帧顺序、间隔用于 Prefab 原生动画。本工具不添加后缀、不重命名、不生成九宫格资源别名，PLIST、JSON 和 META 使用正式工具的帧名。全局索引由原 `SpriteNameToFile.exe` 按原配置扫描，校验只检查正式图素，不把各图集共用的 `animates` 元数据名当作图素。
 
 九宫格边距按每帧尺寸三等分并向下取整；横向三段只设左右，纵向三段只设上下。图集和单图统一使用 Prefab 或 AnimationClip 内嵌的原生 `cc.SpriteFrame` 表达每处使用的 `capInsets`；其名称仍为原帧名，矩形、原尺寸、偏移和纹理引用来自正式资源。不同控件可用同名帧表达不同边距，不修改共享帧的设置。单图的 PNG SpriteFrame 覆盖整张转换结果，`cc.Sprite._atlas` 为 null。没有新增运行时脚本组件。
 
-重新转换时会清除旧产物中本工具曾生成的 `__slice10`、`__slice11` 等别名，保留能按原始帧号匹配的正式帧 UUID；旧图集缓存首次重建。曾引用这些旧别名的界面也需要重新转换，不能把旧 Prefab 与已清除别名的新图集混用。本次代码更新不主动改写已有正式目录。
+重新转换时会清除旧产物中本工具曾生成的 `__slice10`、`__slice11` 等别名，保留能按原始帧号匹配的正式帧 UUID；旧图集缓存首次重建。别名只在没有显式 frame 字段的旧格式中识别，新版正式 TXT 名称即使恰好含 `__slice11` 也完整保留。曾引用旧工具别名的界面需要重新转换，不能把旧 Prefab 与已清除别名的新图集混用。本次代码更新不主动改写已有正式目录。
 
 单图 `.meta` 的纹理类型为 `sprite`，完整矩形使用 `trimType=custom`，避免导入器按透明边裁切。本工具负责 `.meta`、UUID、引用验证及身份记录；正式转换工具不生成 `.meta`。引用检查覆盖 Prefab 和 AnimationClip 中的内嵌 SpriteFrame 纹理；Prefab 引用修复支持 `content.texture` UUID 字符串。
+
+新旧图集按原帧号保留 UUID，发布时采用新版正式名称。`resource-identities.json` 的图集子帧记录附带 `frame`；引用修复先查原 META 键，名称变化时再使用帧号和当前 JSON 定位。旧报告只在原键可明确识别为旧数字帧名时回退；不确定的拼音名不会通过尾部数字猜测新资源。
 
 旧静态预览程序不能直接读取内嵌 SpriteFrame。渲染差异图时，将必要资源复制到一次性预览目录，把内嵌帧映射为临时 subMeta 供预览程序读取；正式 PNG、META、Prefab 均不因此改写。预览完成后临时目录删除，报告标记 `nativeSpriteFramePreview`。
 
@@ -40,16 +46,16 @@ Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil
 正式 UITex 工具保留的帧 PNG 位于：
 
 ```text
-<任务暂存目录>/official_<ID>/<相对目录>/<名称>_slices/<名称>/<前缀>_<帧号>.png
+<任务暂存目录>/official_<ID>/<相对目录>/<名称>_slices/<名称>/<正式图素名>.png
 ```
 
 例如 `ChatPanel/EditBox_slices/EditBox/ChatPanel_EditBox_14.png`。本工具还延续源切图发布：正式发布时复制到 Creator 工程的 `UIAtlas2/<输出子目录>/<图集相对路径>/`，使用正式帧名；独立结果包内保存源切图。任务暂存目录按原成功清理策略清理，失败时保留诊断和正式工具日志。
 
-图集缓存包含正式脚本、依赖模块、Python/库版本、打包器和编码器、源 UITex、实际读取的 TGA 以及参数指纹。旧打包规则缓存失效。有效缓存继续复用 PNG/PLIST/JSON/KTX，META 变化只刷新元数据；散图缺失时由正式工具重新转换恢复，不再调用旧拆图实现。
+图集缓存包含正式脚本、依赖模块、Python/库版本、打包器和编码器、源 UITex、实际读取的 TGA、同名 TXT 的路径/存在状态/内容哈希以及参数指纹。TXT 新增、修改、删除均触发重建；转换期间及发布前的 TXT 并发变化会被拒绝。图集规则指纹升级为版本 3，旧规则缓存失效。有效缓存继续复用 PNG/PLIST/JSON/KTX，META 变化只刷新元数据；散图缺失时由正式工具重新转换恢复，不再调用旧拆图实现。
 
 单图使用独立缓存结构，只记录 PNG、META 及相关依赖。TGA 的同名 CFG 内容、存在状态和同名 UITex 状态均参与指纹；CFG 新增、修改、删除触发重新转换。原生 PNG 不依赖图集打包器或索引程序。后续重复转换保留已生成资源 UUID。
 
-目录 META、资源、源切图、身份库、缓存、索引和 Prefab 仍参与发布事务。输入及目标并发变化阻断发布，索引或最终验证失败整组回滚；回滚恢复文件内容和原时间戳。旧测试图集不提供名称迁移流程。
+目录 META、资源、源切图、身份库、缓存、索引和 Prefab 仍参与发布事务。输入及目标并发变化阻断发布，索引或最终验证失败整组回滚；回滚恢复文件内容和原时间戳。数字名称到正式 TXT 名称的迁移在重新转换时按帧号完成。
 
 ## 验证
 
@@ -72,3 +78,5 @@ python tests/verify_official_resources.py
 保留正式名称后的验证：`temp/official-resources/7476f6a276ed/verification.json`。15 份 META 冷导入和重启后稳定，普通单图、单图九宫格、按钮、图集九宫格、原生动画共 5 项 WebGL 比较最大通道差均为 0，候选 Prefab、PLIST、JSON 和 META 不含工具切片别名。
 
 实际 NewPet 整套复测：`temp/newpet-official-names-604cabec03/package/result.json`；32 组资源转换成功，全部候选资源及 Prefab/AnimationClip 均无旧切片别名。静态预览处理 18 处内嵌帧，缺失 SpriteFrame 为 0；本次仍只生成隔离结果包。
+
+2026-11-05 TXT 命名同步验证：完整回归 429 项通过。`temp/official-resources/beaea9f9563c/verification.json` 包含真实 Button_Paper UITex/TGA/TXT 和带拼音、数字尾缀的测试帧；19 份 META 经 Creator 冷导入和重启后稳定，5 项 WebGL 比较最大通道差均为 0。NewPet 完整转换报告为 `temp/newpet-txt-map-765d375fbb/package/result.json`，32 组资源成功，Button_Paper 的 133 帧按正式 JSON 映射解析。以上仅生成隔离结果包。

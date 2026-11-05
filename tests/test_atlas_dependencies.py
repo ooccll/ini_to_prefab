@@ -43,6 +43,7 @@ def test_uitex_fingerprint_tracks_header_named_tga_and_reuses_header_lookup(tmp_
 
     first = resource_identity.source_fingerprint(source)
     assert first == {'source': sha256(source), 'sourceTextureName': actual.name,
+                     'sourceFrameTable': str(source.with_suffix('.txt').resolve()), 'sourceFrameTableHash': None,
                      'sourceTextures': {str(actual.resolve()): sha256(actual)}}
     write_json(cache, {'fingerprint': first})
     assert resource_identity.source_fingerprint(source, cache) == first

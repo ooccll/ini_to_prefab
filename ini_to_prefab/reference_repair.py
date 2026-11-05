@@ -51,7 +51,7 @@ def reference_mapping(missing: list[dict], records: list[dict], publication: Pub
     for record in records:
         if record['uuid'] not in wanted:
             continue
-        location = (Path(record['meta']).resolve(), record['key'])
+        location = (Path(record['meta']).resolve(), record['key'], record.get('frame'))
         if record['uuid'] in locations and locations[record['uuid']] != location:
             raise ValueError(f'资源身份记录存在歧义：{record["uuid"]}')
         locations[record['uuid']] = location
@@ -59,7 +59,7 @@ def reference_mapping(missing: list[dict], records: list[dict], publication: Pub
     if unknown:
         raise ValueError(f'{len(unknown)} 个缺失 UUID 不在转换记录中，停止修复：' + ', '.join(sorted(unknown)[:5]))
     mapping, current = {}, {}
-    for old, (meta, key) in locations.items():
+    for old, (meta, key, frame) in locations.items():
         publication.watch(meta)
         if not meta.is_file():
             raise ValueError(f'资源元数据文件已缺失：{meta}')
@@ -70,6 +70,27 @@ def reference_mapping(missing: list[dict], records: list[dict], publication: Pub
         if meta not in current:
             current[meta] = dict((trail, identifier) for identifier, trail in definitions(read_json(meta)))
         new = current[meta].get(key)
+        if not new and meta.name.lower().endswith('.plist.meta') and key.startswith('/subMetas/'):
+            from .frame_mapping import legacy_key, frame_mapping
+            if frame is None:
+                try:
+                    frame, alias = legacy_key(key[len('/subMetas/'):])
+                    if alias is not None: frame = None
+                except ValueError:
+                    pass
+            if type(frame) is not int or frame < 0:
+                raise ValueError(f'缺少可靠的图集帧号，无法按新名称修复：{meta} ({key})')
+            json_path = payload.with_suffix('.json')
+            publication.watch(json_path)
+            if not json_path.is_file():
+                raise ValueError(f'缺少图集帧号映射：{json_path}')
+            metadata = read_json(meta)
+            frame_index = frame_mapping(metadata.get('subMetas', {}), read_json(json_path))
+            matches = [name for name, identity in frame_index.items() if identity == (frame, None)]
+            if len(matches) != 1:
+                raise ValueError(f'无法唯一匹配图集帧号 {frame}：{json_path}')
+            key = '/subMetas/' + matches[0]
+            new = current[meta].get(key)
         if not new or new == old:
             raise ValueError(f'无法确认资源的新 UUID：{meta} ({key})；请等待 Creator 完成导入')
         mapping[old] = {'uuid': new, 'meta': str(meta), 'key': key}

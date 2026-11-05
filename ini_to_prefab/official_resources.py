@@ -29,11 +29,15 @@ def tool_fingerprint(client: Path, atlas: bool) -> dict:
         dependencies += sorted((script.parent / 'lib').glob('*.py'))
         root = script.parents[2]
         dependencies += [root / 'TexturePacker/bin/TexturePacker.exe', root / 'Astcenc/astcenc-avx2.exe']
-        packages += ['click', 'psutil']
-    return {'backend': script.stem, 'version': 2 if atlas else 1, 'srcRoot': 'ui/Image',
+        packages += ['click', 'psutil', 'pypinyin']
+    try:
+        versions = {name: importlib.metadata.version(name) for name in packages}
+    except importlib.metadata.PackageNotFoundError as exc:
+        raise RuntimeError(f'正式资源转换缺少 Python 依赖: {exc.name}；请安装到 {sys.executable}') from exc
+    return {'backend': script.stem, 'version': 3 if atlas else 1, 'srcRoot': 'ui/Image',
             'arguments': ['--keep-slices', '--astc'] if atlas else ['--overwrite'],
             'python': sys.version, 'executable': str(Path(sys.executable).resolve()),
-            'packages': {name: importlib.metadata.version(name) for name in packages},
+            'packages': versions,
             'tools': {str(p): sha256(p) for p in dependencies}}
 
 
@@ -42,6 +46,8 @@ def run_converter(source: Path, client: Path, work: Path | None, *, atlas: bool)
     relative = source.resolve().relative_to(root)
     script = script_path(client, 'UITexToAtlas' if atlas else 'TGAToPNG')
     destination = scratch_directory(work, 'official_')
+    from .frame_mapping import text_dependency
+    source_txt = text_dependency(source) if atlas else None
     env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
     flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
     # The official tool passes each slice path to TexturePacker. Even ASCII
@@ -66,6 +72,8 @@ def run_converter(source: Path, client: Path, work: Path | None, *, atlas: bool)
     (destination / 'converter.log').write_text(log, encoding='utf-8')
     if process.returncode:
         raise RuntimeError(f'{script.name} 转换失败 ({process.returncode}): {source}\n{log}')
+    if atlas and text_dependency(source) != source_txt:
+        raise RuntimeError(f'UITex TXT changed during conversion: {source.with_suffix(".txt")}')
     base = destination / relative.with_suffix('')
     if not asset_file(base, '.png').is_file():
         raise RuntimeError(f'{script.name} 未生成 PNG（可能是同名 UITex 的配套 TGA）: {source}\n{log}')
@@ -78,7 +86,7 @@ def run_converter(source: Path, client: Path, work: Path | None, *, atlas: bool)
 
 def convert_atlas(source: Path, client: Path, work: Path | None, *, catalog=None) -> dict:
     from .creator_atlas import validate_geometry
-    from .resource_identity import frame_key
+    from .frame_mapping import frame_mapping
     catalog = frame_catalog(source) if catalog is None else catalog
     valid = {f['index'] for f in catalog if f['width'] and f['height']}
     if not valid:
@@ -90,10 +98,11 @@ def convert_atlas(source: Path, client: Path, work: Path | None, *, catalog=None
         raise ValueError(f'正式图集超过单页 2048 限制: {source}')
     validate_geometry(packed, width, height)
     validate_ktx(asset_file(base, '.ktx'), width, height)
-    if {frame_key(name)[0] for name in packed['frames']} != valid or len(packed['frames']) != len(valid):
-        raise ValueError(f'正式图集缺少有效帧或帧号重复: {source}\n{log}')
     entries = json.loads(asset_file(base, '.json').read_text(encoding='utf-8-sig'))
     validate_entries(entries, packed)
+    mapping = frame_mapping(packed['frames'], entries, require_explicit=True)
+    if {key[0] for key in mapping.values()} != valid:
+        raise ValueError(f'正式图集缺少有效帧或帧号越界: {source}\n{log}')
     cuts = sorted((base.parent / (base.name + '_slices') / base.name).glob('*.png'))
     if {p.name for p in cuts} != set(packed['frames']):
         raise ValueError(f'正式图集散图不完整: {source}')
@@ -101,6 +110,8 @@ def convert_atlas(source: Path, client: Path, work: Path | None, *, catalog=None
 
 
 def validate_entries(entries: list, packed: dict) -> None:
+    from .frame_mapping import frame_mapping
+    frame_mapping(packed['frames'], entries, require_explicit=True)
     if not isinstance(entries, list) or not entries or not isinstance(entries[-1], dict):
         raise ValueError('正式图集 JSON 必须包含图素和末尾 animates')
     animation = entries[-1]

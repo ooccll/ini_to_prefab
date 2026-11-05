@@ -185,8 +185,10 @@ class AtlasResolver:
                     self.report["warnings"].append({"code": "atlas_texture_meta_missing", "path": str(resource)})
                     continue
                 self.report.setdefault("resourceInputs", {})[str(resource)] = sha256(resource)
-            sub = list(data.get("subMetas", {}).items())
-            matches = [item for item in sub if re.search(fr'_0*{frame}\.(?:png|tga)$', item[0], re.I)]
+            from .frame_mapping import read_frame_mapping
+            sub = data.get('subMetas', {})
+            mapping = read_frame_mapping(base, sub)
+            matches = [(name, sub[name]) for name, key in mapping.items() if key == (frame, None)]
             chosen = matches[0][1] if len(matches) == 1 else None
             if not chosen:
                 self.report["warnings"].append({"code": "atlas_frame_missing", "image": image, "frame": frame})

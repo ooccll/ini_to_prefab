@@ -3,13 +3,13 @@ import copy
 import hashlib
 import json
 import plistlib
-import re
 import subprocess
 import uuid
 from pathlib import Path
 
 from .atlas import SUFFIXES, asset_file
 from .toolkit import read_json, sha256, tool
+from .frame_mapping import frame_mapping, read_frame_mapping, legacy_key, text_dependency
 
 
 CACHE_VERSION = 2
@@ -32,6 +32,8 @@ def source_fingerprint(source: Path, cache: Path | None = None) -> dict:
     result = {'source': sha256(source)}
     if source.suffix.casefold() != '.uitex':
         return result
+    txt, txt_hash = text_dependency(source)
+    result.update(sourceFrameTable=str(txt), sourceFrameTableHash=txt_hash)
     texture_name = None
     if cache and cache.is_file():
         try:
@@ -105,8 +107,9 @@ def prepare_cached_atlas(base: Path, work_root: Path, identity: str) -> list[Pat
     packed = plistlib.loads(asset_file(base, '.plist').read_bytes())
     frames = {}
     indices = set()
+    mapping = read_frame_mapping(base, packed['frames'])
     for name, frame in packed['frames'].items():
-        index, image_type = frame_key(name)
+        index, image_type = mapping[name]
         if image_type is None:
             if index in indices:
                 raise ValueError(f'Ambiguous existing atlas frame: {base}/{name}')
@@ -114,7 +117,8 @@ def prepare_cached_atlas(base: Path, work_root: Path, identity: str) -> list[Pat
             frames[name] = frame
     if not frames:
         raise ValueError(f'No normal atlas frames: {base}')
-    packed['frames'] = frames
+    # Keep legacy aliases until the caller has validated the matching JSON;
+    # visual preparation then removes them from all three representations.
     folder = Path(work_root) / 'cached-atlas-metadata' / hashlib.sha256(str(base.resolve()).casefold().encode()).hexdigest()
     folder.mkdir(parents=True, exist_ok=True)
     staged = folder / base.name
@@ -125,23 +129,22 @@ def prepare_cached_atlas(base: Path, work_root: Path, identity: str) -> list[Pat
 
 
 def frame_key(name):
-    match = re.search(r'_(\d+)(?:__slice(\d+))?\.(?:png|tga)$', name, re.I)
-    if not match:
-        raise ValueError(f'Cannot reliably identify existing atlas frame: {name}')
-    return int(match[1]), int(match[2]) if match[2] else None
+    """Legacy-only compatibility helper; official resources use frame_mapping."""
+    return legacy_key(name)
 
 
-def source_frames(cache: Path, directory: Path) -> list[Path] | None:
+def source_frames(cache: Path, directory: Path, *, expected_names=None) -> list[Path] | None:
     """Source cuts are independent of packed payloads and Creator metadata."""
     try:
         records = read_json(cache)['sourceFrames']
         if not isinstance(records, dict) or not records:
             return None
+        if expected_names is not None and set(records) != set(expected_names):
+            return None
         frames = []
         for name, digest in records.items():
             if Path(name).name != name or '/' in name or '\\' in name or not name.lower().endswith('.png'):
                 return None
-            frame_key(name)
             path = directory / name
             if not path.is_file() or sha256(path) != digest:
                 return None
@@ -152,7 +155,7 @@ def source_frames(cache: Path, directory: Path) -> list[Path] | None:
 
 
 def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict, *, identity_store=None,
-                   empty_frames=()) -> tuple[dict, dict, dict]:
+                   empty_frames=(), entries=None) -> tuple[dict, dict, dict]:
     """Preserve normal-frame identities while keeping the official output names."""
     old_plist = asset_file(base, '.plist')
     if not any(asset_file(base, suffix).exists() for suffix in SUFFIXES):
@@ -174,9 +177,13 @@ def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict, *, ident
         old_subs = {}
     packed, texture, meta = copy.deepcopy((packed, texture, meta))
     previous = {}
+    old_mapping = read_frame_mapping(base, old_packed['frames'])
+    new_mapping = frame_mapping(packed['frames'], entries)
     # PLIST is the name authority even when its importer metadata was lost.
     for name in dict.fromkeys([*old_packed['frames'], *old_subs]):
-        key = frame_key(name)
+        if name not in old_mapping:
+            raise ValueError(f'META contains an unknown atlas frame: {base}/{name}')
+        key = old_mapping[name]
         if key[1] is not None:
             continue
         if key in previous:
@@ -186,7 +193,7 @@ def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict, *, ident
         previous[key] = name
     current = {}
     for name in meta['subMetas']:
-        key = frame_key(name)
+        key = new_mapping[name]
         if key[1] is not None:
             continue
         if key in current:

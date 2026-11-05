@@ -259,6 +259,13 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         if publication:
             publication.add_destination(final_cuts)
         source_details = source_fingerprint(source, cache) if source.is_file() else {}
+        if source_details.get('sourceFrameTable'):
+            table = Path(source_details['sourceFrameTable'])
+            table_hash = source_details['sourceFrameTableHash']
+            if table_hash is not None:
+                manifest['inputs'].append({'path': str(table), 'sha256': table_hash})
+            if publication and publication.watch(table) != table_hash:
+                raise RuntimeError(f'UITex TXT changed during preparation: {table}')
         fingerprint = None
         if publication and source_details and publication.watch(source) != source_details['source']:
             raise RuntimeError(f'Atlas source changed during preparation: {source}')
@@ -315,7 +322,9 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                 paths = prepare_cached_atlas(existing, work_root or assets_root.parent, raw.replace('\\', '/').casefold())
             manifest['inputs'].extend({'path': str(asset_file(existing, suffix)), 'sha256': sha256(asset_file(existing, suffix))}
                                      for suffix in SUFFIXES if asset_file(existing, suffix).is_file())
-        cuts = source_frames(cache, final_cuts) if can_reuse else None
+        official_names = ({e['name'] for e in prepared_entries if e.get('name') != 'animates'}
+                          if prepared_entries and any('frame' in e for e in prepared_entries) else None)
+        cuts = source_frames(cache, final_cuts, expected_names=official_names) if can_reuse else None
         cut_digests = read_json(cache).get('sourceFrames', {}) if cuts is not None else {}
         if source.is_file() and not all(path.is_file() for path in paths):
             from .core import ConversionOptions, prepare_atlases
@@ -360,11 +369,18 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             staged_cuts.append(target)
         plist = plistlib.loads(paths[2].read_bytes())
         meta = read_json(paths[3])
-        from .resource_identity import frame_key
+        from .frame_mapping import frame_mapping, text_dependency
+        if source_details.get('sourceFrameTable') and text_dependency(source) != (Path(source_details['sourceFrameTable']), source_details['sourceFrameTableHash']):
+            raise RuntimeError(f'UITex TXT changed during preparation: {source}')
+        mapping = frame_mapping(plist['frames'], prepared_entries)
+        if set(meta['subMetas']) != set(plist['frames']):
+            raise ValueError(f'Atlas META and PLIST frame names differ: {source}')
         # Drop converter-generated aliases from older packages/cache entries.
-        plist['frames'] = {key: value for key, value in plist['frames'].items() if frame_key(key)[1] is None}
-        meta['subMetas'] = {key: value for key, value in meta['subMetas'].items() if frame_key(key)[1] is None}
-        available_frames = {frame_key(key)[0] for key in meta['subMetas']}
+        plist['frames'] = {key: value for key, value in plist['frames'].items() if mapping[key][1] is None}
+        meta['subMetas'] = {key: value for key, value in meta['subMetas'].items() if mapping[key][1] is None}
+        if prepared_entries:
+            prepared_entries = [e for e in prepared_entries if e.get('name') == 'animates' or e['name'] in plist['frames']]
+        available_frames = {mapping[key][0] for key in meta['subMetas']}
         for frame in sorted(used_frames - set(empty_frames) - available_frames):
             manifest['unknowns'].append({'code': 'atlas_frame_missing', 'image': raw, 'frame': frame})
         for key, sub in meta['subMetas'].items():
@@ -376,7 +392,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         texture = read_json(paths[1])
         if existing:
             plist, texture, meta = preserve_atlas(existing, plist, texture, meta, identity_store=identities,
-                                                 empty_frames=empty_frames)
+                                                 empty_frames=empty_frames, entries=prepared_entries)
         auxiliary = {kind: identities.read(asset_file(existing, '.' + kind)) for kind in ('json', 'ktx')} if existing else None
         outputs = publish_atlas(paths[0], plist, texture, meta, dest, client, prepared_ktx=prepared_ktx,
                                 work_root=work_root, asset_metas=auxiliary,

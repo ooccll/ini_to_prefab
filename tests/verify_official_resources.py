@@ -42,12 +42,16 @@ def main():
     (client / 'ui/Image/Panel').mkdir(parents=True)
     source = make_tga(client)
     source.with_suffix('.cfg').write_text('[PreSize]\nWidth=9\nHeight=6', encoding='utf-8')
-    make_uitex(client)
+    synthetic_atlas = make_uitex(client)
+    synthetic_atlas.with_suffix('.txt').write_text(
+        'Farme\tLeft\tTop\tWidth\tHigh\tFile\n0\t0\t0\t4\t4\t背景条.tga\n'
+        '2\t0\t0\t6\t3\t按钮_99.tga\n', encoding='gbk')
     # Copy representative production sources, preserving the source-relative path.
     game = Path('G:/HD/sword3-products/client')
     production = [game / 'ui/Image/EYaSha/EYSLogo.tga', game / 'ui/Image/EYaSha/EYSLogo.cfg',
                   game / 'ui/Image/UItimate/UICommon/RevivePanel.UITex',
-                  game / 'ui/Image/UItimate/UICommon/RevivePanel.Tga']
+                  game / 'ui/Image/UItimate/UICommon/RevivePanel.Tga',
+                  *[game / ('ui/Image/UItimate/UICommon/Button_Paper' + suffix) for suffix in ('.UITex', '.Tga', '.txt')]]
     protected = {p: sha256(p) for p in production}
     protected.update({p: sha256(p) for p in [*OFFICIAL.glob('*.py'), *(OFFICIAL / 'lib').glob('*.py')]})
     for p in production:
@@ -65,6 +69,7 @@ def main():
         'Animated': {'._WndType': 'Animate', 'Image': 'ui/Image/Panel/Frames.UITex', 'Group': '0', 'ImageType': '11', 'Width': '12', 'Height': '8'},
         'ProductionSingle': {'._WndType': 'Image', 'Image': 'ui/Image/EYaSha/EYSLogo.tga', 'Width': '349', 'Height': '162'},
         'ProductionAtlas': {'._WndType': 'Image', 'Image': 'ui/Image/UItimate/UICommon/RevivePanel.UITex', 'Frame': '0'},
+        'NamedProductionAtlas': {'._WndType': 'Image', 'Image': 'ui/Image/UItimate/UICommon/Button_Paper.UITex', 'Frame': '58', 'ImageType': '11'},
     }
     for name, cfg in sections.items():
         if name != 'Root': cfg['._Parent'] = 'Root'
@@ -73,6 +78,17 @@ def main():
         out / 'old', project / 'assets', work_root=out / 'work')
     assert not manifest['unknowns'], manifest['unknowns']
     write_json(out / 'visual-assets.json', manifest)
+    from ini_to_prefab.frame_mapping import read_frame_mapping
+    for record in manifest['images'].values():
+        if record['directImage']: continue
+        import plistlib
+        base = Path(record['target'])
+        packed = plistlib.loads(asset_file(base, '.plist').read_bytes())
+        mapping = read_frame_mapping(base, packed['frames'])
+        assert len(mapping) == len(packed['frames'])
+    named_entries = read_json(project / 'assets/UIAtlas2/dx/Panel/Frames.json')
+    assert {e['frame']: e['name'] for e in named_entries if e['name'] != 'animates'} == {
+        0: 'Panel_Frames_beijingtiao.png', 2: 'Panel_Frames_anniu_99.png'}
     # PNG bytes from the integrated path must equal a direct invocation.
     for relative in ('Panel/Background.tga', 'EYaSha/EYSLogo.tga'):
         subprocess.run([sys.executable, '-B', str(OFFICIAL / 'TGAToPNG.py'), '-i', str(client / 'ui/Image' / relative),
