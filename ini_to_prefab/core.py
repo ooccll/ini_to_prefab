@@ -106,6 +106,13 @@ def _bool(value: str | None, default: bool = False) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _literal_text_flag(value):
+    try:
+        return int(value) != 0
+    except (TypeError, ValueError):
+        return _bool(value)
+
+
 def _vec2(x: float, y: float) -> dict[str, Any]:
     return {"__type__": "cc.Vec2", "x": x, "y": y}
 
@@ -690,7 +697,10 @@ class PrefabBuilder:
             font_size=metadata["fontSize"];text_color=tuple(metadata["color"][:3])
             if cfg.get("._WndType")=="Text" and source_text_metadata:
                 text=metadata["resolved"]
-                if metadata.get("raw") and not metadata.get("found") and cfg.get("OrgText")!="1":
+                literal = _literal_text_flag(cfg.get("OrgText"))
+                if literal and cfg.get("OrgText") != "1":
+                    text = cfg.get('$Text', '')
+                if metadata.get("raw") and not metadata.get("found") and not literal:
                     self.report["warnings"].append({"code":"string_missing","node":name,"source":metadata.get("source"),"key":metadata.get("lookupKey")})
             if metadata.get("vertical") or re.search(r"<[^>]+>",text):
                 self.report["warnings"].append({"code":"text_special_layout_requires_adapter","node":name})
@@ -728,8 +738,36 @@ class PrefabBuilder:
         extension = label_extension(self, name, node_id, cfg, obj, metadata)
         if extension:
             effects.append(self.add(extension))
+        localization = self._localized_text(name, node_id, cfg, text, metadata)
+        if localization:
+            effects.append(self.add(localization))
         self.text_effect_ids[node_id]=effects
         return self.add(obj)
+
+    def _localized_text(self, name, node_id, cfg, text, metadata):
+        catalog = self.visual_assets.get('localization')
+        if catalog is None or cfg.get('._WndType') != 'Text':
+            return None
+        from .hd_localization import localization_request
+        request = localization_request(self.sections[self.root_name], cfg, Path(catalog['clientRoot']))
+        if request is None:
+            return None
+        table = catalog.get('tables', {}).get(request.get('tablePath'), {})
+        entry = table.get('entries', {}).get(request['key'], {})
+        reason = request.get('reason') or entry.get('reason') or table.get('reason')
+        if not reason and metadata.get('found') is False:
+            reason = 'Source text probe did not resolve this table key'
+        if not reason and entry.get('value') != text:
+            reason = 'Target base text does not match the generated Label'
+        table_path = table.get('tablePath', request.get('tablePath'))
+        binding = dict(request, tablePath=table_path, mapped=not bool(reason))
+        self.visual_bindings.setdefault(name, {})['localization'] = binding
+        if reason:
+            binding['reason'] = reason
+            self.report['warnings'].append({'code': 'hd_localization_static', 'node': name, **binding})
+            return None
+        return {'__type__': 'cc.Localization', '_name': '', '_objFlags': 0, '_enabled': True,
+                'node': {'__id__': node_id}, 'tablePath': table_path, 'key': request['key'], '_id': ''}
 
     def _text_style(self, cfg: dict[str, str]) -> tuple[int, tuple[int, int, int]]:
         scheme = self.font_schemes.get(_int(cfg.get("FontScheme")), {})
@@ -742,7 +780,7 @@ class PrefabBuilder:
 
     def _text_value(self, cfg: dict[str, str], key: str) -> str:
         raw = cfg.get(key, "")
-        if not raw or _bool(cfg.get("OrgText"), False):
+        if not raw or _literal_text_flag(cfg.get("OrgText")):
             return raw
         table = self.string_tables.get(_int(cfg.get('TableType')), {}) if self.string_tables is not None else self.strings
         value = table.get(raw)
@@ -890,6 +928,11 @@ class PrefabBuilder:
         text = self._text_value(cfg, '$Text')
         placeholder_cfg = dict(cfg, OrgText=cfg.get('OrgPlaceholder', '0'), TableType=cfg.get('PlaceholderTableType', '0'))
         placeholder = self._text_value(placeholder_cfg, '$Placeholder')
+        if self.visual_assets.get('hdCapabilities', {}).get('localization'):
+            for key, flag in (('$Text', 'OrgText'), ('$Placeholder', 'OrgPlaceholder')):
+                if cfg.get(key) and not _literal_text_flag(cfg.get(flag)):
+                    self.report['warnings'].append({'code': 'hd_localization_static', 'node': name,
+                        'field': key, 'key': cfg[key], 'reason': 'EditBox exports this role as a static string'})
         width, height = self._node_size(name)
         left, right, top, bottom = (_num(cfg.get('Padding'+s)) for s in ('Left','Right','Top','Bottom'))
         for child_name, active in (("BACKGROUND_SPRITE", True), ("TEXT_LABEL", False), ("PLACEHOLDER_LABEL", True)):
@@ -1751,6 +1794,9 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         hd = load_hd_project(project, visual_assets)
         if hd:
             prepare_schemes(hd, visual_assets, options.client_root, used_scheme_ids(sections))
+            if visual_assets['hdCapabilities']['localization']:
+                from .hd_localization import prepare_localization
+                prepare_localization(hd, visual_assets, options.client_root, [sections])
         resources.extend(visual_assets['inputs'])
     builder = PrefabBuilder(root, sections, report, resolver, _load_strings(options.client_root, sections[root]),
         _load_numeric_ini(elem / "Font.ini"), _load_numeric_ini(elem / "fontlist.ini"),

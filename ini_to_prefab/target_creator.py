@@ -77,6 +77,11 @@ class HdCreator:
                 components / 'CCToggle.js': ('stateSFXEnabled:', 'uncheckedNormalSFX:', 'checkedDisabledSFX:'),
                 parser / 'StateSFX.js': ('toggles.filter(component => component.stateSFXEnabled)', 'toggleFields'),
             }),
+            'localization': self.supports({
+                components / 'CCLocalization.js': ('cc.Localization', 'tablePath:', 'key:'),
+                parser / 'Label.js': ('cc.Localization', 'textRef = localized.ref', 'labelText = localized.value'),
+                self.project / 'packages/localization-editor/binding.js': ('tables.resolve', 'tablePath', 'cc.ClearFlag'),
+            }),
         }
 
 

@@ -450,4 +450,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             'shadow':int(scheme.get('ProjectionSize','0')),'shadowColor':list(colors.get(scheme.get('ProjectionColor','black').lower(),(0,0,0)))}
     if hd and used_schemes:
         prepare_schemes(hd, manifest, client, used_schemes)
+    if hd and manifest['hdCapabilities']['localization']:
+        from .hd_localization import prepare_localization
+        prepare_localization(hd, manifest, client, [audit['sections'] for audit in audits])
     return manifest

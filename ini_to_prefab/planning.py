@@ -13,7 +13,7 @@ from .report_io import ReportStore, write_report
 # Only components already present in the target Cocos project may be generated.
 # Extend this set only after checking the target engine, never by shipping a script.
 EXISTING_COMPONENT_TYPES = {
-    'cc.Sprite', 'cc.Label', 'cc.LabelOutline', 'cc.LabelShadow', 'cc.LabelExt', 'cc.Button',
+    'cc.Sprite', 'cc.Label', 'cc.LabelOutline', 'cc.LabelShadow', 'cc.LabelExt', 'cc.Localization', 'cc.Button',
     'cc.Toggle', 'cc.ToggleGroupIndex', 'cc.ToggleGroup', 'cc.ToggleObject', 'cc.ButtonExt',
     'cc.EditBox', 'cc.ScrollView', 'cc.Layout', 'cc.Widget', 'cc.Mask',
     'cc.SFX', 'cc.MiniScene', 'cc.VideoPlayer', 'cc.WebView',
@@ -211,6 +211,10 @@ def symbolic_plan(objects: list[dict], identity: str) -> dict:
 def check_snapshot(snapshot: list[dict]) -> None:
     for record in snapshot:
         path = Path(record['path'])
+        if record.get('absent') is True:
+            if path.exists() or path.is_symlink():
+                raise ValueError(f'input appeared since plan/audit: {path}')
+            continue
         if not path.is_file() or sha256(path) != record['sha256']:
             raise ValueError(f'input changed since plan/audit: {path}')
 
