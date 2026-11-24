@@ -1,4 +1,4 @@
-"""Desktop and command-line entry points for the UITex atlas converter."""
+"""Desktop and command-line entry points for the standalone image converter."""
 from __future__ import annotations
 
 import argparse
@@ -8,41 +8,45 @@ from queue import Empty, Queue
 import sys
 from threading import Thread
 
+from ini_to_prefab.default_paths import DEFAULT_ATLAS_ROOT
+
 
 def summary(result) -> str:
-    return f'转换结束。成功 {result.succeeded} 个，跳过 {result.skipped} 个，失败 {result.failed} 个。'
+    return f'图集和独立图片转换结束。成功 {result.succeeded} 项，跳过 {result.skipped} 项，失败 {result.failed} 项。'
 
 
 def run_gui() -> None:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
-    from ini_to_prefab.atlas_batch import convert_directory
+    from ini_to_prefab.atlas_batch import convert_directory, texture_destination_for
 
     class App(tk.Tk):
         def __init__(self):
             super().__init__()
-            self.title('UITex 批量转 Cocos 图集')
+            self.title('Cocos 图集和独立图片批量转换')
             self.geometry('760x500')
             self.minsize(580, 380)
             self.source = tk.StringVar()
-            self.destination = tk.StringVar()
-            self.status = tk.StringVar(value='选择源目录和输出目录，工具会递归查找 UITex。')
+            self.destination = tk.StringVar(value=DEFAULT_ATLAS_ROOT.as_posix())
+            self.texture = tk.StringVar()
+            self.status = tk.StringVar(value='选择素材源目录，工具会递归查找 UITex 和独立图片。')
             self.events = Queue()
             self.running = False
-            self.output = None
             self.inputs = []
             self.build()
+            self.destination.trace_add('write', self.update_texture_destination)
+            self.update_texture_destination()
             self.protocol('WM_DELETE_WINDOW', self.close)
 
         def build(self):
             main = ttk.Frame(self, padding=14)
             main.pack(fill='both', expand=True)
             main.columnconfigure(1, weight=1)
-            main.rowconfigure(4, weight=1)
+            main.rowconfigure(5, weight=1)
 
             fields = [
-                ('UITex 源目录', self.source),
+                ('素材源目录', self.source),
                 ('图集输出目录', self.destination),
             ]
             for row, (label, variable) in enumerate(fields):
@@ -54,21 +58,40 @@ def run_gui() -> None:
                 self.inputs.extend((entry, browse))
             self.inputs[0].focus_set()
 
-            self.run_button = ttk.Button(main, text='开始转换', command=self.start)
-            self.run_button.grid(row=2, column=2, sticky='e', pady=10)
-            self.open_button = ttk.Button(main, text='打开输出目录', command=self.open_output, state='disabled')
-            self.open_button.grid(row=2, column=1, sticky='e', padx=(0, 8), pady=10)
+            ttk.Label(main, text='独立图片输出目录').grid(row=2, column=0, sticky='w', padx=(0, 10), pady=4)
+            ttk.Entry(main, textvariable=self.texture, state='readonly').grid(row=2, column=1, sticky='ew', pady=4)
+
+            actions = ttk.Frame(main)
+            actions.grid(row=3, column=0, columnspan=3, sticky='e', pady=10)
+            self.open_texture_button = ttk.Button(actions, text='打开图片目录', state='disabled',
+                                                  command=lambda: self.open_output(self.texture.get()))
+            self.open_texture_button.pack(side='left', padx=(0, 8))
+            self.open_atlas_button = ttk.Button(actions, text='打开图集目录', state='disabled',
+                                                command=lambda: self.open_output(self.destination.get()))
+            self.open_atlas_button.pack(side='left', padx=(0, 8))
+            self.run_button = ttk.Button(actions, text='开始转换', command=self.start)
+            self.run_button.pack(side='left')
             self.progress = ttk.Progressbar(main, mode='indeterminate')
-            self.progress.grid(row=3, column=0, columnspan=3, sticky='ew')
+            self.progress.grid(row=4, column=0, columnspan=3, sticky='ew')
 
             log_frame = ttk.Frame(main)
-            log_frame.grid(row=4, column=0, columnspan=3, sticky='nsew', pady=10)
+            log_frame.grid(row=5, column=0, columnspan=3, sticky='nsew', pady=10)
             self.log = tk.Text(log_frame, wrap='word', state='disabled')
             scrollbar = ttk.Scrollbar(log_frame, command=self.log.yview)
             self.log.configure(yscrollcommand=scrollbar.set)
             scrollbar.pack(side='right', fill='y')
             self.log.pack(side='left', fill='both', expand=True)
-            ttk.Label(main, textvariable=self.status).grid(row=5, column=0, columnspan=3, sticky='w')
+            ttk.Label(main, textvariable=self.status).grid(row=6, column=0, columnspan=3, sticky='w')
+
+        def update_texture_destination(self, *_):
+            value = self.destination.get().strip()
+            try:
+                texture = texture_destination_for(Path(value)).as_posix() if value else ''
+            except (OSError, RuntimeError, ValueError):
+                texture = ''
+            self.texture.set(texture)
+            self.open_atlas_button.configure(state='disabled')
+            self.open_texture_button.configure(state='disabled')
 
         def browse(self, variable):
             value = filedialog.askdirectory(parent=self, mustexist=variable is self.source)
@@ -86,15 +109,14 @@ def run_gui() -> None:
         def start(self):
             source, destination = self.source.get().strip(), self.destination.get().strip()
             if not source or not destination:
-                messagebox.showerror('缺少目录', '请选择 UITex 源目录和图集输出目录。', parent=self)
+                messagebox.showerror('缺少目录', '请选择素材源目录和图集输出目录。', parent=self)
                 return
-            self.output = None
-            self.open_button.configure(state='disabled')
             self.running = True
+            self.update_texture_destination()
             for widget in self.inputs + [self.run_button]:
                 widget.configure(state='disabled')
             self.status.set('正在转换…')
-            self.write_log(f'源目录 {source}\n输出目录 {destination}', clear=True)
+            self.write_log(f'源目录 {source}\n图集输出 {destination}\n独立图片输出 {self.texture.get()}', clear=True)
             self.progress.start()
 
             def worker():
@@ -104,7 +126,7 @@ def run_gui() -> None:
                 except Exception as exc:
                     self.events.put(('error', str(exc)))
                 else:
-                    self.events.put(('result', (result, Path(destination).expanduser().absolute())))
+                    self.events.put(('result', result))
 
             Thread(target=worker).start()
             self.after(75, self.poll)
@@ -122,12 +144,13 @@ def run_gui() -> None:
                     self.status.set('转换失败，详情见上方日志。')
                     self.write_log(payload)
                 else:
-                    result, self.output = payload
-                    message = summary(result)
+                    message = summary(payload)
                     self.write_log(message)
                     self.status.set(message)
-                    if self.output.is_dir():
-                        self.open_button.configure(state='normal')
+                    for button, path in ((self.open_atlas_button, self.destination.get().strip()),
+                                         (self.open_texture_button, self.texture.get())):
+                        if path and Path(path).expanduser().is_dir():
+                            button.configure(state='normal')
                 self.running = False
                 self.progress.stop()
                 for widget in self.inputs + [self.run_button]:
@@ -135,10 +158,10 @@ def run_gui() -> None:
                 return
             self.after(75, self.poll)
 
-        def open_output(self):
+        def open_output(self, path):
             try:
-                os.startfile(str(self.output))
-            except OSError as exc:
+                os.startfile(str(Path(path.strip()).expanduser().absolute()))
+            except (OSError, RuntimeError, ValueError) as exc:
                 messagebox.showerror('无法打开输出目录', str(exc), parent=self)
 
         def close(self):
@@ -151,16 +174,14 @@ def run_gui() -> None:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description='递归转换 UITex 目录，生成 Cocos Creator 图集。')
-    parser.add_argument('source', type=Path, nargs='?', metavar='源目录')
-    parser.add_argument('destination', type=Path, nargs='?', metavar='输出目录')
+    parser = argparse.ArgumentParser(description='递归转换 UITex 图集和独立图片，生成 Cocos Creator 资源。')
+    parser.add_argument('source', type=Path, nargs='?', metavar='素材源目录')
+    parser.add_argument('destination', type=Path, nargs='?', metavar='图集输出目录',
+                        default=DEFAULT_ATLAS_ROOT, help=f'默认 {DEFAULT_ATLAS_ROOT.as_posix()}')
     args = parser.parse_args(argv)
-    if args.source is None and args.destination is None:
+    if args.source is None:
         run_gui()
         return 0
-    if args.destination is None:
-        parser.error('请同时指定源目录和输出目录。')
-
     from ini_to_prefab.atlas_batch import convert_directory
     try:
         result = convert_directory(args.source, args.destination)

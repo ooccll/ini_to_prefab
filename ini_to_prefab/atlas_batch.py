@@ -1,4 +1,4 @@
-"""Recursively convert UITex resources and publish each Creator atlas as a unit."""
+"""Convert UITex atlases and standalone images, publishing each Creator resource as a unit."""
 from __future__ import annotations
 
 from contextlib import ExitStack
@@ -9,9 +9,13 @@ from pathlib import Path
 import tempfile
 from typing import Callable
 
+from . import single_image
 from .atlas import SUFFIXES, asset_file, check_texture_links
 from .atlas_publication import AtlasMutex
 from .batch_atlas_asset import build_atlas
+from .batch_atlas_packing import companion_texture
+from .batch_single_image import build_image
+from .default_paths import DEFAULT_ATLAS_ROOT, texture_root_for_atlas
 from .publication import Publication, digest
 from .toolkit import read_json
 from .workspace import safe_remove_task
@@ -24,17 +28,45 @@ class BatchResult:
     failed: int = 0
 
 
-def _scan(source: Path, destination: Path) -> list[Path]:
+def _atlas_directory(destination: Path) -> Path | None:
+    return next((p for p in (*reversed(destination.parents), destination)
+                 if p.name.casefold() in {'uiatlas', 'uiatlas2'}), None)
+
+
+def texture_destination_for(atlas_destination: Path) -> Path:
+    atlas = Path(atlas_destination).expanduser().absolute()
+    directory = _atlas_directory(atlas)
+    if directory is None:
+        return atlas / 'Texture'
+    relative = atlas.relative_to(directory.parent)
+    return directory.parent / texture_root_for_atlas(relative)
+
+
+def _scan(source: Path, destinations: set[Path]) -> tuple[list[Path], set[Path]]:
     def raise_error(error):
         raise error
 
-    found = []
+    atlases, images = [], []
     for folder, directories, filenames in os.walk(source, onerror=raise_error):
         parent = Path(folder)
         directories[:] = [name for name in directories if not (parent / name).is_junction()
-                          and (parent / name).resolve() != destination]
-        found.extend(parent / name for name in filenames if Path(name).suffix.casefold() == '.uitex')
-    return sorted(found, key=lambda path: path.relative_to(source).as_posix().casefold())
+                          and (parent / name).resolve() not in destinations]
+        for name in filenames:
+            extension = Path(name).suffix.casefold()
+            if extension == '.uitex':
+                atlases.append(parent / name)
+            elif extension in single_image.IMAGE_EXTENSIONS:
+                images.append(parent / name)
+    companions = {path.with_suffix('.tga') for path in atlases}
+    if images:
+        for atlas in atlases:
+            try:
+                companions.add(companion_texture(atlas).resolve())
+            except (OSError, ValueError):
+                # The atlas job reports a bad header or missing texture with its own path.
+                pass
+    images = [path for path in images if path.resolve() not in companions]
+    return sorted(atlases + images, key=lambda p: p.as_posix().casefold()), companions
 
 
 def _recover(work: Path, targets: list[Path]) -> None:
@@ -67,26 +99,38 @@ def _recover(work: Path, targets: list[Path]) -> None:
 
 
 def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[str], None]) -> bool:
-    targets = [asset_file(existing, suffix) for suffix in SUFFIXES]
+    atlas = source.suffix.casefold() == '.uitex'
+    suffixes = SUFFIXES if atlas else single_image.SUFFIXES
+    targets = [asset_file(existing, suffix) for suffix in suffixes]
     work_root = Path(tempfile.gettempdir()).resolve() / 'uitex-atlas-batch'
     key = hashlib.sha256(os.path.normcase(str(existing)).encode('utf-8')).hexdigest()
     work = work_root / key
     with AtlasMutex(existing):
         if work.exists():
-            _recover(work, targets)
+            _recover(work, [asset_file(existing, suffix) for suffix in SUFFIXES])
             safe_remove_task(work, work_root)
         work.mkdir(parents=True)
         try:
             publication = Publication(work, work / 'journal', [existing.parent])
+            publication.watch(source)
             for path in targets:
                 publication.watch(path)
                 publication.add_lock(path)
-            staged = build_atlas(source, root, work, existing, warn=progress)
+            if atlas:
+                staged = build_atlas(source, root, work, existing, warn=progress)
+            else:
+                for suffix in ('.plist', '.plist.meta'):
+                    if publication.watch(asset_file(existing, suffix)) is not None:
+                        raise ValueError(f'已有同名图集，无法写入单图：{existing}')
+                if source.suffix.casefold() == '.tga':
+                    publication.watch(source.with_suffix('.cfg'))
+                staged = build_image(source, work, existing, warn=progress)
             if staged is None:
                 return False
-            for path, suffix in zip(targets, SUFFIXES):
+            for path, suffix in zip(targets, suffixes):
                 publication.add(asset_file(staged, suffix), path)
-            publication.commit(lambda: check_texture_links(existing))
+            validate = check_texture_links if atlas else single_image.validate
+            publication.commit(lambda: validate(existing))
             return True
         finally:
             journal = work / 'publication.json'
@@ -95,30 +139,59 @@ def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[s
                 safe_remove_task(work, work_root)
 
 
-def convert_directory(source: Path, destination: Path, *, progress: Callable[[str], None] = print) -> BatchResult:
+def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
+                      progress: Callable[[str], None] = print) -> BatchResult:
     source = Path(source).expanduser().resolve()
-    destination = Path(destination).expanduser().resolve()
+    selected = Path(destination).expanduser().absolute()
+    destination = selected.resolve()
+    texture = texture_destination_for(selected).resolve()
     if not source.is_dir():
-        raise ValueError(f'找不到 UITex 源目录：{source}')
-    if destination.exists() and not destination.is_dir():
-        raise ValueError(f'输出路径不是目录：{destination}')
-    inputs = _scan(source, destination)
+        raise ValueError(f'找不到源目录：{source}')
+    for directory in {destination, texture}:
+        if directory.exists() and not directory.is_dir():
+            raise ValueError(f'输出路径不是目录：{directory}')
+    root = source
+    atlas_directory = _atlas_directory(selected)
+    if atlas_directory and atlas_directory.name.casefold() == 'uiatlas':
+        root = next((p for p in (source, *source.parents)
+                     if p.name.casefold() == 'image' and p.parent.name.casefold() == 'ui'), source)
+    inputs, companions = _scan(source, {destination, texture})
+    # An in-place atlas from an earlier batch can appear in the source scan as a PNG.
+    sheets = {destination / path.relative_to(root).with_suffix('.png') for path in inputs
+              if path.suffix.casefold() == '.uitex'}
+    inputs = [path for path in inputs if path not in sheets or not path.with_suffix('.plist').is_file()]
     if not inputs:
-        raise ValueError(f'源目录及其子目录中没有 UITex：{source}')
+        raise ValueError(f'源目录及其子目录中没有 UITex 或支持的独立图片：{source}')
 
     result = BatchResult()
-    progress(f'找到 {len(inputs)} 个 UITex 图集。')
-    for index, path in enumerate(inputs, 1):
-        relative = path.relative_to(source)
+    by_target: dict[Path, list[Path]] = {}
+    planned = []
+    for path in inputs:
+        parent = destination if path.suffix.casefold() == '.uitex' else texture
+        relative = path.relative_to(root)
+        target = (parent / relative.parent).resolve() / relative.stem
+        planned.append((path, parent, target))
+        by_target.setdefault(target, []).append(path)
+    protected = {p.resolve() for p in inputs} | companions
+    atlas_count = len(sheets)
+    progress(f'找到 {atlas_count} 个 UITex 图集、{len(inputs) - atlas_count} 张独立图片。')
+    for index, (path, parent, existing) in enumerate(planned, 1):
+        relative = path.relative_to(root)
         label = f'[{index}/{len(inputs)}] {relative}'
         progress(f'{label}  正在转换')
         try:
-            existing = (destination / relative.with_suffix('')).resolve()
-            if not existing.is_relative_to(destination):
+            if len(by_target[existing]) > 1:
+                names = '、'.join(str(p.relative_to(root)) for p in by_target[existing])
+                raise ValueError(f'输出文件名冲突：{names} → {existing}.png')
+            if not existing.is_relative_to(parent):
                 raise ValueError(f'输出目录链接指向所选目录之外：{existing}')
-            if any(asset_file(existing, suffix).is_symlink() for suffix in SUFFIXES):
-                raise ValueError(f'图集输出文件指向符号链接：{existing}')
-            converted = _convert_one(path, source, existing, progress)
+            suffixes = SUFFIXES if path.suffix.casefold() == '.uitex' else single_image.SUFFIXES
+            if any(asset_file(existing, s).is_symlink() for s in suffixes):
+                raise ValueError(f'输出文件指向符号链接：{existing}')
+            png = asset_file(existing, '.png').resolve()
+            if png in protected and png != path.resolve():
+                raise ValueError(f'输出会覆盖源图片：{png}')
+            converted = _convert_one(path, root, existing, progress)
         except Exception as exc:
             result.failed += 1
             progress(f'{label}  失败：{exc}')

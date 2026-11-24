@@ -43,7 +43,13 @@ def _read_uitex(source: Path) -> dict:
     return details
 
 
-def _texture_path(source: Path, texture_name: str) -> Path:
+def companion_texture(source: Path, texture_name: str | None = None) -> Path:
+    if texture_name is None:
+        with source.open('rb') as stream:
+            header = stream.read(88)
+        if len(header) < 88 or header[:2] != b'UI':
+            raise ValueError(f'UITex 文件头无效：{source}')
+        texture_name = header[24:56].split(b'\0', 1)[0].decode('gbk', errors='replace')
     candidates = []
     if texture_name:
         named = source.parent / texture_name
@@ -184,7 +190,7 @@ def pack_uitex(source: Path, source_root: Path, work: Path, *, warn) -> dict:
     if not frames:
         return {'empty': True, 'empty_frames': empty_frames}
 
-    texture = _texture_path(source, details['header']['tga_filename'])
+    texture = companion_texture(source, details['header']['tga_filename'])
     with Image.open(texture) as image:
         original = image.convert('RGBA')
     for index, (x, y, w, h) in frames.items():
