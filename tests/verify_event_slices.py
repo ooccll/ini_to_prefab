@@ -14,6 +14,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from ini_to_prefab.default_paths import DEFAULT_FONT_ROOT
 from ini_to_prefab.toolkit import read_json, write_json, call_json, sha256
 from verify_atlas_parity import CREATOR, REFERENCE, RENDER_MAIN, RENDER_SCENE
 from font_fallback_oracle import prepare_probe, SCENE as FONT_SCENE
@@ -73,6 +74,8 @@ def main():
     project = out / 'creator'; oracle.create_project(project)
     # The real exporter expects the project's collision matrix profile.
     shutil.copy2(ASSETS.parent / 'settings/project.json', project / 'settings/project.json')
+    write_json(project / 'local/settings.json', {'use-global-engine-setting': False, 'use-default-js-engine': False,
+               'js-engine-path': str(ASSETS.parent.parent / 'engine'), 'use-default-cpp-engine': True})
     refs = call_json('prefab_tool', 'uuid', PREFAB, '--resolve')
     protected = {}
     def copy(source, relative):
@@ -101,7 +104,7 @@ def main():
     frame_meta = read_json(project / 'assets/UIAtlas2/dx/UItimate/UICommon/Button_Paper.plist.meta')
     frame_name = 'UItimate_UICommon_Button_Paper_zhizhiyeqianxia1_0.png'
     frame_uuid = frame_meta['subMetas'][frame_name]['uuid']
-    font_probe = prepare_probe(out, project, ASSETS/'Fonts')
+    font_probe = prepare_probe(out, project, DEFAULT_FONT_ROOT)
     before = {p: sha256(p) for p in (project / 'assets').rglob('*.meta') if p.name != 'Main.fire.meta'}
     before_values = {p: read_json(p) for p in before}
     write_json(project / 'oracle-actions.json', [])

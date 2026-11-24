@@ -25,7 +25,7 @@ def prepare_probe(out, project, fonts):
     # Use the real resource preparation path with fixture source facts, then
     # import the selected existing font into the disposable project only.
     stage = out / 'font-stage/assets'
-    before = {p:sha256(p) for p in fonts.rglob('*') if p.is_file()}
+    before = {p:sha256(p) for p in fonts.glob('*') if p.is_file()}
     with patch('ini_to_prefab.toolkit.read_ini', scheme):
         manifest = prepare_visual_assets([{'sections':sections,'visual':facts}], client, out/'old', stage, fonts)
     assert all(sha256(p)==digest for p,digest in before.items())
@@ -33,7 +33,7 @@ def prepare_probe(out, project, fonts):
     entry = next(iter(manifest['fonts'].values()))
     assert entry['fallback'] and not entry['publish']
     import shutil
-    target = project/'assets/Fonts/Base/fzht_GBK.TTF'
+    target = project/'assets/Fonts/fzht_GBK.TTF'
     target.parent.mkdir(parents=True, exist_ok=True)
     for suffix in ('', '.meta'):
         selected=Path(entry['stagedPath']+suffix); dest=Path(str(target)+suffix)
@@ -56,7 +56,7 @@ async function verifyFontFallback(request, parse, uuidmap) {
   parse([probe.source], 'creator', request.exportOutput, uuidmap, false);
   const result = JSON.parse(fs.readFileSync(path.join(request.exportOutput, 'Prefab/FontFallback.prefab.json'), 'utf8'));
   const label = result.root.children.find(n => n.object.labelText === '字体回退测试');
-  if (!label || label.object.fontType !== 'TTF' || !label.object.fontName.replace(/\\/g,'/').endsWith('Fonts/Base/fzht_GBK.TTF'))
+  if (!label || label.object.fontType !== 'TTF' || !label.object.fontName.replace(/\\/g,'/').endsWith('Fonts/fzht_GBK.TTF'))
     throw Error('Exporter lost fallback font: ' + JSON.stringify(label));
   if (label.object.fontSize !== 24 || label.object.outline.width !== 2 || label.object.shadow.offset.x !== 1)
     throw Error('Exporter changed source text styling');

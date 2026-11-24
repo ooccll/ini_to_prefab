@@ -17,6 +17,8 @@ from typing import Any
 from .toolkit import read_ini, read_json, write_json, sha256, verify_tools
 from .report_io import ReportStore, write_report
 from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, validate_ktx, png_size
+from .default_paths import (DEFAULT_ASSETS_ROOT, DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_ATLAS_ROOT,
+                            LEGACY_ATLAS_ASSET_SUBDIR, texture_root_for_atlas)
 
 
 SPRITE_MATERIAL_UUID = "eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432"
@@ -44,12 +46,22 @@ class ConversionOptions:
     visual_assets: dict | None = None
     identity_namespace: str = "legacy-ui"
     work_root: Path | None = None
+    texture_root: Path | None = None
 
     def resolve(self) -> "ConversionOptions":
         self.ini_path = Path(self.ini_path).resolve()
         self.prefab_root = Path(self.prefab_root).resolve()
         self.client_root = Path(self.client_root).resolve()
-        self.atlas_root = (self.atlas_root or self.prefab_root.parent / "UIAtlas2" / "dx").resolve()
+        if self.atlas_root is None:
+            assets = next((p for p in self.prefab_root.parents if p.name.casefold() == 'assets'), self.prefab_root.parent)
+            self.atlas_root = DEFAULT_ATLAS_ROOT if assets == DEFAULT_ASSETS_ROOT else assets / DEFAULT_ATLAS_ASSET_SUBDIR
+            legacy_root = assets / LEGACY_ATLAS_ASSET_SUBDIR
+            if not self.atlas_root.is_dir() and legacy_root.is_dir():
+                self.atlas_root = legacy_root
+        if self.texture_root is None:
+            self.texture_root = texture_root_for_atlas(self.atlas_root)
+        self.texture_root = self.texture_root.resolve()
+        self.atlas_root = self.atlas_root.resolve()
         if self.merge_tga is None:
             from .toolkit import tool
             self.merge_tga = tool("MergeTgaCli")
@@ -131,12 +143,14 @@ class AtlasResolver:
         self.report = report
         self.frames: dict[tuple[str, int], dict[str, Any]] = {}
         self.empty_frames: dict[str, set[int]] = {}
+        self.image_records = {record['rawPath'].replace('\\', '/').casefold(): record
+                              for record in (options.visual_assets or {}).get('images', {}).values()
+                              if record.get('rawPath')}
 
     def is_empty_frame(self, image: str, frame: int) -> bool:
         key = image.replace('\\', '/').casefold()
         if key not in self.empty_frames:
-            record = next((v for v in (self.options.visual_assets or {}).get('images', {}).values()
-                           if v['rawPath'].replace('\\', '/').casefold() == key), {})
+            record = self.image_records.get(key, {})
             if 'emptyFrames' in record:
                 empty = record['emptyFrames']
             else:
@@ -147,19 +161,14 @@ class AtlasResolver:
             self.empty_frames[key] = set(empty)
         return frame in self.empty_frames[key]
 
-    def _target_base(self, image: str) -> Path:
-        normalized = image.replace("/", "\\")
-        match = re.search(r"ui\\Image\\(.*)", normalized, re.I)
-        relative = Path(match.group(1)) if match else Path(Path(normalized).name)
-        return self.options.atlas_root / relative.with_suffix("")
-
     def resolve(self, image: str, frame: int, image_type: int = 0) -> dict[str, Any] | None:
         if self.is_empty_frame(image, frame):
             return None
         key = (image.lower(), frame, image_type)
         if key in self.frames:
             return self.frames[key]
-        base = self._target_base(image)
+        record = self.image_records.get(image.replace('\\', '/').casefold(), {})
+        base = Path(record['target']) if record.get('target') else _atlas_base(self.options, image)
         from .single_image import IMAGE_EXTENSIONS, resolve as resolve_image
         if Path(image).suffix.lower() in IMAGE_EXTENSIONS:
             try:
@@ -210,18 +219,26 @@ class AtlasResolver:
             return None
 
 
+def _image_relative_path(image: str) -> Path:
+    normalized = image.replace('\\', '/')
+    match = re.search(r'ui/Image/(.*)', normalized, re.I)
+    relative = Path(match.group(1) if match else Path(normalized).name)
+    if relative.anchor or '..' in relative.parts:
+        raise ValueError(f'Image path escapes its output directory: {image}')
+    return relative
+
+
 def _source_uitex(client_root: Path, image: str) -> Path:
-    normalized = image.replace("/", "\\")
-    match = re.search(r"ui\\Image\\(.*)", normalized, re.I)
-    relative = Path(match.group(1)) if match else Path(Path(normalized).name)
-    return client_root / "ui" / "Image" / relative
+    return client_root / 'ui/Image' / _image_relative_path(image)
 
 
 def _atlas_base(options: ConversionOptions, image: str) -> Path:
-    normalized = image.replace("/", "\\")
-    match = re.search(r"ui\\Image\\(.*)", normalized, re.I)
-    relative = Path(match.group(1)) if match else Path(Path(normalized).name)
-    return options.atlas_root / relative.with_suffix("")
+    from .single_image import IMAGE_EXTENSIONS
+    relative = _image_relative_path(image)
+    root = options.atlas_root
+    if relative.suffix.casefold() in IMAGE_EXTENSIONS:
+        root = options.texture_root or texture_root_for_atlas(root)
+    return root / relative.with_suffix("")
 
 
 def _write_atlas_meta(base: Path, plist_data: dict[str, Any], identity: str) -> None:

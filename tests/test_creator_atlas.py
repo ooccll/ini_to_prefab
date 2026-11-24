@@ -1,6 +1,8 @@
 import copy
 import json
+import os
 import plistlib
+import subprocess
 import uuid
 from pathlib import Path
 
@@ -198,6 +200,33 @@ def test_invalid_metadata_backup_reset_and_numeric_uuid_rejection(tmp_path):
     write_meta(Path(str(invalid) + '.meta'), {'uuid': 42})
     with pytest.raises(ValueError, match='UUID'):
         store.read(invalid)
+
+
+def test_corrupt_metadata_recovers_creator_uuid_through_linked_atlas_root(tmp_path):
+    project = tmp_path / 'project_hd'
+    assets = project / 'assets'
+    assets.mkdir(parents=True)
+    physical = tmp_path / 'JX3Native/ui/UIAtlas'
+    physical.mkdir(parents=True)
+    alias = assets / 'UIAtlas'
+    if os.name == 'nt':
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(alias), str(physical)],
+                       check=True, capture_output=True)
+    else:
+        alias.symlink_to(physical, target_is_directory=True)
+    asset = physical / 'Panel.png'
+    asset.write_bytes(b'image')
+    broken_meta = Path(str(asset) + '.meta')
+    broken_meta.write_bytes(b'{broken json')
+    write_meta(project / 'library/uuid-to-mtime.json', {
+        'creator-uuid': {'relativePath': r'UIAtlas\Panel.png', 'meta': 100},
+    })
+    store = IdentityStore(tmp_path / 'state', project)
+    assert store.read(asset) == {'uuid': 'creator-uuid'}
+    assert store.read(alias / 'Panel.png') == {'uuid': 'creator-uuid'}
+    assert broken_meta.read_bytes() == b'{broken json'
+    backups = (tmp_path / 'state/atlas-meta-backup').glob('*.meta')
+    assert [backup.read_bytes() for backup in backups] == [b'{broken json']
 
 
 def test_identity_database_commits_and_rolls_back_with_resources(tmp_path):

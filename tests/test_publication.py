@@ -204,6 +204,15 @@ def test_atlas_output_maps_to_any_uiatlas2_descendant_and_rejects_other_paths(tm
         atlas_asset_subdir_for_output(assets, assets/'Other')
 
 
+def test_hd_physical_atlas_root_and_descendants_do_not_require_a_creator_link(tmp_path):
+    assets = tmp_path / 'Tools/CocosCreator/project_hd/assets'
+    physical = tmp_path / 'JX3Native/ui/UIAtlas'
+    assert atlas_asset_subdir_for_output(assets, physical) == Path('UIAtlas')
+    assert atlas_asset_subdir_for_output(assets, physical / 'Login') == Path('UIAtlas/Login')
+    with pytest.raises(ValueError, match='inside'):
+        atlas_asset_subdir_for_output(assets, physical.parent / 'Other')
+
+
 def test_atlas_output_accepts_external_target_through_uiatlas2_junction(tmp_path):
     if os.name != 'nt':
         pytest.skip('junction behavior is Windows-specific')
@@ -217,13 +226,14 @@ def test_atlas_output_accepts_external_target_through_uiatlas2_junction(tmp_path
         link.rmdir()
 
 
-def test_final_pipeline_publishes_custom_atlas_subdir(tmp_path, monkeypatch):
+@pytest.mark.parametrize('atlas_path', ['project/assets/UIAtlas2/common', 'JX3Native/ui/UIAtlas'])
+def test_final_pipeline_publishes_to_selected_atlas_directory(tmp_path, monkeypatch, atlas_path):
     import ini_to_prefab.pipeline as pipeline
     monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path/'tool')
     monkeypatch.setattr(pipeline, '_convert_package', fake_package)
     ini = tmp_path/'Screen.ini'; ini.write_bytes(b'[Screen]')
     assets = tmp_path/'project/assets'
-    atlas = assets/'UIAtlas2/common'
+    atlas = tmp_path / atlas_path
     result = pipeline.automatic_convert(ini, prefab_root=assets/'Prefab/dx', atlas_output_root=atlas)
     assert result.ok, result.report
     assert (atlas/'pipeline-marker.bin').read_bytes() == b'atlas-output'

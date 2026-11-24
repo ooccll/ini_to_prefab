@@ -361,16 +361,23 @@ class IdentityStore:
 
     def _relative(self, asset: Path) -> str | None:
         resolved = asset.resolve()
-        candidates = [self.project_root / 'assets']
+        assets = (self.project_root / 'assets').resolve()
+        if resolved.is_relative_to(assets):
+            return resolved.relative_to(assets).as_posix().casefold()
+        # Creator stores asset-relative paths even when a directory is a junction.
+        # Publication works with the physical path, so recover the logical name.
+        matches = []
+        if assets.is_dir():
+            for child in assets.iterdir():
+                if child.is_dir():
+                    physical = child.resolve()
+                    if physical != child and resolved.is_relative_to(physical):
+                        matches.append(Path(child.name) / resolved.relative_to(physical))
+        if len(matches) == 1:
+            return matches[0].as_posix().casefold()
         for parent in resolved.parents:
             if parent.name.casefold() == 'mui' and parent.parent.name.casefold() == 'client':
-                candidates.append(parent)
-                break
-        for root in candidates:
-            try:
-                return resolved.relative_to(root.resolve()).as_posix().casefold()
-            except ValueError:
-                pass
+                return resolved.relative_to(parent).as_posix().casefold()
         return None
 
     def _known(self, asset: Path) -> str | None:

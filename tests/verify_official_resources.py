@@ -24,10 +24,68 @@ from ini_to_prefab import official_resources as official, toolkit, visual
 from ini_to_prefab.asset_identity import include_embedded_textures
 from ini_to_prefab.atlas import asset_file
 from ini_to_prefab.core import AtlasResolver, ConversionOptions, PrefabBuilder
+from ini_to_prefab.default_paths import DEFAULT_ASSETS_ROOT, DEFAULT_FONT_ROOT
 from ini_to_prefab.planning import symbolic_plan
 from ini_to_prefab.toolkit import read_json, write_json, sha256
 from test_official_resources import OFFICIAL, make_tga, make_uitex
 from verify_atlas_parity import CREATOR, REFERENCE, RENDER_MAIN, RENDER_SCENE
+
+
+EXPORT_SCENE = r"""
+async function verifyExport(request) {
+  const path = require('path');
+  const utils = require(path.join(request.exporter, 'Utils.js'));
+  const parse = require(path.join(request.exporter, 'parser/ConvertFireToJson.js'));
+  const uuidmap = await new Promise(resolve => utils.getAssetsInfo(resolve));
+  const errors = [], originalError = Editor.error;
+  Editor.error = (...args) => { errors.push(args.map(String).join(' ')); originalError(...args); };
+  try {
+    parse([request.source], 'creator', request.output, uuidmap, false);
+  } catch (error) {
+    errors.push(String(error.stack || error));
+    return {errors};
+  } finally {
+    Editor.error = originalError;
+  }
+  const output = path.join(request.output, 'Prefab/Official.prefab.json');
+  const data = JSON.parse(fs.readFileSync(output, 'utf8'));
+  const nodes = {};
+  function visit(node) {
+    const properties = node.object.node || node.object;
+    nodes[properties.name] = node.object;
+    (node.children || []).forEach(visit);
+  }
+  visit(data.root);
+  const texture = nodes.Plain.spriteFrameName;
+  const font = nodes.HoverText__text;
+  const assets = path.join(Editor.remote.Project.path, 'assets');
+  return {
+    output, errors, texture, frame: nodes.Atlas.spriteFrameName,
+    font: {name: font.fontName, type: font.fontType, text: font.labelText},
+    spriteFrames: data.spriteFrames || [],
+    spriteAtlas: data.spriteAtlas || [],
+    hasStandaloneFrame: (data.spriteFrames || []).some(frame => frame.texturePath === texture),
+    missingAtlasJson: (data.spriteAtlas || []).filter(file => !fs.existsSync(path.join(assets, file))),
+  };
+}
+"""
+
+
+def configure_hd_project(project, hd_project):
+    settings = read_json(project / 'project.json')
+    settings['ui_solution'] = 'hd'
+    write_json(project / 'project.json', settings)
+    shutil.copy2(hd_project / 'settings/project.json', project / 'settings/project.json')
+    write_json(project / 'local/settings.json', {'use-global-engine-setting': False, 'use-default-js-engine': False,
+               'js-engine-path': str(hd_project.parent / 'engine'), 'use-default-cpp-engine': True})
+    # The HD engine imports Project.js through this package URL on startup. Register
+    # the real module without launching the production plugin's resource link installer.
+    name = 'creator-luacpp-support'
+    package = project / 'packages' / name
+    write_json(package / 'package.json', {'name': name, 'version': '1.0.0', 'main': 'main.js'})
+    (package / 'main.js').write_text('module.exports = {};', encoding='utf-8')
+    (package / 'core').mkdir()
+    shutil.copy2(hd_project / 'packages' / name / 'core/Project.js', package / 'core/Project.js')
 
 
 def main():
@@ -38,6 +96,8 @@ def main():
     spec.loader.exec_module(oracle)
     project = out / 'creator'
     oracle.create_project(project)
+    hd_project = DEFAULT_ASSETS_ROOT.parent
+    configure_hd_project(project, hd_project)
     client = out / 'client'
     (client / 'ui/Image/Panel').mkdir(parents=True)
     source = make_tga(client)
@@ -54,6 +114,7 @@ def main():
                   *[game / ('ui/Image/UItimate/UICommon/Button_Paper' + suffix) for suffix in ('.UITex', '.Tga', '.txt')]]
     protected = {p: sha256(p) for p in production}
     protected.update({p: sha256(p) for p in [*OFFICIAL.glob('*.py'), *(OFFICIAL / 'lib').glob('*.py')]})
+    protected.update({p: sha256(p) for p in DEFAULT_FONT_ROOT.glob('*') if p.is_file()})
     for p in production:
         target = client / p.relative_to(game)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -78,7 +139,7 @@ def main():
     facts = {'nodes': {}}
     manifest = visual.prepare_visual_assets([{'sections': sections, 'visual': facts}], client,
         out / 'old', project / 'assets', work_root=out / 'work',
-        imported_font_root=game.parent / 'tools/CocosCreator/project/assets/Fonts')
+        imported_font_root=DEFAULT_FONT_ROOT)
     assert not manifest['unknowns'], manifest['unknowns']
     write_json(out / 'visual-assets.json', manifest)
     from ini_to_prefab.frame_mapping import read_frame_mapping
@@ -89,7 +150,8 @@ def main():
         packed = plistlib.loads(asset_file(base, '.plist').read_bytes())
         mapping = read_frame_mapping(base, packed['frames'])
         assert len(mapping) == len(packed['frames'])
-    named_entries = read_json(project / 'assets/UIAtlas2/dx/Panel/Frames.json')
+    atlas_root = Path(manifest['atlasAssetRoot'])
+    named_entries = read_json(atlas_root / 'Panel/Frames.json')
     assert {e['frame']: e['name'] for e in named_entries if e['name'] != 'animates'} == {
         0: 'Panel_Frames_beijingtiao.png', 2: 'Panel_Frames_anniu_99.png'}
     # PNG bytes from the integrated path must equal a direct invocation.
@@ -98,7 +160,9 @@ def main():
             '--src-root', str(client / 'ui/Image'), '--dst-root', str(out / 'reference'), '--overwrite'],
             check=True, capture_output=True)
         png = Path(relative).with_suffix('.png')
-        assert (out / 'reference' / png).read_bytes() == (project / 'assets/UIAtlas2/dx' / png).read_bytes()
+        target = Path(manifest['images'][visual.path_key(client / 'ui/Image' / relative)]['target'])
+        assert asset_file(target, '.png') == project / 'assets/Texture' / png
+        assert (out / 'reference' / png).read_bytes() == asset_file(target, '.png').read_bytes()
     options = ConversionOptions(source, project / 'assets/Prefab', client,
         Path(manifest['atlasAssetRoot']), visual_assets=manifest)
     report = {'warnings': [], 'errors': []}
@@ -115,17 +179,17 @@ def main():
     refs = include_embedded_textures(prefab, toolkit.call_json('prefab_tool', 'uuid', prefab, '--resolve'))
     assert not [r for r in refs['refs'] if r.get('literal') and r.get('asset') == '(未找到)']
     assert clip_dependencies(prefab, refs['refs'])['ok']
-    assert '__slice' not in prefab.read_text(encoding='utf-8')
+    assert not any('__slice' in ref.get('asset', '') for ref in refs['refs'])
     for record in manifest['images'].values():
         if not record['directImage']:
             for suffix in ('.json', '.plist', '.plist.meta'):
                 assert '__slice' not in asset_file(Path(record['target']), suffix).read_text(encoding='utf-8')
     write_json(out / 'references.json', refs)
     # Compare our standalone META to a fresh native import, normalized for identity/name.
-    generated = project / 'assets/UIAtlas2/dx/Panel/Background'
+    generated = Path(manifest['images'][visual.path_key(source)]['target'])
     native = project / 'assets/Native.png'
     shutil.copy2(asset_file(generated, '.png'), native)
-    before = {p: p.read_bytes() for p in (project / 'assets/UIAtlas2').rglob('*.meta')}
+    before = {p: p.read_bytes() for root in (atlas_root, project / 'assets/Texture') for p in root.rglob('*.meta')}
     write_json(project / 'oracle-actions.json', [])
     oracle.run_creator(project, 'official-import')
     changed = [str(p) for p, data in before.items() if p.read_bytes() != data]
@@ -183,11 +247,13 @@ def main():
   instance.active = false;"""
     scene = RENDER_SCENE.replace('const frame = await loadAsset(request.uuid);', loader)
     scene = scene.replace('.some(value => value !== 3)', '.some((value, i) => value !== request.insets[i])')
+    scene = scene.replace('results.push(await render(request))',
+                          'results.push(await (request.exporter ? verifyExport(request) : render(request)))')
     package = project / 'packages/meta-parity'
     config = read_json(package / 'package.json'); config['scene-script'] = 'scene-script.js'
     write_json(package / 'package.json', config)
     (package / 'main.js').write_text(RENDER_MAIN, encoding='utf-8')
-    (package / 'scene-script.js').write_text(scene, encoding='utf-8')
+    (package / 'scene-script.js').write_text(scene + EXPORT_SCENE, encoding='utf-8')
     requests = []
     prefab_uuid = read_json(Path(str(prefab) + '.meta'))['uuid']
     for name, size, insets in [('Plain', (9, 6), [0, 0, 0, 0]), ('Nine', (18, 12), [3, 3, 2, 2]),
@@ -197,7 +263,9 @@ def main():
             requests.append({'prefab': prefab_uuid, 'node': name, 'reference': reference,
                 'mode': 'copy' if name == 'Plain' else 'sliced', 'insets': insets,
                 'width': size[0], 'height': size[1], 'output': str(out / f'{name}-{reference}.rgba')})
-    write_json(project / 'render-requests.json', requests)
+    export_request = {'exporter': str(hd_project / 'packages/creator-luacpp-support/core'),
+                      'source': str(prefab), 'output': str(out / 'export')}
+    write_json(project / 'render-requests.json', [*requests, export_request])
     env = dict(os.environ); env.pop('ELECTRON_RUN_AS_NODE', None)
     startup = subprocess.STARTUPINFO(); startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW; startup.wShowWindow = 0
     with (out / 'render.log').open('wb') as log:
@@ -210,6 +278,9 @@ def main():
             raise
     rendered = read_json(project / 'render-report.json')
     assert not code and not rendered.get('error'), rendered
+    exported = rendered['result'][-1]
+    write_json(out / 'export-verification.json', exported)
+    print('Export evidence:', out / 'export-verification.json', flush=True)
     checks = []
     for request in requests[::2]:
         name, w, h = request['node'], request['width'], request['height']
@@ -223,9 +294,15 @@ def main():
     source_pixels = np.array(Image.open(asset_file(generated, '.png')).convert('RGBA'))
     assert np.abs(plain.astype(int) - source_pixels.astype(int)).max() <= 1
     assert all(sha256(p) == digest for p, digest in protected.items())
+    assert not exported['errors'], exported
+    assert exported['font'] == {'name': 'Fonts/fzht_GBK.TTF', 'type': 'TTF', 'text': 'Hover label'}, exported
+    assert exported['frame'] == 'Panel_Frames_anniu_99.png', exported
+    assert 'UIAtlas/Panel/Frames.json' in exported['spriteAtlas'], exported
+    assert exported['texture'] == 'Texture/Panel/Background.png', exported
+    assert exported['hasStandaloneFrame'] and not exported['missingAtlasJson'], exported
     result = {'ok': True, 'metaCount': len(before), 'nativeSingleMetaEquivalent': True,
               'coldImportAndRestartStable': True, 'productionSourcesUnchanged': True,
-              'renderChecks': checks, 'project': str(project)}
+              'renderChecks': checks, 'export': exported, 'project': str(project)}
     write_json(out / 'verification.json', result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     print('Evidence:', out / 'verification.json')

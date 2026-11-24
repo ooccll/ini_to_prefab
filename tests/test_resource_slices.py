@@ -52,7 +52,7 @@ def test_cache_publication_unions_axes_keeps_identity_and_rolls_back(cached_atla
         work = tmp_path / f'round{index}'
         publication = Publication(work, tmp_path / 'journals', [atlas_root])
         manifest = prepare(cached_atlas, work, monkeypatch, image_type=mode, publication=publication)
-        dest = work / 'candidate/project/assets/UIAtlas2/dx/Common/Test'
+        dest = work / 'candidate/project/assets/UIAtlas/Common/Test'
         for suffix in SUFFIXES:
             publication.add(asset_file(dest, suffix), asset_file(base, suffix))
         publication.commit(lambda: None)
@@ -68,7 +68,7 @@ def test_cache_publication_unions_axes_keeps_identity_and_rolls_back(cached_atla
     work = tmp_path / 'failure'
     publication = Publication(work, tmp_path / 'journals', [atlas_root])
     prepare(cached_atlas, work, monkeypatch, image_type=10, publication=publication)
-    dest = work / 'candidate/project/assets/UIAtlas2/dx/Common/Test'
+    dest = work / 'candidate/project/assets/UIAtlas/Common/Test'
     for suffix in SUFFIXES:
         publication.add(asset_file(dest, suffix), asset_file(base, suffix))
     with pytest.raises(RuntimeError, match='injected'):

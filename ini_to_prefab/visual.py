@@ -10,19 +10,31 @@ from pathlib import Path
 
 from .toolkit import call_json,read_json,sha256,tool,write_json
 from .atlas import publish_atlas, asset_file, SUFFIXES
-
-
-DEFAULT_ATLAS_ASSET_SUBDIR = Path('UIAtlas2/dx')
+from .default_paths import DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_FONT_ROOT, texture_root_for_atlas
 
 
 def normalize_atlas_asset_subdir(value: str | Path | None = None) -> Path:
-    """Return a safe Creator-assets-relative UIAtlas2 descendant path."""
+    """Return the assets-relative directory used to stage the selected atlas."""
     path = Path(value or DEFAULT_ATLAS_ASSET_SUBDIR)
-    if path.is_absolute() or len(path.parts) < 2 or path.parts[0].casefold() != 'uiatlas2':
-        raise ValueError('Atlas staging directory must be a subdirectory of UIAtlas2')
+    if path.anchor or not path.parts or path.parts[0].casefold() not in {'uiatlas', 'uiatlas2'}:
+        raise ValueError('Atlas staging directory must be inside UIAtlas or UIAtlas2')
+    if path.parts[0].casefold() == 'uiatlas2' and len(path.parts) == 1:
+        raise ValueError('Legacy atlas staging directory must be a subdirectory of UIAtlas2')
     if any(part in {'.', '..'} for part in path.parts):
         raise ValueError('Atlas staging directory must not contain path traversal')
     return path
+
+
+def resource_directories(atlas_subdir: Path, destination: Path) -> dict[Path, Path]:
+    """Map staged directories to their final locations, including custom HD subdirectories."""
+    destinations = {atlas_subdir: destination}
+    texture_subdir = texture_root_for_atlas(atlas_subdir)
+    if texture_subdir != atlas_subdir:
+        atlas_root = destination.resolve()
+        for _ in atlas_subdir.parts[1:]:
+            atlas_root = atlas_root.parent
+        destinations[texture_subdir] = atlas_root.parent / texture_subdir
+    return destinations
 
 
 def path_key(path: str | Path) -> str:
@@ -105,8 +117,10 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     imported_font_root=imported_font_root.resolve() if imported_font_root else None
     atlas_asset_subdir = normalize_atlas_asset_subdir(atlas_asset_subdir)
     atlas_stage_root = assets_root / atlas_asset_subdir
+    texture_subdir = texture_root_for_atlas(atlas_asset_subdir)
+    texture_stage_root = assets_root / texture_subdir
     manifest={'kind':'ini-visual-assets','assetsRoot':str(assets_root),'fonts':{},'images':{},'inputs':[], 'outputs':[], 'unknowns':[],
-              'atlasAssetRoot':str(atlas_stage_root), 'warnings': [],
+              'atlasAssetRoot':str(atlas_stage_root), 'textureAssetRoot':str(texture_stage_root), 'warnings': [],
               'cacheSummary':{'packedReused':0,'metadataRefreshed':0,'rebuilt':0}}
     font_paths=set();images={}
     from .toolkit import read_ini
@@ -116,7 +130,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                                     atlas_cache_record, prepare_cached_atlas, metadata_reusable, source_frames, source_fingerprint)
     fingerprint_options = None
     if imported_font_root and publication:
-        for existing in imported_font_root.rglob('*'):
+        for existing in imported_font_root.glob('*'):
             if existing.is_file(): publication.watch(existing)
     for audit in audits:
         for name,cfg in audit['sections'].items():
@@ -140,7 +154,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             if raw:
                 images.setdefault(raw,[]).append((name,effective,fact))
     from .fonts import ExistingFonts
-    font_root = imported_font_root or (project_root or client.parent / 'tools/CocosCreator/project') / 'assets/Fonts'
+    font_root = imported_font_root or (project_root / 'assets/Fonts' if project_root else DEFAULT_FONT_ROOT)
     font_resolver = ExistingFonts(font_root, assets_root, manifest, publication)
     manifest['fontPolicy'] = 'existing-or-fzht'
     for src in sorted(font_paths):
@@ -152,10 +166,19 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     from .official_resources import convert_atlas, report_warnings
     state_root = state_root or PROJECT_ROOT / 'state/atlases'
     target_project = project_root or client.parent / 'tools/CocosCreator/project'
+    destinations = resource_directories(atlas_asset_subdir, atlas_destination or atlas_stage_root)
+    output_roots = {}
+    for subdir, destination in destinations.items():
+        root = destination.resolve()
+        for _ in subdir.parts[1:]:
+            root = root.parent
+        output_roots[subdir.parts[0]] = root
     game_publication = None
     if publication and any(Path(raw).suffix.lower() == '.uitex' for raw in images) and project_root is not None:
         from .atlas_publication import AtlasPublication
-        game_publication = AtlasPublication(client, target_project, work_root or assets_root.parent, publication)
+        game_atlas_root = output_roots[atlas_asset_subdir.parts[0]] if texture_subdir != atlas_asset_subdir else None
+        game_publication = AtlasPublication(client, target_project, work_root or assets_root.parent,
+                                            publication, game_atlas_root=game_atlas_root)
     identities = IdentityStore(state_root.parent, target_project)
     if publication:
         if publication.watch(identities.path) != identities.snapshot:
@@ -163,16 +186,12 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         publication.add_lock(identities.path)
     manifest['sourceFrames'] = []
     folders = set()
-    final_atlas_root = atlas_destination or (assets_root / 'UIAtlas2')
-    if atlas_destination:
-        for _ in atlas_asset_subdir.parts[1:]:
-            final_atlas_root = final_atlas_root.parent
     def prepare_folders(dest):
+        root_name = dest.relative_to(assets_root).parts[0]
+        stage_root = assets_root / root_name
         folder = dest.parent
-        while folder != assets_root / 'UIAtlas2':
-            if not folder.is_relative_to(assets_root / 'UIAtlas2'):
-                raise ValueError(f'Atlas folder escapes UIAtlas2: {folder}')
-            folder_identity = final_atlas_root / folder.relative_to(assets_root / 'UIAtlas2')
+        while folder != stage_root:
+            folder_identity = output_roots[root_name] / folder.relative_to(stage_root)
             if folder_identity not in folders:
                 folders.add(folder_identity)
                 folder_output = Path(str(folder) + '.meta')
@@ -190,11 +209,14 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         from .resource_slices import slice_requirements, apply_atlas_slices
         source = source_asset(client, raw)
         relative = Path(re.sub(r'^ui[/\\]image[/\\]', '', raw, flags=re.I).replace('\\', '/')).with_suffix('')
-        base = atlas_root / relative
-        existing = atlas_destination / relative if atlas_destination else None
-        dest = atlas_stage_root / relative
+        if relative.anchor or '..' in relative.parts:
+            raise ValueError(f'Image path escapes its output directory: {raw}')
+        single = source.suffix.lower() in IMAGE_EXTENSIONS
+        subdir = texture_subdir if single else atlas_asset_subdir
+        dest = assets_root / subdir / relative
+        existing = destinations[subdir] / relative if atlas_destination else None
         cache = cache_file(state_root, existing) if existing else None
-        if source.suffix.lower() in IMAGE_EXTENSIONS:
+        if single:
             record = prepare_image(source, dest, client, work_root or assets_root.parent,
                                    existing=existing, cache=cache, identities=identities, publication=publication,
                                    image_types=slice_requirements(uses, direct=True).get(0, ()))
@@ -207,6 +229,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             manifest['cacheSummary']['metadataRefreshed'] += int(record['metadataRefreshed'])
             prepare_folders(dest)
             continue
+        base = atlas_root / relative
         cut_directory = assets_root.parent / atlas_asset_subdir / relative
         final_cuts = target_project / atlas_asset_subdir / relative
         if publication:

@@ -5,7 +5,7 @@ import uuid
 
 from .toolkit import read_json, sha256
 
-FALLBACK_RELATIVE = Path('Base/fzht_GBK.TTF')
+FALLBACK_NAME = 'fzht_GBK.TTF'
 
 
 def font_meta(path):
@@ -34,7 +34,7 @@ class ExistingFonts:
         self.publication = publication
         self.by_hash = {}
         self.selected = {}
-        for path in sorted(self.root.rglob('*')):
+        for path in sorted(self.root.glob('*')):
             if path.is_file() and path.suffix.lower() in {'.ttf', '.otf'}:
                 try:
                     meta = font_meta(path)
@@ -71,7 +71,7 @@ class ExistingFonts:
 
     def fallback(self):
         if 'fallbackFont' not in self.manifest:
-            path = self.root / FALLBACK_RELATIVE
+            path = self.root / FALLBACK_NAME
             record = self.select(path, font_meta(path))
             self.manifest['fallbackFont'] = dict(record, fallback=True)
         return self.manifest['fallbackFont']
@@ -84,8 +84,8 @@ class ExistingFonts:
             return self.manifest['fonts'][key]
         digest = sha256(source) if source.is_file() else None
         matched = self.by_hash.get(digest)
-        # Keep the established canonical Base binding for FZHT.
-        if source.name.casefold() == FALLBACK_RELATIVE.name.casefold():
+        # Keep one canonical project font for FZHT and fallback labels.
+        if source.name.casefold() == FALLBACK_NAME.casefold():
             chosen = self.fallback()
             is_fallback = False
         elif matched:

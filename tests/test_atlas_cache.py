@@ -120,7 +120,7 @@ def test_cache_hit_repairs_geometry_and_links_preserving_live_identities(cached_
         m=read_json(asset_file(base,suffix));m['uuid']=uid;write_json(asset_file(base,suffix),m)
     before={s:asset_file(base,s).read_bytes() for s in SUFFIXES}
     manifest=prepare(cached_atlas,tmp_path,monkeypatch,image_type=11)
-    dest=tmp_path/'candidate/project/assets/UIAtlas2/dx/Common/Test'
+    dest=tmp_path/'candidate/project/assets/UIAtlas/Common/Test'
     fixed=check_texture_links(dest)
     assert manifest['cacheSummary']=={'packedReused':1,'metadataRefreshed':1,'rebuilt':0}
     assert fixed['uuid']=='live-atlas' and fixed['rawTextureUuid']=='live-texture'
@@ -164,7 +164,7 @@ def test_changed_source_rebuilds_pixels_and_compression(cached_atlas, tmp_path, 
         atlas_destination=atlas_root,state_root=state,work_root=tmp_path/'work')
     assert calls == [source]
     assert manifest['cacheSummary']=={'packedReused':0,'metadataRefreshed':0,'rebuilt':1}
-    dest=tmp_path/'candidate/project/assets/UIAtlas2/dx/Common/Test'
+    dest=tmp_path/'candidate/project/assets/UIAtlas/Common/Test'
     with Image.open(asset_file(dest,'.png')) as image:assert image.getpixel((0,0))==(0,0,255,255)
     assert check_texture_links(dest)['subMetas']['legacy_0000.png']['uuid']==read_json(asset_file(base,'.plist.meta'))['subMetas']['legacy_0000.png']['uuid']
     assert read_json(tmp_path/'candidate/project/cache'/cache.name)['fingerprint']['source']==sha256(source)
@@ -182,7 +182,7 @@ def test_split_cache_upgrade_is_committed_or_rolled_back_with_resources(cached_a
     manifest=prepare(cached_atlas,tmp_path,monkeypatch,publication=publication)
     assert manifest['cacheSummary']['metadataRefreshed']==1
     assert cache.read_bytes()==before[cache]
-    dest=tmp_path/'candidate/project/assets/UIAtlas2/dx/Common/Test'
+    dest=tmp_path/'candidate/project/assets/UIAtlas/Common/Test'
     for suffix in SUFFIXES:publication.add(asset_file(dest,suffix),asset_file(base,suffix))
     def validate():
         check_texture_links(base)
@@ -212,7 +212,7 @@ def test_uncertain_identity_or_invalid_ktx_stops_without_repacking(cached_atlas,
         else:meta['subMetas']['other_0000.png']=copy.deepcopy(meta['subMetas']['legacy_0000.png'])
         write_json(asset_file(base,'.plist.meta'),meta)
     with pytest.raises(ValueError):prepare(cached_atlas,tmp_path,monkeypatch)
-    assert not (tmp_path/'candidate/project/assets/UIAtlas2/dx/Common/Test.png').exists()
+    assert not (tmp_path/'candidate/project/assets/UIAtlas/Common/Test.png').exists()
 
 
 @pytest.mark.parametrize('failure', ['missing_meta', 'empty_uuid', 'missing_frame'])

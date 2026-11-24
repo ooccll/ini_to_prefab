@@ -90,7 +90,7 @@ def _table(text: str, name: str) -> str:
     raise ValueError(f'Invalid game index table: {name}')
 
 
-def validate_game_index(path: Path, atlases: dict[Path, Path], mui: Path):
+def validate_game_index(path: Path, atlases: dict[Path, Path], game_root: Path):
     text = path.read_text(encoding='utf-8-sig')
     string = r'"(?:\\.|[^"\\])*"'
     patterns = (
@@ -117,7 +117,7 @@ def validate_game_index(path: Path, atlases: dict[Path, Path], mui: Path):
         frames = json.loads(staged_json.read_text(encoding='utf-8-sig'))
         if not isinstance(frames, list) or not frames:
             raise ValueError(f'Atlas JSON must contain frames: {staged_json}')
-        expected = base.relative_to(mui).as_posix()
+        expected = base.relative_to(game_root).as_posix()
         names = set()
         for frame in frames:
             if isinstance(frame, dict) and frame.get('name') == 'animates' and isinstance(frame.get('animates'), dict):
@@ -134,10 +134,12 @@ def validate_game_index(path: Path, atlases: dict[Path, Path], mui: Path):
 
 
 class AtlasPublication:
-    def __init__(self, client: Path, project: Path, work: Path, publication: Publication):
+    def __init__(self, client: Path, project: Path, work: Path, publication: Publication, *,
+                 game_atlas_root: Path | None = None):
         self.client, self.project, self.work = client.resolve(), project.resolve(), work.resolve()
         self.publication = publication
-        self.mui = self.client / 'mui'
+        self.game_atlas_root = (game_atlas_root or self.client / 'mui/UIAtlas2').resolve()
+        self.game_root = self.game_atlas_root.parent if game_atlas_root else (self.client / 'mui').resolve()
         self.tool_directory = self.project / 'Tools/SpriteNameToFile'
         self.executable = self.tool_directory / 'SpriteNameToFile.exe'
         self.config = self.tool_directory / 'SpriteNameToFile.ini'
@@ -153,8 +155,8 @@ class AtlasPublication:
         if not any(self.scan_directories):
             raise ValueError(f'Game index config has no scan directories: {self.config}')
         self.index_output = (self.tool_directory / lines[0] / 'UISpriteNameToFileTab.lua').resolve()
-        if not self.index_output.is_relative_to(self.mui.resolve()):
-            raise ValueError(f'Game index output must be inside client/mui: {self.index_output}')
+        if not self.index_output.is_relative_to(self.game_root):
+            raise ValueError(f'Game index output must be inside {self.game_root}: {self.index_output}')
         if self.index_output.exists() and not self.index_output.is_file():
             raise ValueError(f'Game index output is not a file: {self.index_output}')
         self.atlases: dict[Path, Path] = {}
@@ -164,8 +166,8 @@ class AtlasPublication:
 
     def register_atlas(self, base: Path, json_stage: Path):
         base, json_stage = base.resolve(), json_stage.resolve()
-        if not base.is_relative_to((self.mui / 'UIAtlas2').resolve()):
-            raise ValueError(f'Atlas output must be inside client/mui/UIAtlas2: {base}')
+        if base == self.game_atlas_root or not base.is_relative_to(self.game_atlas_root):
+            raise ValueError(f'Atlas output must be inside {self.game_atlas_root}: {base}')
         if not any(directory is not None and base.is_relative_to(directory) for directory in self.scan_directories):
             raise ValueError(f'Atlas output is not scanned by the game index config: {base}')
         if base in self.atlases and self.atlases[base] != json_stage:
@@ -195,5 +197,14 @@ class AtlasPublication:
         generated = output / 'UISpriteNameToFileTab.lua'
         if not generated.is_file():
             raise FileNotFoundError(f'Game index generator produced no Lua: {generated}')
-        validate_game_index(generated, self.atlases, self.mui.resolve())
+        # The packaged HD generator can emit absolute paths even though the
+        # installed Lua index uses paths relative to the game resource root.
+        text = generated.read_bytes().decode('utf-8')
+        prefix = re.escape(self.game_root.as_posix().rstrip('/') + '/')
+        flags = re.M | (re.I if os.name == 'nt' else 0)
+        relative, replacements = re.subn(r'(^[ \t]*\[\d+\][ \t]*=[ \t]*")' + prefix,
+                                         r'\1', text, flags=flags)
+        if replacements:
+            generated.write_bytes(relative.encode('utf-8'))
+        validate_game_index(generated, self.atlases, self.game_root)
         return generated

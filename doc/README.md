@@ -4,7 +4,7 @@
 
 只需批量转换某个目录里的 UITex 时，可以直接使用 [独立图集转换工具](atlas-batch.md)。
 
-工具使用端游实际 INI、Lua、字体和图集；不套用来源项目的手游外壳规范。INI、Prefab 和源图集信息读取工具随 `ini_to_prefab/runtime/` 分发；图片转换调用客户端对应 Cocos 工程的正式 `UITexToAtlas.py` / `TGAToPNG.py`，需要当前 Python 安装其依赖。原 INI 不修改。一键模式先在工具目录暂存和校验，再更新最终目录中的相关资源并保留 UUID；分阶段 create 仍拒绝覆盖。
+工具使用端游实际 INI、Lua、字体和图集。INI、Prefab 和源图集信息读取工具随 `ini_to_prefab/runtime/` 分发。图片转换调用源客户端对应 Cocos 工程的 `UITexToAtlas.py` / `TGAToPNG.py`，需要当前 Python 安装其依赖。原 INI 保留。一键模式先在工具目录暂存和校验，再更新最终目录中的相关资源并保留 UUID。分阶段创建要求目标文件尚未存在。
 
 ## 一键转换（推荐入口）
 
@@ -12,23 +12,24 @@
 
 客户端根目录根据源 INI 所在的 `ui/Config/Default` 路径自动识别，界面不提供手动选择，也不使用旧 GUI 配置中保存的客户端路径。无法识别时提示重新选择该目录下的 INI。
 
-首次启动默认目录：
+默认目录
 
-- Prefab：`G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/dx`
-- 图集：`G:/HD/sword3-products/client/mui/UIAtlas2/dx`
-- 字体：由 Prefab 所属 Creator 工程的 `assets/Fonts` 确定，复用已有字体与 UUID。
+- Prefab 输出到 `M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/assets/Prefab`。
+- 图集输出到 `M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas`。`project_hd/assets/UIAtlas` 的目录链接指向这里。
+- 独立图片输出到 `M:/jx3ue/JX3Client/JX3Native/ui/Texture`。`project_hd/assets/Texture` 的目录链接指向这里。
+- 字体从 Prefab 所属工程的 `assets/Fonts` 读取。默认工程使用 `M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/assets/Fonts`。
 
-字体只复用目标工程现有资源，不自动导入源字体。先按字体文件内容匹配 `assets/Fonts` 中具有有效 `.meta` UUID 的 TTF/OTF；同名但内容不同不算匹配。找不到匹配、源文件缺失或字体方案没有有效路径时，统一引用 `assets/Fonts/Base/fzht_GBK.TTF` 的 UUID；源字体本身是方正黑体时也固定使用这个 Base 资源。需要回退时，该文件、`.meta`、UUID 或字体 importer 缺失/无效会终止转换，不改用系统 Arial。多个匹配副本按路径排序确定复用对象，已有旧字体副本不自动清理。
+转换按文件内容匹配 `assets/Fonts` 根目录中拥有有效字体 `.meta` 的 TTF/OTF，并引用其现有 UUID。多个匹配按路径排序选取。遇到源字体文件缺失、字体方案没有有效路径或目标没有内容匹配时，使用根目录的 `assets/Fonts/fzht_GBK.TTF`。源字体本身为 `fzht_GBK.TTF` 时也使用这个资源。需要使用方正黑体时，如果字体文件或 `.meta` 缺失，或 `.meta` 的 UUID、importer 无效，转换会报错。
 
-字号、FontScale、字间距、颜色、描边、阴影和文本保持源方案。字体替换可能改变文字宽度，差异继续保留在布局/视觉报告中。校验包仅复制选定的 Cocos 已有字体用于渲染和引用检查，多个源字体回退到同一个 Base 资源时只暂存一次；正式发布不会新增、覆盖或删除字体及 `.meta`。`visual-assets.json` 的 `fontPolicy=existing-or-fzht`、`fonts`、`fallbackFont`、`fontStyles` 记录绑定结果，最终报告的 `fontMappings` 和 `fallbackFont` 保留复用/回退原因；`font_fallback_to_fzht` 是非阻断告警。
+字号、FontScale、字间距、颜色、描边、阴影和文本保持源方案。字体替换可能改变文字宽度，差异保留在布局和视觉报告中。校验包暂存选定的字体及 `.meta` 用于渲染和引用检查，同一字体只暂存一次。正式 Prefab 引用目标工程原有字体的 UUID。`visual-assets.json` 的 `fontPolicy=existing-or-fzht`、`fonts`、`fallbackFont`、`fontStyles` 记录绑定结果，最终报告的 `fontMappings` 和 `fallbackFont` 记录复用或回退原因。`font_fallback_to_fzht` 是非阻断告警。
 
-Prefab 直接写到 `<Prefab 输出目录>/<界面名>.prefab`。图集保留原有相对目录，输出 PNG、PLIST、JSON、KTX 及配套 meta。选定的图集输出目录必须是 Creator `assets/UIAtlas2` 下的子目录；默认子目录为 `dx`。工具按解析后的真实路径校验。正式图集还必须位于当前客户端 `mui/UIAtlas2`，并由工程 `Tools/SpriteNameToFile/SpriteNameToFile.ini` 的原扫描目录覆盖，以生成游戏索引；当前 HD 工程通过目录链接连接 `assets/UIAtlas2` 的用法继续有效，工具不改动链接。GUI 路径和保留层级选项保存在工具根目录 `gui-settings.json`，下次启动自动恢复；配置损坏会提示并使用默认值。
+Prefab 写到 `<Prefab 输出目录>/<界面名>.prefab`。图集和独立图片都保留源文件相对 `ui/Image` 的目录。选择 `UIAtlas/Event` 时，UITex 图集写到 `UIAtlas/Event`，独立图片写到 `Texture/Event`。选择旧工程 `assets/UIAtlas2` 的子目录时，仍沿用旧工程的资源布局。正式图集输出还须由目标工程 `Tools/SpriteNameToFile/SpriteNameToFile.ini` 的原扫描目录覆盖，以生成目标游戏索引。GUI 路径保存在工具根目录的 `gui-settings.json`，下次启动自动恢复。配置损坏时使用默认值。
 
 命令行使用同样的最终目录模式：
 
 ```powershell
 python -m ini_to_prefab --ini 'G:/HD/sword3-products/client/ui/Config/Default/Screen.ini'
-python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/assets/Prefab/dx' --atlas-output-root '<atlas-directory>'
+python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/assets/Prefab' --atlas-output-root '<atlas-directory>'
 ```
 
 自动执行工具检查、INI/Lua 审计、隐藏页布局补查、字面量 Lua 依赖查找、字体与图集准备、结构简化决策、计划预检、Prefab 生成、引用检查及默认状态的 content 渲染比较。`--lua` 可重复添加业务脚本；`--preserve-hierarchy` 禁用结构删除；`--canvas W H` 指定预览画布。
@@ -45,7 +46,7 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/a
 
 兼容原独立结果包模式：显式传入 `--out-root <尚不存在的目录>`，保留完整中间报告与对照图，不发布最终目录。该参数不能与 `--prefab-root` / `--atlas-output-root` 同用；此模式的 `--atlas-root`、`--imported-font-root` 指定复用来源。
 
-运行环境：Python 3.12+、Pillow、NumPy，完整项目内的 EXE 和工具清单，以及客户端关联 Creator 工程的 TexturePacker、ASTC 编码器和 SpriteNameToFile 索引工具。单独复制 gui.py 或 Python 包不能代替完整分发。
+运行环境包括 Python 3.12+、Pillow、NumPy，完整项目内的 EXE 和工具清单，源客户端关联 Creator 工程的 TexturePacker、ASTC 编码器，以及目标 Creator 工程的 SpriteNameToFile 索引工具。
 
 ## 分阶段执行
 
@@ -54,12 +55,12 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/a
 ```powershell
 python -m ini_to_prefab.cli check-tools
 python -m ini_to_prefab.cli audit --ini '<client>/ui/Config/Default/Screen.ini' --probe-hidden-layout --out '<run>/audit.json'
-python -m ini_to_prefab.cli prepare-visual --audit '<run>/audit.json' --client-root '<client>' --atlas-root '<existing-atlas>' --assets-root '<run>/project/assets' --atlas-subdir 'UIAtlas2/dx' --imported-font-root '<imported-fonts>' --out '<run>/visual-assets.json'
+python -m ini_to_prefab.cli prepare-visual --audit '<run>/audit.json' --client-root '<client>' --atlas-root '<existing-atlas>' --assets-root '<run>/project/assets' --atlas-subdir 'UIAtlas' --imported-font-root '<imported-fonts>' --out '<run>/visual-assets.json'
 python -m ini_to_prefab.cli plan --audit '<run>/audit.json' --client-root '<client>' --visual-assets '<run>/visual-assets.json' --identity-namespace '<project>' --decisions '<run>/decisions.json' --out '<run>/plan.json'
 python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project/assets/Prefab/Screen.prefab' --report '<run>/result.json' --dry-run
 ```
 
-检查计划后去掉 --dry-run 生成候选。没有结构简化时省略 --decisions。`--imported-font-root` 指定已有 Cocos 字体目录；未指定时从客户端对应的 `tools/CocosCreator/project/assets/Fonts` 查找。一键正式发布始终使用 Prefab 所属工程的 `assets/Fonts`。分阶段和独立结果包也遵循“同内容复用，否则方正黑体”的规则，仅暂存所选已有字体，不再复制不匹配的源字体。资源准备是明确的写入步骤；audit 与 plan 保持只读，报告写入调用方指定位置。
+检查计划后去掉 `--dry-run` 生成候选。没有结构简化时可省略 `--decisions`。分阶段和独立结果包默认读取 `project_hd/assets/Fonts`，可用 `--imported-font-root` 指定其他已有 Creator 字体目录。两种模式都按内容匹配或回退到该字体目录根下的方正黑体，并将所选字体复制到校验包。`prepare-visual` 的 `--atlas-subdir` 默认使用 `UIAtlas`，需要沿用旧包结构时可显式指定 `UIAtlas2/dx`。`audit` 与 `plan` 将报告写到调用方指定位置。
 
 **中间报告存储：** `audit.json` 的 `layout`、`plan.json` 和生成报告的 `layoutContract` 使用共享文件引用，包含 `format: gzip-json-v1`、相对路径及压缩文件 SHA-256。完整布局证据保存为同目录的 `layout-<sha256>.json.gz`，使用紧凑 UTF-8 JSON 和 gzip 一级压缩，按快照分块编码；一键任务内只编码一次。小报告仍使用缩进 JSON，资源 JSON、Creator `.meta` 和发布日志格式不变。
 
@@ -129,7 +130,7 @@ PLIST 的 `textureFileName` / `realTextureFileName` 必须指向最终 PNG 文�
 
 图集打包参数和帧名由正式 UITexToAtlas 决定；`src-root` 固定为 `client/ui/Image`。新版正式工具优先使用同名 TXT 帧表的拼音名称，并在 JSON 的 `frame` 字段记录原帧号；本工具按该字段映射普通图片、按钮、动画和九宫格，不从名称尾部猜帧号，不改名、不添加 `__slice…`。TXT 新增、修改、删除会使图集缓存失效，转换按帧号保留 UUID。TXT 空 File、缺行或读取失败时遵循源码回退为数字名称。宫格边距写入共享 SpriteFrame 资源，Prefab 和动画通过 UUID 引用；同一帧的不同宫格要求统一合并为九宫。旧工具切片别名会在重新转换时清除，曾引用它们的界面需重新转换。具体接口、缓存和验证方式见 [正式图集与单图转换](official-resource-conversion.md)。
 
-正式发布将源切图保存到所属 Creator 工程的 `UIAtlas2/<图集相对路径>/`。资源就位后，在临时工作目录运行原 `SpriteNameToFile.exe`，原配置全部扫描目录与顺序继续使用，原配置不修改；生成并校验全局 `UISpriteNameToFileTab.lua` 后才发布 Prefab。索引超时为 120 秒，失败整组回滚。独立结果包和 `prepare-visual` 只生成包内切图及资源，不更新正式游戏目录或索引。损坏 META 原文备份位于 `state/atlas-meta-backup/`，身份记录位于 `state/atlas-identities/`。
+正式发布将源切图保存到 Creator 工程的 `<图集目录相对 assets 的路径>/<图集相对路径>/`，默认是 `project_hd/UIAtlas/<图集相对路径>/`。资源就位后，在临时工作目录运行目标工程的 `SpriteNameToFile.exe`，沿用原配置的扫描目录和顺序。生成并校验全局 `UISpriteNameToFileTab.lua` 后发布 Prefab。索引超时为 120 秒，失败时整组回滚。独立结果包和 `prepare-visual` 在包内生成切图及资源。损坏 META 的原文备份保存到 `state/atlas-meta-backup/`，身份记录保存到 `state/atlas-identities/`。
 
 资源目录随 Prefab 一起导入 Creator 后，仍需检查实际编辑器显示和业务行为。集成验证脚本 `python tests/verify_official_resources.py` 在隔离工程验证正式工具产物、Creator 2.4.9 导入与重启、原生 SpriteFrame 和实际渲染，不改正式资源。旧 `verify_atlas_parity.py` 仅验证保留的历史打包函数。
 
@@ -140,7 +141,7 @@ PLIST 的 `textureFileName` / `realTextureFileName` 必须指向最终 PNG 文�
 如果 Cocos 完成导入后提示 missing UUID，在 GUI 中保持对应的源 INI 和 Prefab 输出目录，点击“检查/修复资源引用”。工具自动寻找该 Prefab 的成功转换报告，通过 `resource-identities.json` 中记录的元数据路径和帧键定位当前 UUID，只修复已失效的引用，不重打包图集，也不改写资源 UUID。已正常的 Prefab 只检查，不重复写入。
 
 ```powershell
-python -m ini_to_prefab.cli repair-references --prefab '<project>/assets/Prefab/dx/Screen.prefab'
+python -m ini_to_prefab.cli repair-references --prefab '<project>/assets/Prefab/Screen.prefab'
 # 可显式指定对应的成功转换报告：
 python -m ini_to_prefab.cli repair-references --prefab '<Screen.prefab>' --report '<reports/run/result.json>'
 ```

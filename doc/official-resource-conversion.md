@@ -1,6 +1,6 @@
 # 正式图集与单图转换
 
-本工具直接调用客户端对应 Cocos 工程下 `Tools/TexUnpacker/TexUnpackerCode/` 中的正式 Python 工具。正式脚本、依赖及源资源均不修改，不再为 UITex 维护另一套拆帧和打包实现。`MergeTgaCli` 仍用于读取源帧与动画事实、检查源数据；不用于正式流程的帧图片提取。
+本工具调用源客户端对应 Cocos 工程下 `Tools/TexUnpacker/TexUnpackerCode/` 中的正式 Python 工具拆帧和打包，并通过 `MergeTgaCli` 读取源帧、动画和校验源数据。
 
 ## 输入和产物
 
@@ -11,7 +11,9 @@
 | PNG | 复制原图 | PNG、PNG `.meta` |
 | JPG/JPEG/BMP | Pillow 转 RGBA PNG | PNG、PNG `.meta` |
 
-两个正式工具使用当前 Python 解释器，`--src-root` 固定为 `<client>/ui/Image`，`--dst-root` 指向任务独立暂存目录。正式输出仍放在用户选择的 `assets/UIAtlas2` 子目录，保持源图片相对 `ui/Image` 的路径。独立图片虽然放在相同资源根中，但不是图集，不生成 PLIST、游戏 JSON 或 KTX，不参与图集索引。
+两个正式工具使用当前 Python 解释器，`--src-root` 固定为源客户端的 `ui/Image`，`--dst-root` 指向任务独立暂存目录。正式图集默认写入 `M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas`，独立图片默认写入 `M:/jx3ue/JX3Client/JX3Native/ui/Texture`。Creator 通过 `assets/UIAtlas` 和 `assets/Texture` 访问两处资源。两类输出均保持源文件相对 `ui/Image` 的路径。例如 `ui/Image/Login/Logo.tga` 生成 `Texture/Login/Logo.png` 和 `Texture/Login/Logo.png.meta`，`ui/Image/Panel/Button.UITex` 生成 `UIAtlas/Panel/Button` 的图集资源及元数据。
+
+HD 独立结果包和分阶段的 `prepare-visual` 默认也分别使用 `assets/UIAtlas` 与 `assets/Texture`。选择 `UIAtlas/<子目录>` 时两类资产各保留该子目录。已生成的 `visual-assets.json` 按其中的 `images[].target` 定位暂存资源，旧 `UIAtlas2` 工程保留原来的单图目录。
 
 Windows 调用期间将暂存输出目录映射为临时盘符，把短路径传给 `--dst-root`，防止大量帧的完整路径参数触发 TexturePacker 启动时的 WinError 206。即使原目录只有英文也使用短路径。转换及子进程结束后释放盘符，产物仍位于原任务目录，源根、正式帧名和最终发布路径不变。
 
@@ -23,7 +25,7 @@ Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil
 
 ## 帧、动画和九宫格
 
-字体沿用已有 Cocos 字体 UUID；没有同内容且元数据有效的字体时，回退到 `assets/Fonts/Base/fzht_GBK.TTF`，缺失回退资源则报错。转换只在校验包中复制选定的已有字体，不向正式工程导入字体；字号与文字样式不随字体替换重置。详细规则见 [字体与一键转换](README.md)。
+字体沿用目标 `assets/Fonts` 根目录下已有字体的 UUID。没有内容匹配且元数据有效的字体时，回退到根目录下的 `fzht_GBK.TTF`。需要回退时，缺失字体或有效元数据会报错。转出的 Prefab 保留源字号和文字样式，选定字体仅复制到校验包用于校验。[字体与一键转换](README.md)
 
 新图集使用正式工具输出的名称。有同名 GBK TXT 帧表时，正式工具按原图素文件名生成拼音名称，例如 `ChatPanel_EditBox_(new)beijingtiao.png`；同名冲突时由正式工具追加帧号消歧，本工具不参与命名。无 TXT 或该帧没有有效文件名时，回退为 `ChatPanel_EditBox_14.png`。帧号不压缩空帧编号。有效帧缺失、非法几何或 KTX 不完整会阻断发布。全空图集不发布，空帧仍产生空 SpriteFrame 引用。
 
@@ -53,7 +55,7 @@ Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil
 <任务暂存目录>/official_<ID>/<相对目录>/<名称>_slices/<名称>/<正式图素名>.png
 ```
 
-例如 `ChatPanel/EditBox_slices/EditBox/ChatPanel_EditBox_14.png`。本工具还延续源切图发布：正式发布时复制到 Creator 工程的 `UIAtlas2/<输出子目录>/<图集相对路径>/`，使用正式帧名；独立结果包内保存源切图。任务暂存目录按原成功清理策略清理，失败时保留诊断和正式工具日志。
+例如 `ChatPanel/EditBox_slices/EditBox/ChatPanel_EditBox_14.png`。正式发布的源切图使用正式帧名，按图集相对 `assets` 的路径保存到 Creator 工程下。默认保存位置是 `project_hd/UIAtlas/<图集相对路径>/`。独立结果包在包内保存源切图。任务成功后清理暂存目录，失败时保留诊断和正式工具日志。
 
 图集缓存包含正式脚本、依赖模块、Python/库版本、打包器和编码器、源 UITex、实际读取的 TGA、同名 TXT 的路径/存在状态/内容哈希以及参数指纹。TXT 新增、修改、删除均触发重建；转换期间及发布前的 TXT 并发变化会被拒绝。图集规则指纹升级为版本 3，旧规则缓存失效。有效缓存继续复用 PNG/PLIST/JSON/KTX，META 变化只刷新元数据；散图缺失时由正式工具重新转换恢复，不再调用旧拆图实现。
 

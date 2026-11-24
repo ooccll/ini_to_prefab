@@ -15,7 +15,7 @@ def hashes(root):
 
 @pytest.mark.parametrize('broken', ['file', 'meta', 'uuid', 'importer'])
 def test_invalid_matching_font_falls_back_without_repairing_it(tmp_path, monkeypatch, broken):
-    client, source, fonts, base, audit = _fallback_font_fixture(tmp_path, monkeypatch)
+    client, source, fonts, _, audit = _fallback_font_fixture(tmp_path, monkeypatch)
     match = fonts / 'same.ttf'
     match.write_bytes(source.read_bytes())
     meta = Path(str(match) + '.meta')
@@ -28,6 +28,17 @@ def test_invalid_matching_font_falls_back_without_repairing_it(tmp_path, monkeyp
     result = prepare_visual_assets([audit], client, tmp_path/'old', tmp_path/'stage/assets', fonts)
     assert result['fonts'][path_key(source)]['fallback']
     assert hashes(fonts) == before
+
+
+def test_nested_matching_font_uses_top_level_fallback(tmp_path, monkeypatch):
+    client, source, fonts, fallback, audit = _fallback_font_fixture(tmp_path, monkeypatch)
+    match = fonts / 'Nested/same.ttf'
+    match.parent.mkdir()
+    match.write_bytes(source.read_bytes())
+    write_json(Path(str(match) + '.meta'), {'uuid': '24c1d6bf-8bd1-4f60-a000-65990e3b9772', 'importer': 'ttf-font'})
+    result = prepare_visual_assets([audit], client, tmp_path/'old', tmp_path/'stage/assets', fonts)
+    assert result['fonts'][path_key(source)]['path'] == str(fallback.resolve())
+    assert result['fonts'][path_key(source)]['fallbackReason'] == 'missing_matching_cocos_font'
 
 
 @pytest.mark.parametrize('source_missing', [True, False])
@@ -75,7 +86,7 @@ def test_text_and_edit_placeholder_keep_styles_with_shared_fallback(tmp_path, mo
 
 @pytest.mark.parametrize('failure', ['validation', 'font_changed'])
 def test_publication_never_writes_fonts_and_watches_selected_font(tmp_path, monkeypatch, failure):
-    client, source, fonts, base, audit = _fallback_font_fixture(tmp_path, monkeypatch)
+    client, source, fonts, fallback, audit = _fallback_font_fixture(tmp_path, monkeypatch)
     before = hashes(fonts)
     work = tmp_path/'work'
     pub = Publication(work, tmp_path/'journals', [tmp_path/'live'])
@@ -84,7 +95,7 @@ def test_publication_never_writes_fonts_and_watches_selected_font(tmp_path, monk
     target = tmp_path/'live/result.json'; pub.add(staged,target)
     assert not any(p.is_relative_to(fonts.resolve()) for p in pub.files)
     if failure == 'font_changed':
-        base.write_bytes(b'externally changed')
+        fallback.write_bytes(b'externally changed')
         before = hashes(fonts)
     def validate():
         if failure == 'validation': raise RuntimeError('injected validation failure')

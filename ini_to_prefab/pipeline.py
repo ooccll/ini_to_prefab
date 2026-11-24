@@ -9,11 +9,12 @@ from typing import Callable
 
 from .audit import audit_ini
 from .core import ConversionOptions, ConversionResult, create_migration_plan
+from .default_paths import DEFAULT_ATLAS_ROOT, DEFAULT_PREFAB_ROOT, texture_root_for_atlas
 from .planning import execute_plan
 from .report_io import ReportStore, write_report
 from .toolkit import PROJECT_ROOT, call_json, read_json, verify_tools, write_json
 from .validation import validate_renders
-from .visual import DEFAULT_ATLAS_ASSET_SUBDIR, normalize_atlas_asset_subdir, prepare_visual_assets
+from .visual import DEFAULT_ATLAS_ASSET_SUBDIR, normalize_atlas_asset_subdir, prepare_visual_assets, resource_directories
 
 
 def infer_client(ini: Path) -> Path:
@@ -24,16 +25,16 @@ def infer_client(ini: Path) -> Path:
 
 
 def atlas_asset_subdir_for_output(assets: Path, atlas_output_root: Path) -> Path:
-    """Map a selected atlas output to its Creator-assets-relative subdirectory."""
-    ui_atlas_root = (Path(assets) / 'UIAtlas2').resolve()
+    """Choose the staging path without routing HD publication through Creator links."""
     selected = Path(atlas_output_root).resolve()
-    try:
-        relative = selected.relative_to(ui_atlas_root)
-    except ValueError as exc:
-        raise ValueError('Atlas output must be inside Creator assets/UIAtlas2') from exc
-    if not relative.parts:
-        raise ValueError('Atlas output must be a subdirectory of Creator assets/UIAtlas2')
-    return normalize_atlas_asset_subdir(Path('UIAtlas2') / relative)
+    for directory in (selected, *selected.parents):
+        if tuple(part.casefold() for part in directory.parts[-3:]) == ('jx3native', 'ui', 'uiatlas'):
+            return Path('UIAtlas') / selected.relative_to(directory)
+    for name in ('UIAtlas', 'UIAtlas2'):
+        root = (assets / name).resolve()
+        if selected.is_relative_to(root):
+            return normalize_atlas_asset_subdir(Path(name) / selected.relative_to(root))
+    raise ValueError('Atlas output must be inside JX3Native/ui/UIAtlas or the Creator atlas directory')
 
 
 def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Path | None = None,
@@ -215,10 +216,6 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
     return ConversionResult(report['ok'], prefab, report_path, report)
 
 
-DEFAULT_PREFAB_ROOT = Path('G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/dx')
-DEFAULT_ATLAS_ROOT = Path('G:/HD/sword3-products/client/mui/UIAtlas2/dx')
-
-
 def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: Path | None = None,
                       atlas_root: Path | None = None, imported_font_root: Path | None = None,
                       prefab_root: Path | None = None, atlas_output_root: Path | None = None,
@@ -270,9 +267,13 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         if assets is None:
             raise ValueError('Prefab output must be inside a Creator assets directory')
         atlas_asset_subdir = atlas_asset_subdir_for_output(assets, atlas_output_root)
+        resource_roots = resource_directories(atlas_asset_subdir, atlas_output_root)
+        texture_subdir = texture_root_for_atlas(atlas_asset_subdir)
+        if texture_subdir != atlas_asset_subdir:
+            report['textureOutput'] = str(resource_roots[texture_subdir])
         fonts = assets / 'Fonts'
         publication = Publication(task, PROJECT_ROOT / 'state/publications',
-                                  [final_prefab, Path(str(final_prefab)+'.meta'), atlas_output_root, fonts,
+                                  [final_prefab, Path(str(final_prefab)+'.meta'), *resource_roots.values(), fonts,
                                    assets / 'Animation/IniConverted'])
         publication.watch(final_prefab)
         publication.watch(Path(str(final_prefab)+'.meta'))
@@ -299,8 +300,8 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         publication.add(result.prefab_path, final_prefab)
         publication.add(Path(str(result.prefab_path)+'.meta'), Path(str(final_prefab)+'.meta'))
         staged_assets = task / 'package/project/assets'
-        for sub, target_root in [(atlas_asset_subdir, atlas_output_root),
-                                 (Path('Animation/IniConverted'), assets / 'Animation/IniConverted')]:
+        resource_roots[Path('Animation/IniConverted')] = assets / 'Animation/IniConverted'
+        for sub, target_root in resource_roots.items():
             source_root = staged_assets / sub
             if source_root.exists():
                 for source in source_root.rglob('*'):
@@ -343,6 +344,8 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         report.update(ok=True, status='needs_review', artifacts={
             'prefab': str(final_prefab), 'atlas': str(atlas_output_root), 'fonts': str(fonts),
             'report': str(report_path), 'simplificationReview': str(report_dir/'simplification-review.json')})
+        if 'textureOutput' in report:
+            report['artifacts']['texture'] = report['textureOutput']
         # No successful report points into storage that is about to be removed.
         report.pop('workDirectory', None)
         def scrub(value):

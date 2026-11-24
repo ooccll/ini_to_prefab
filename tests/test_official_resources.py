@@ -188,7 +188,7 @@ def test_visual_single_has_no_atlas_index_and_references_shared_slices(installed
     report = {'warnings': [], 'errors': []}
     b = PrefabBuilder('Root', sections, report, AtlasResolver(options, report), visual_assets=manifest, visual_facts=facts)
     objects = b.build()
-    meta = single_image.validate(Path(manifest['atlasAssetRoot']) / 'Panel/Background')
+    meta = single_image.validate(Path(manifest['textureAssetRoot']) / 'Panel/Background')
     frame = meta['subMetas']['Background']
     assert [frame[k] for k in ('borderLeft', 'borderRight', 'borderTop', 'borderBottom')] == [4, 4, 2, 2]
     assert all(o['_spriteFrame'] == {'__uuid__': frame['uuid']} for o in objects if o.get('__type__') == 'cc.Sprite')

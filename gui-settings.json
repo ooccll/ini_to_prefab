@@ -1,7 +1,7 @@
 {
   "ini": "G:/HD/sword3-products/client/ui/Config/Default/CharacterPanel.ini",
-  "prefab_root": "G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/dx",
-  "atlas_output_root": "G:/HD/sword3-products/client/mui/UIAtlas2/dx",
+  "prefab_root": "M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/assets/Prefab",
+  "atlas_output_root": "M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas",
   "client_root": "",
   "preserve_hierarchy": true
 }

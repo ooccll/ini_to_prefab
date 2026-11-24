@@ -73,15 +73,16 @@ def test_gui_remembers_paths_and_options_across_restart(tmp_path):
 import sys,json
 from pathlib import Path
 from ini_to_prefab.gui import App
-from ini_to_prefab.settings import DEFAULTS
 path=Path(sys.argv[1])
 path.write_text(json.dumps({'client_root':'G:/obsolete/client'}),encoding='utf-8')
+prefab_default='M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/assets/Prefab'
+atlas_default='M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas'
 app=App(settings_file=path)
 app.withdraw()
 assert app.preserve.get() is True
 assert str(app.preserve_widget.cget('state')) == 'disabled'
-assert app.output.get()==DEFAULTS['prefab_root']
-assert app.atlas.get()==DEFAULTS['atlas_output_root']
+assert app.output.get()==prefab_default
+assert app.atlas.get()==atlas_default
 app.ini.set('J:/中文/Screen.ini')
 app.output.set('G:/custom/assets/Prefab/dx')
 app.atlas.set('G:/custom/mui/UIAtlas2/dx')
@@ -100,7 +101,8 @@ again._close()
 path.write_text('{broken',encoding='utf-8')
 recovered=App(settings_file=path)
 recovered.withdraw()
-assert recovered.output.get()==DEFAULTS['prefab_root']
+assert recovered.output.get()==prefab_default
+assert recovered.atlas.get()==atlas_default
 assert '配置读取失败' in recovered.log.get('1.0','end')
 recovered._close()
 print('GUI_SETTINGS_OK')

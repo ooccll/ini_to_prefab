@@ -13,23 +13,25 @@ from ini_to_prefab.publication import Publication
 from ini_to_prefab.toolkit import read_json, sha256
 
 
-def fixture(tmp_path):
+def fixture(tmp_path, *, hd=False):
     work = tmp_path / 'work'
     work.mkdir()
     client = tmp_path / '中文工程/client'
     project = tmp_path / '中文工程/tools/CocosCreator/project'
+    game_root = tmp_path / 'HD/JX3Native/ui' if hd else client / 'mui'
+    atlas_root = game_root / ('UIAtlas' if hd else 'UIAtlas2')
     directory = project / 'Tools/SpriteNameToFile'
     directory.mkdir(parents=True)
     (directory / 'SpriteNameToFile.exe').write_bytes(b'fake executable')
-    scans = [client / 'mui' / name for name in ('UIAtlas', 'UIAtlas2', 'Resource')]
+    scans = [game_root / name for name in ('UIAtlas', 'UIAtlas2', 'Resource')]
     for scan in scans:
         scan.mkdir(parents=True)
-    output = client / 'mui/Lua/Tab'
+    output = game_root / 'Lua/Tab'
     output.mkdir(parents=True)
     config = directory / 'SpriteNameToFile.ini'
     config.write_text('\n'.join(os.path.relpath(p, directory) for p in [output, *scans]) + '\n', encoding='utf-8')
-    pub = Publication(work, tmp_path / 'journals', [client / 'mui', project / 'assets'])
-    job = AtlasPublication(client, project, work, pub)
+    pub = Publication(work, tmp_path / 'journals', [game_root, project / 'assets'])
+    job = AtlasPublication(client, project, work, pub, game_atlas_root=atlas_root if hd else None)
     return pub, job, scans
 
 
@@ -39,8 +41,8 @@ def write(path, data):
     return path
 
 
-def stage_atlas(pub, job, frames=('UIAtlas2_dx_测试_0000.png',)):
-    base = job.client / 'mui/UIAtlas2/dx/测试'
+def stage_atlas(pub, job, frames=('UIAtlas2_dx_测试_0000.png',), *, relative='dx/测试'):
+    base = job.game_atlas_root / relative
     source = write(job.work / 'atlas.json', json.dumps([{'name': name} for name in frames], ensure_ascii=False))
     pub.add(source, Path(str(base) + '.json'))
     job.register_atlas(base, source)
@@ -48,7 +50,7 @@ def stage_atlas(pub, job, frames=('UIAtlas2_dx_测试_0000.png',)):
     return base
 
 
-def fake_generator(monkeypatch, job, *, malformed=False, wrong_mapping=False):
+def fake_generator(monkeypatch, job, *, malformed=False, wrong_mapping=False, absolute_paths=False):
     def run(args, *, cwd, capture_output, timeout, **kwargs):
         assert args == [str(job.executable)] and timeout == 120 and capture_output
         lines = (cwd / 'SpriteNameToFile.ini').read_text(encoding='utf-8').splitlines()
@@ -61,8 +63,8 @@ def fake_generator(monkeypatch, job, *, malformed=False, wrong_mapping=False):
                 continue
             for path in sorted(Path(scan).rglob('*.json')):
                 count += 1
-                relative = path.relative_to(job.client / 'mui').as_posix()
-                files.append(f'[{count}] = "{relative}",')
+                indexed_path = path if absolute_paths else path.relative_to(job.game_root)
+                files.append(f'[{count}] = "{indexed_path.as_posix()}",')
                 for frame in json.loads(path.read_text(encoding='utf-8')):
                     sprites.append(f'[{json.dumps(frame["name"], ensure_ascii=False)}] = {count},')
         text = 'UISpriteNameToFileTab = {\ntbFileList = {\n' + '\n'.join(files) + '\n},\ntbSpriteNameToFileMap = {\n' + '\n'.join(sprites) + '\n},\n}\n'
@@ -104,6 +106,20 @@ def test_generated_index_uses_installed_config_full_scan_and_runs_before_prefab(
     assert record['after'] == sha256(job.index_output)
     assert read_json(pub.journal)['status'] == 'committed'
     assert next(e for e in read_json(pub.journal)['files'] if e['target'] == str(job.index_output))['written']
+
+
+@pytest.mark.parametrize('absolute_paths', [False, True])
+def test_hd_index_uses_game_root_independent_of_source_client(tmp_path, monkeypatch, absolute_paths):
+    pub, job, scans = fixture(tmp_path, hd=True)
+    config = job.config.read_bytes()
+    write(scans[2] / 'Old.json', '[{"name":"old-resource"}]')
+    stage_atlas(pub, job, ('legacy_0000.tga',), relative='Login/测试')
+    fake_generator(monkeypatch, job, absolute_paths=absolute_paths)
+    pub.commit(lambda: None)
+    text = job.index_output.read_text(encoding='utf-8')
+    assert 'UIAtlas/Login/测试.json' in text and 'old-resource' in text
+    assert job.game_root.as_posix() not in text
+    assert not (job.client / 'mui').exists() and job.config.read_bytes() == config
 
 
 @pytest.mark.parametrize('failure', ['process', 'missing', 'malformed', 'mapping', 'validation', 'replace'])
@@ -179,7 +195,7 @@ def test_preflight_rejects_missing_tool_bad_output_and_unscanned_atlas(tmp_path)
         AtlasPublication(job.client, job.project, job.work, pub)
     job.executable.write_bytes(b'fake')
     job.config.write_text(str(tmp_path / 'outside') + '\n' + str(job.client / 'mui/UIAtlas2'), encoding='utf-8')
-    with pytest.raises(ValueError, match='inside client/mui'):
+    with pytest.raises(ValueError, match='Game index output must be inside'):
         AtlasPublication(job.client, job.project, job.work, pub)
 
 
@@ -243,6 +259,6 @@ def test_real_original_index_executable_in_isolated_chinese_project(tmp_path):
     stage_atlas(pub, job)
     config = job.config.read_bytes()
     pub.commit(lambda: None)
-    validate_game_index(job.index_output, job.atlases, job.mui)
+    validate_game_index(job.index_output, job.atlases, job.game_root)
     assert 'old-frame' in job.index_output.read_text(encoding='utf-8')
     assert job.config.read_bytes() == config

@@ -4,11 +4,13 @@ import os
 import uuid
 from pathlib import Path
 
+from .default_paths import DEFAULT_ATLAS_ROOT, DEFAULT_PREFAB_ROOT
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = {
     'ini': '',
-    'prefab_root': 'G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/dx',
-    'atlas_output_root': 'G:/HD/sword3-products/client/mui/UIAtlas2/dx',
+    'prefab_root': DEFAULT_PREFAB_ROOT.as_posix(),
+    'atlas_output_root': DEFAULT_ATLAS_ROOT.as_posix(),
     'preserve_hierarchy': True,
 }
 

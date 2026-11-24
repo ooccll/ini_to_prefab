@@ -1,6 +1,6 @@
 # INI 转 Prefab 的文档与源码入口
 
-以下本地资料已于 2026-10-10 确认存在。分析转换能力、补充属性映射或排查差异时，可直接只读查阅，不必再次向用户索要源码位置。路径失效时再搜索；这些是参考工程，修改转换工具不代表需要修改它们。
+分析转换能力、补充属性映射或排查差异时，可直接查阅以下本地资料。源客户端和默认发布工程分属不同目录。
 
 ### 属性文档
 
@@ -23,8 +23,10 @@
 
 ### 目标 Cocos 工程
 
-- 工程：`G:\HD\sword3-products\tools\CocosCreator\project`；`project.json` 确认版本为 **2.4.9**。
-- 引擎：`G:\HD\sword3-products\tools\CocosCreator\engine`。
+- 默认工程为 `M:\jx3ue\JX3Client\Tools\CocosCreator\project_hd`，`project.json` 确认版本为 **2.4.9**。
+- 默认引擎在 `M:\jx3ue\JX3Client\Tools\CocosCreator\engine`。
+- 默认图集、独立图片和字体通过工程目录链接分别指向 `M:\jx3ue\JX3Client\JX3Native\ui` 下的 `UIAtlas`、`Texture` 和 `Fonts`。目标导出器的 `packages\creator-luacpp-support\core\parser\ConvertFireToJson.js` 根据 `Texture` 前缀导出独立图片。
+- 与旧源客户端配套的资源转换脚本仍位于 `G:\HD\sword3-products\tools\CocosCreator\project\Tools\TexUnpacker\TexUnpackerCode`。
 - 组件实现：引擎下 `cocos2d\core\components\`，包括 `CCLayout.js`、`CCWidget.js`、`CCButton.js`、`CCToggle.js`、`CCRichText.js`、`CCScrollView.js`、`CCScrollBar.js`、`CCMask.js`。
 - 该引擎含项目扩展：`CCLayoutExt.js`、`CCButtonExt.js`、`CCLuaTableView.js`、`CCLuaBind.js`、`CCLuaVariable.js`、`CCLuaVisible.js`、`CCToggleObject.js`、`CCToggleGroupIndex.js` 等。先核实实际实现和序列化字段，再判断能否复用；不能仅凭组件名认定已支持旧 UI 行为。
 

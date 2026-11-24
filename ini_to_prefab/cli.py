@@ -7,6 +7,8 @@ from pathlib import Path
 
 from .audit import audit_ini
 from .core import ConversionOptions, convert_ini, create_migration_plan
+from .default_paths import (DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_ATLAS_ROOT, DEFAULT_FONT_ROOT,
+                            DEFAULT_PREFAB_ROOT, LEGACY_ATLAS_ASSET_SUBDIR)
 from .planning import execute_plan
 from .report_io import ReportStore, read_report, write_report
 from .toolkit import read_json, verify_tools, write_json
@@ -37,11 +39,12 @@ def main() -> int:
     auto = commands.add_parser('auto', help='One-click audit, resources, simplification, generation and validation')
     auto.add_argument('--ini', required=True, type=Path)
     auto.add_argument('--out-root', type=Path, help='Legacy package mode: new directory, incompatible with final output options')
-    auto.add_argument('--prefab-root', type=Path, help='Final Creator Prefab directory')
-    auto.add_argument('--atlas-output-root', type=Path, help='Final atlas directory under Creator assets/UIAtlas2 (default is dx)')
+    auto.add_argument('--prefab-root', type=Path, help=f'Final Creator Prefab directory (default: {DEFAULT_PREFAB_ROOT.as_posix()})')
+    auto.add_argument('--atlas-output-root', type=Path, help=f'Final atlas directory (default: {DEFAULT_ATLAS_ROOT.as_posix()})')
     auto.add_argument('--client-root', type=Path, help='Inferred from INI path when omitted')
     auto.add_argument('--atlas-root', type=Path)
-    auto.add_argument('--imported-font-root', type=Path)
+    auto.add_argument('--imported-font-root', type=Path,
+                      help=f'Font directory for --out-root (default: {DEFAULT_FONT_ROOT.as_posix()})')
     auto.add_argument('--lua', action='append', type=Path, default=[])
     auto.add_argument('--identity-namespace', default='legacy-ui')
     auto.add_argument('--preserve-hierarchy', action='store_true')
@@ -52,9 +55,10 @@ def main() -> int:
     prepare.add_argument('--client-root',type=Path,required=True)
     prepare.add_argument('--atlas-root',type=Path,required=True)
     prepare.add_argument('--assets-root',type=Path,required=True)
-    prepare.add_argument('--imported-font-root',type=Path)
-    prepare.add_argument('--atlas-subdir',type=Path,default=Path('UIAtlas2/dx'),
-                         help='Staged atlas subdirectory under assets/UIAtlas2 (default: dx)')
+    prepare.add_argument('--imported-font-root', type=Path,
+                         help=f'Existing Creator font directory (default: {DEFAULT_FONT_ROOT.as_posix()})')
+    prepare.add_argument('--atlas-subdir', type=Path, default=DEFAULT_ATLAS_ASSET_SUBDIR,
+                         help=f'Atlas directory relative to staged assets (default: {DEFAULT_ATLAS_ASSET_SUBDIR})')
     prepare.add_argument('--out',type=Path,required=True)
     audit = commands.add_parser('audit')
     audit.add_argument('--ini', required=True, type=Path)
@@ -126,7 +130,10 @@ def main() -> int:
             source = read_report(args.audit, store=report_store)
             out = json_output(args.out)
             visual_assets=read_json(args.visual_assets) if args.visual_assets else None
-            atlas_root=Path(visual_assets.get('atlasAssetRoot') or (Path(visual_assets['assetsRoot'])/'UIAtlas2/dx')) if visual_assets else args.atlas_root
+            atlas_root = args.atlas_root
+            if visual_assets:
+                atlas_root = Path(visual_assets.get('atlasAssetRoot') or
+                                  (Path(visual_assets['assetsRoot']) / LEGACY_ATLAS_ASSET_SUBDIR))
             options = ConversionOptions(Path(source['input']), out.parent / 'project/assets/Prefab', args.client_root, atlas_root, font_uuid=args.font_uuid,visual_assets=visual_assets,identity_namespace=args.identity_namespace)
             result = create_migration_plan(options, source, read_json(args.decisions) if args.decisions else {})
             write_report(out, result, store=report_store)

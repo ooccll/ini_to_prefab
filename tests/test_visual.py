@@ -78,11 +78,12 @@ def test_text_uses_resolved_source_table_font_and_effects(tmp_path):
     assert not any(w['code'] in {'font_mapping_unresolved','string_missing'} for w in report['warnings'])
 
 
-def test_imported_font_reuse_requires_equal_content_not_filename(tmp_path,monkeypatch):
+@pytest.mark.parametrize('extension', ['.ttf', '.otf'])
+def test_imported_font_reuse_requires_equal_content_not_filename(tmp_path,monkeypatch,extension):
     import ini_to_prefab.toolkit as toolkit
     client=tmp_path/'client';font=client/'ui/Font/test.ttf';font.parent.mkdir(parents=True)
     font.write_bytes(b'font-content-for-manifest')
-    imported=tmp_path/'imported';imported.mkdir();same=imported/'different-name.ttf';same.write_bytes(font.read_bytes())
+    imported=tmp_path/'imported';imported.mkdir();same=imported/('different-name'+extension);same.write_bytes(font.read_bytes())
     write_json(Path(str(same)+'.meta'),{'ver':'1.1.2','uuid':'7b34a63f-547c-423a-9c0c-01aa89485770','importer':'ttf-font','subMetas':{}})
     def read_ini(path):
         return {'18':{'FontID':'0','Color':'white'}} if path.name=='Font.ini' else {'0':{'File':'ui/Font/test.ttf','Size':'15'}}
@@ -94,16 +95,19 @@ def test_imported_font_reuse_requires_equal_content_not_filename(tmp_path,monkey
     assert sha256(Path(entry['path']))==sha256(font)
 
 
-def test_final_reuses_base_fzht_font_and_skips_publish_when_duplicate_exists(tmp_path,monkeypatch):
+def test_final_reuses_top_level_fzht_font_and_skips_publish_when_duplicates_exist(tmp_path,monkeypatch):
     from ini_to_prefab.publication import Publication
     import ini_to_prefab.toolkit as toolkit
     client=tmp_path/'client';source=client/'ui/Font/fzht_GBK.ttf';source.parent.mkdir(parents=True)
     source.write_bytes(b'fzht-content')
-    imported=tmp_path/'project/assets/Fonts';base=imported/'Base/fzht_GBK.TTF';base.parent.mkdir(parents=True)
-    base.write_bytes(source.read_bytes())
-    write_json(Path(str(base)+'.meta'),{'ver':'1.1.2','uuid':'ef8a26b9-cbe0-45cd-ad34-21230a241cff','importer':'ttf-font','subMetas':{}})
-    duplicate=imported/'204360c15776_fzht_GBK.ttf';duplicate.write_bytes(source.read_bytes())
-    write_json(Path(str(duplicate)+'.meta'),{'ver':'1.1.2','uuid':'generated-font-uuid','importer':'ttf-font','subMetas':{}})
+    imported=tmp_path/'project/assets/Fonts';fallback=imported/'fzht_GBK.TTF';fallback.parent.mkdir(parents=True)
+    fallback.write_bytes(source.read_bytes())
+    write_json(Path(str(fallback)+'.meta'),{'ver':'1.1.2','uuid':'ef8a26b9-cbe0-45cd-ad34-21230a241cff','importer':'ttf-font','subMetas':{}})
+    duplicate=imported/'duplicate_fzht_GBK.ttf';duplicate.write_bytes(source.read_bytes())
+    write_json(Path(str(duplicate)+'.meta'),{'ver':'1.1.2','uuid':'24c1d6bf-8bd1-4f60-a000-65990e3b9772','importer':'ttf-font','subMetas':{}})
+    nested=imported/'Base/fzht_GBK.TTF';nested.parent.mkdir()
+    nested.write_bytes(source.read_bytes())
+    write_json(Path(str(nested)+'.meta'),{'ver':'1.1.2','uuid':'7b34a63f-547c-423a-9c0c-01aa89485770','importer':'ttf-font','subMetas':{}})
     def read_ini(path):
         return {'18':{'FontID':'0','Color':'white'}} if path.name=='Font.ini' else {'0':{'File':'ui/Font/fzht_GBK.ttf','Size':'15'}}
     monkeypatch.setattr(toolkit,'read_ini',read_ini)
@@ -114,10 +118,14 @@ def test_final_reuses_base_fzht_font_and_skips_publish_when_duplicate_exists(tmp
     result=prepare_visual_assets([audit],client,tmp_path/'old',tmp_path/'candidate/project/assets',imported,publication=publication)
     entry=result['fonts'][path_key(source)]
     assert entry['uuid']=='ef8a26b9-cbe0-45cd-ad34-21230a241cff'
-    assert entry['path']==str(base.resolve()) and entry['publish'] is False
+    assert entry['path']==str(fallback.resolve()) and entry['publish'] is False
     assert entry['fallback'] is False
-    assert sha256(Path(entry['stagedPath'])) == sha256(base)
-    assert not any(target.name=='204360c15776_fzht_GBK.ttf' for target in (tmp_path/'candidate/project/assets/Fonts').rglob('*') if target.is_file())
+    staged_fonts=tmp_path/'candidate/project/assets/Fonts'
+    assert Path(entry['stagedPath']) == staged_fonts/fallback.name
+    assert sha256(Path(entry['stagedPath'])) == sha256(fallback)
+    assert {target.relative_to(staged_fonts).as_posix() for target in staged_fonts.rglob('*') if target.is_file()} == {
+        'fzht_GBK.TTF', 'fzht_GBK.TTF.meta'
+    }
 
 
 @pytest.mark.parametrize('broken', ['font', 'meta', 'uuid'])
@@ -126,12 +134,12 @@ def test_final_fzht_reuse_requires_valid_existing_asset(tmp_path,monkeypatch,bro
     import ini_to_prefab.toolkit as toolkit
     client=tmp_path/'client';source=client/'ui/Font/fzht_GBK.ttf';source.parent.mkdir(parents=True)
     source.write_bytes(b'fzht-content')
-    imported=tmp_path/'project/assets/Fonts';base=imported/'Base/fzht_GBK.TTF';base.parent.mkdir(parents=True)
-    base.write_bytes(source.read_bytes())
-    write_json(Path(str(base)+'.meta'),{'ver':'1.1.2','uuid':'ef8a26b9-cbe0-45cd-ad34-21230a241cff','importer':'ttf-font','subMetas':{}})
-    if broken=='font': base.unlink()
-    elif broken=='meta': Path(str(base)+'.meta').unlink()
-    elif broken=='uuid': write_json(Path(str(base)+'.meta'),{'ver':'1.1.2','uuid':'bad','importer':'ttf-font','subMetas':{}})
+    imported=tmp_path/'project/assets/Fonts';fallback=imported/'fzht_GBK.TTF';fallback.parent.mkdir(parents=True)
+    fallback.write_bytes(source.read_bytes())
+    write_json(Path(str(fallback)+'.meta'),{'ver':'1.1.2','uuid':'ef8a26b9-cbe0-45cd-ad34-21230a241cff','importer':'ttf-font','subMetas':{}})
+    if broken=='font': fallback.unlink()
+    elif broken=='meta': Path(str(fallback)+'.meta').unlink()
+    elif broken=='uuid': write_json(Path(str(fallback)+'.meta'),{'ver':'1.1.2','uuid':'bad','importer':'ttf-font','subMetas':{}})
     def read_ini(path):
         return {'18':{'FontID':'0','Color':'white'}} if path.name=='Font.ini' else {'0':{'File':'ui/Font/fzht_GBK.ttf','Size':'15'}}
     monkeypatch.setattr(toolkit,'read_ini',read_ini)
@@ -147,27 +155,27 @@ def _fallback_font_fixture(tmp_path, monkeypatch):
     import ini_to_prefab.toolkit as toolkit
     client=tmp_path/'client';source=client/'ui/Font/other.ttf';source.parent.mkdir(parents=True)
     source.write_bytes(b'font-not-in-cocos')
-    imported=tmp_path/'project/assets/Fonts';base=imported/'Base/fzht_GBK.TTF';base.parent.mkdir(parents=True)
-    base.write_bytes(b'fallback-font')
-    write_json(Path(str(base)+'.meta'),{'ver':'1.1.2','uuid':'ef8a26b9-cbe0-45cd-ad34-21230a241cff','importer':'ttf-font','subMetas':{}})
+    imported=tmp_path/'project/assets/Fonts';fallback=imported/'fzht_GBK.TTF';fallback.parent.mkdir(parents=True)
+    fallback.write_bytes(b'fallback-font')
+    write_json(Path(str(fallback)+'.meta'),{'ver':'1.1.2','uuid':'ef8a26b9-cbe0-45cd-ad34-21230a241cff','importer':'ttf-font','subMetas':{}})
     def read_ini(path):
         return {'18':{'FontID':'0','Color':'white'}} if path.name=='Font.ini' else {'0':{'File':'ui/Font/other.ttf','Size':'15'}}
     monkeypatch.setattr(toolkit,'read_ini',read_ini)
     audit={'sections':{'Text':{'._WndType':'Text','FontScheme':'18'}},
            'visual':{'nodes':{'Text':{'text':{'fontPath':str(source)}}}}}
-    return client, source, imported, base, audit
+    return client, source, imported, fallback, audit
 
 
 def test_missing_cocos_font_stages_only_existing_fzht_without_publishing(tmp_path, monkeypatch):
-    client, source, imported, base, audit = _fallback_font_fixture(tmp_path, monkeypatch)
+    client, source, imported, fallback, audit = _fallback_font_fixture(tmp_path, monkeypatch)
     result=prepare_visual_assets([audit],client,tmp_path/'old',tmp_path/'candidate/project/assets',imported)
     entry=result['fonts'][path_key(source)]
     assert entry['uuid']=='ef8a26b9-cbe0-45cd-ad34-21230a241cff'
-    assert entry['path']==str(base.resolve()) and entry['publish'] is False and entry['fallback'] is True
+    assert entry['path']==str(fallback.resolve()) and entry['publish'] is False and entry['fallback'] is True
     assert result['fallbackFont']['uuid']==entry['uuid']
     assert result['fontStyles']['18']['fontUuid']==entry['uuid']
     assert {p.name for p in (tmp_path/'candidate/project/assets/Fonts').rglob('*') if p.is_file()} == {'fzht_GBK.TTF', 'fzht_GBK.TTF.meta'}
-    assert sha256(Path(entry['stagedPath'])) == sha256(base) != sha256(source)
+    assert sha256(Path(entry['stagedPath'])) == sha256(fallback) != sha256(source)
     assert not (imported/'other.ttf').exists()
     assert any(w['code']=='font_fallback_to_fzht' for w in result['warnings'])
     sections=OrderedDict({'Root':{'._WndType':'WndFrame'},'Text':{'._WndType':'Text','._Parent':'Root','FontScheme':'18'}})
@@ -178,7 +186,7 @@ def test_missing_cocos_font_stages_only_existing_fzht_without_publishing(tmp_pat
 
 
 def test_all_unmatched_fonts_share_fzht_and_keep_styles(tmp_path, monkeypatch):
-    client, source, imported, base, audit = _fallback_font_fixture(tmp_path, monkeypatch)
+    client, source, imported, _, audit = _fallback_font_fixture(tmp_path, monkeypatch)
     other=client/'ui/Font/second.ttf';other.write_bytes(b'another-font')
     audit['sections']['Other']={'._WndType':'Text','FontScheme':'18'}
     audit['visual']['nodes']['Other']={'text':{'fontPath':str(other)}}
@@ -188,12 +196,17 @@ def test_all_unmatched_fonts_share_fzht_and_keep_styles(tmp_path, monkeypatch):
     assert result['fontStyles']['18']['fontScale']==1
 
 
-@pytest.mark.parametrize('broken', ['font', 'meta', 'uuid'])
+@pytest.mark.parametrize('broken', ['font', 'meta', 'uuid', 'importer'])
 def test_fallback_requires_valid_existing_fzht(tmp_path, monkeypatch, broken):
-    client, source, imported, base, audit = _fallback_font_fixture(tmp_path, monkeypatch)
-    if broken=='font': base.unlink()
-    elif broken=='meta': Path(str(base)+'.meta').unlink()
-    else: write_json(Path(str(base)+'.meta'),{'ver':'1.1.2','uuid':'bad','importer':'ttf-font','subMetas':{}})
+    client, _, imported, fallback, audit = _fallback_font_fixture(tmp_path, monkeypatch)
+    nested=imported/'Base/fzht_GBK.TTF';nested.parent.mkdir()
+    nested.write_bytes(fallback.read_bytes())
+    write_json(Path(str(nested)+'.meta'),{'uuid':'7b34a63f-547c-423a-9c0c-01aa89485770','importer':'ttf-font'})
+    meta=Path(str(fallback)+'.meta')
+    if broken=='font': fallback.unlink()
+    elif broken=='meta': meta.unlink()
+    elif broken=='uuid': write_json(meta,{'uuid':'bad','importer':'ttf-font'})
+    else: write_json(meta,{'uuid':'ef8a26b9-cbe0-45cd-ad34-21230a241cff','importer':'sprite-frame'})
     with pytest.raises((FileNotFoundError,ValueError)):
         prepare_visual_assets([audit],client,tmp_path/'old',tmp_path/'candidate/project/assets',imported)
 
