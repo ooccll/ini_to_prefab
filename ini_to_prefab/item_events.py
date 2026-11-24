@@ -59,7 +59,7 @@ def _move_text(builder, name, node_id, component_ids):
                         (ay - owner['_anchorPoint']['y']) * child['_contentSize']['height'])
     owner['_color'] = _color(255, 255, 255, owner['_opacity'])
     child_id = builder.add(child)
-    text_types = {'cc.Label', 'cc.RichText', 'cc.LabelOutline', 'cc.LabelShadow'}
+    text_types = {'cc.Label', 'cc.RichText', 'cc.LabelOutline', 'cc.LabelShadow', 'cc.LabelExt'}
     for cid in list(component_ids):
         if builder.objects[cid]['__type__'] in text_types:
             builder.objects[cid]['node'] = {'__id__': child_id}

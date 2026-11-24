@@ -711,6 +711,10 @@ class PrefabBuilder:
             effects.append(self.add({"__type__":"cc.LabelShadow","_name":"","_objFlags":0,"node":{"__id__":node_id},
                 "_enabled":True,"_color":_color(*metadata["shadowColor"][:3],metadata["shadowColor"][3]),
                 "_offset":_vec2(metadata["shadow"],-metadata["shadow"]),"_blur":0,"_id":""}))
+        from .hd_fonts import label_extension
+        extension = label_extension(self, name, node_id, cfg, obj, metadata)
+        if extension:
+            effects.append(self.add(extension))
         self.text_effect_ids[node_id]=effects
         return self.add(obj)
 
@@ -720,7 +724,7 @@ class PrefabBuilder:
         font = self.font_defs.get(font_id, {})
         size = max(1, round(_num(font.get('Size'),20) * max(0,_num(scheme.get('FontScale'),1))))
         color_name = cfg.get("FontColor") or scheme.get("Color", "white")
-        rgb = self.colors.get(color_name, self.colors.get("white", (240, 240, 240)))
+        rgb = self.colors.get(color_name.lower(), self.colors.get("white", (240, 240, 240)))
         return size, rgb
 
     def _text_value(self, cfg: dict[str, str], key: str) -> str:
@@ -1393,14 +1397,8 @@ def _load_numeric_ini(path: Path) -> dict[int, dict[str, str]]:
 def _load_colors(path: Path) -> dict[str, tuple[int, int, int]]:
     if not path.is_file():
         return {"white": (240, 240, 240), "black": (0, 0, 0)}
-    result: dict[str, tuple[int, int, int]] = {}
-    for raw in _read_gbk(path).splitlines():
-        parts = raw.strip().split("\t")
-        if len(parts) >= 4:
-            try:
-                result[parts[0]] = (int(parts[1]), int(parts[2]), int(parts[3]))
-            except ValueError:
-                pass
+    from .hd_fonts import named_colors
+    result = named_colors(path.read_bytes())
     result.setdefault("white", (240, 240, 240))
     result.setdefault("black", (0, 0, 0))
     return result
@@ -1721,9 +1719,19 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     for p in resource_paths:
         if not p.is_file(): report["warnings"].append({"code": "resource_input_missing", "path": str(p)})
     resolver = AtlasResolver(options, report)
+    visual_assets = options.visual_assets
+    if visual_assets is None:
+        from .hd_fonts import used_scheme_ids, prepare_schemes
+        from .target_creator import load_hd_project
+        project = next((p.parent for p in options.prefab_root.parents if p.name.casefold() == 'assets'), None)
+        visual_assets = {'images': {}, 'fonts': {}, 'inputs': []}
+        hd = load_hd_project(project, visual_assets)
+        if hd:
+            prepare_schemes(hd, visual_assets, options.client_root, used_scheme_ids(sections))
+        resources.extend(visual_assets['inputs'])
     builder = PrefabBuilder(root, sections, report, resolver, _load_strings(options.client_root, sections[root]),
         _load_numeric_ini(elem / "Font.ini"), _load_numeric_ini(elem / "fontlist.ini"),
-        _load_colors(elem / "Color.txt"), decisions.get("scrolls", {}), options.font_uuid, layout, visual, options.visual_assets)
+        _load_colors(elem / "Color.txt"), decisions.get("scrolls", {}), options.font_uuid, layout, visual, visual_assets)
     private_table = sections[root].get('StringTable', '')
     private_path = options.client_root / private_table.replace('\\','/') if private_table else None
     builder.string_tables = {0: _load_string_table(options.client_root / 'ui/Scheme/Case/string.txt'),

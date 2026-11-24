@@ -113,6 +113,8 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                           imported_font_root: Path | None=None, *, work_root: Path | None=None,
                           atlas_destination: Path | None=None, state_root: Path | None=None, publication=None,
                           atlas_asset_subdir: str | Path | None=None, project_root: Path | None=None) -> dict:
+    from .target_creator import creator_project_for_fonts, load_hd_project
+    authoring_project = creator_project_for_fonts(project_root, imported_font_root)
     assets_root=assets_root.resolve();atlas_root=atlas_root.resolve()
     imported_font_root=imported_font_root.resolve() if imported_font_root else None
     atlas_asset_subdir = normalize_atlas_asset_subdir(atlas_asset_subdir)
@@ -122,6 +124,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     manifest={'kind':'ini-visual-assets','assetsRoot':str(assets_root),'fonts':{},'images':{},'inputs':[], 'outputs':[], 'unknowns':[],
               'atlasAssetRoot':str(atlas_stage_root), 'textureAssetRoot':str(texture_stage_root), 'warnings': [],
               'cacheSummary':{'packedReused':0,'metadataRefreshed':0,'rebuilt':0}}
+    hd = load_hd_project(authoring_project, manifest, publication)
     font_paths=set();images={}
     from .toolkit import read_ini
     elem=client/'ui/Scheme/Elem'
@@ -413,14 +416,10 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     from .core import _load_colors
     elem=client/'ui/Scheme/Elem'
     colors=_load_colors(elem/'Color.txt')
+    from .hd_fonts import used_scheme_ids, prepare_schemes
     used_schemes=set()
     for audit in audits:
-        for cfg in audit['sections'].values():
-            for key in ('FontScheme','PlaceholderFontScheme','NormalFont','MouseOverFont','MouseDownFont','DisableFont','UncheckFont','CheckFont'):
-                if cfg.get(key):used_schemes.add(cfg[key])
-            if cfg.get('._WndType') == 'Text' or cfg.get('$Text') or cfg.get('._WndType') == 'WndEdit':
-                used_schemes.add(cfg.get('FontScheme','0'))
-            if cfg.get('._WndType') == 'WndEdit': used_schemes.add(cfg.get('PlaceholderFontScheme','0'))
+        used_schemes.update(used_scheme_ids(audit['sections']))
     manifest['fontStyles']={}
     for key in sorted(used_schemes):
         scheme=schemes.get(key,{})
@@ -437,7 +436,9 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             'fontPath':str(source) if source else None,
             'fontScale':max(0,float(scheme.get('FontScale','1'))),
             'fontSize':max(1,round(float(definition.get('Size','20'))*max(0,float(scheme.get('FontScale','1'))))),
-            'color':list(colors.get(scheme.get('Color','white'),(240,240,240))),
-            'stroke':int(scheme.get('BorderSize','0')),'strokeColor':list(colors.get(scheme.get('BorderColor','black'),(0,0,0))),
-            'shadow':int(scheme.get('ProjectionSize','0')),'shadowColor':list(colors.get(scheme.get('ProjectionColor','black'),(0,0,0)))}
+            'color':list(colors.get(scheme.get('Color','white').lower(),(240,240,240))),
+            'stroke':int(scheme.get('BorderSize','0')),'strokeColor':list(colors.get(scheme.get('BorderColor','black').lower(),(0,0,0))),
+            'shadow':int(scheme.get('ProjectionSize','0')),'shadowColor':list(colors.get(scheme.get('ProjectionColor','black').lower(),(0,0,0)))}
+    if hd and used_schemes:
+        prepare_schemes(hd, manifest, client, used_schemes)
     return manifest

@@ -13,7 +13,7 @@ from .report_io import ReportStore, write_report
 # Only components already present in the target Cocos project may be generated.
 # Extend this set only after checking the target engine, never by shipping a script.
 EXISTING_COMPONENT_TYPES = {
-    'cc.Sprite', 'cc.Label', 'cc.LabelOutline', 'cc.LabelShadow', 'cc.Button',
+    'cc.Sprite', 'cc.Label', 'cc.LabelOutline', 'cc.LabelShadow', 'cc.LabelExt', 'cc.Button',
     'cc.Toggle', 'cc.ToggleGroupIndex', 'cc.ToggleGroup', 'cc.ToggleObject',
     'cc.EditBox', 'cc.ScrollView', 'cc.Layout', 'cc.Widget', 'cc.Mask',
     'cc.SFX', 'cc.MiniScene', 'cc.VideoPlayer', 'cc.WebView',
