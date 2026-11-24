@@ -176,9 +176,17 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         }
         if visual.get('fallbackFont', {}).get('uuid'):
             external_font_uuids.add(visual['fallbackFont']['uuid'])
+        transparent_page_frame = visual.get('transparentPageFrame', {})
+        page_frame_asset = {}
+        if transparent_page_frame:
+            asset = transparent_page_frame['asset']
+            page_frame_asset = {transparent_page_frame['uuid']: asset,
+                                transparent_page_frame['atlasUuid']: asset.split('@', 1)[0]}
+        external_uuids = external_font_uuids | page_frame_asset.keys()
         unresolved = [r for r in references.get('refs', [])
-                      if r.get('asset') == '(未找到)' and r.get('uuid') not in ({SPRITE_MATERIAL_UUID} | external_font_uuids)]
-        external = [r for r in references.get('refs', []) if r.get('uuid') in external_font_uuids]
+                      if r.get('asset') == '(未找到)' and r.get('uuid') not in ({SPRITE_MATERIAL_UUID} | external_uuids)]
+        external = [dict(r, asset=page_frame_asset.get(r['uuid'], r.get('asset')))
+                    for r in references.get('refs', []) if r.get('uuid') in external_uuids]
         report['resourceReferences'] = {'count': references.get('count', 0), 'unresolved': unresolved, 'external': external,
                                         'animationFrames': animation_refs}
         if unresolved:

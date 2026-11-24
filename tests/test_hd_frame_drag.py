@@ -88,7 +88,9 @@ def test_automatic_conversion_keeps_drag_area_below_existing_button(tmp_path, mo
     assert widget["_isAbsLeft"] is widget["_isAbsTop"] is True
     assert (widget["_left"], widget["_top"]) == (17, 11)
     assert "cc.Button" in components(objects, action)
-    assert "cc.ButtonExt" not in components(objects, action)
+    action_extension = components(objects, action)["cc.ButtonExt"]
+    assert action_extension["touchDownHideTips"] is True
+    assert action_extension["clickSound"] == ""
     warning = next(w for w in result.report["warnings"] if w["code"] == "frame_drag_target_unavailable")
     assert warning["sourceFields"] == source
     assert warning["rect"] == {"left": 17, "top": 11, "width": 70, "height": 19}
@@ -163,4 +165,6 @@ def test_installed_hd_exporter_keeps_drag_area_geometry_and_priority(tmp_path):
     assert (widget["alignFlags"], widget["left"], widget["top"]) == (9, 17, 11)
     assert widget["targetNodeId"] == root["object"]["widgetNodeId"]
     assert action["object"]["node"]["name"] == "Action"
+    assert action["object"]["clickSound"] == ""
+    assert action["object"].get("touchDownHideTips", True) is True
     assert existing["object"]["name"] == "Screen__DragArea"

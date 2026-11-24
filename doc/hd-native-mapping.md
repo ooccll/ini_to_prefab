@@ -10,6 +10,8 @@
 
 ## 普通按钮
 
+目标工程支持 ButtonExt 时，源 `WndButton` 在同一交互节点生成 `cc.Button` 和 `cc.ButtonExt`。由 Item 的 `EventID` 生成的独立热区继续持有自己的按钮和命中矩形。
+
 HD 普通按钮在 `cc.Button` 上保存文字目标、四态字体及状态特效。旧 INI 的 `NormalFont`、`MouseOverFont`、`MouseDownFont`、`DisableFont` 分别对应常态、悬停、按下和禁用。旧客户端会修改按钮自身 Handle 里每个直接文字项，而 HD 按钮只有一个文字目标。因此，仅在能确定唯一文字项及其 TTF Label 时绑定。转换后可检查导出数据的 `transObject.labelTarget` 和 `fontSchemes`。
 
 `SfxNormal`、`SfxMouseOver`、`SfxMouseDown`、`SfxDisable` 的值是 Handle 内的特效项名称。特效文件仍由原来生成的 `cc.SFX` 持有。按钮通过节点引用指定每个状态使用的特效。目标不明确或缺少特效资源路径时，该槽留空并记录原因。旧客户端进入未配置状态时可能继续显示上一个特效，游戏端对空槽的播放表现需实机核对。
@@ -55,6 +57,6 @@ HD 转换器为以下四种 `ImageType` 启用 `cc.SpriteExt` 的「实时背景
 
 ## 交互滚动条
 
-HD 导出器要求轨道是 ScrollView 的直接子节点，滑块及绑定的方向按钮属于这条轨道。源 `AutoResizeSlideButton=0` 可使用固定长度滑块。纵向的上、下按钮和横向的左、右按钮分别绑定为减少、增加滚动偏移。节点名称、按钮状态图和原层级继续沿用源界面。
+HD 导出器要求轨道是 ScrollView 的直接子节点，滑块及绑定的方向按钮属于这条轨道。源 `AutoResizeSlideButton=0` 可使用固定长度滑块。纵向的上、下按钮和横向的左、右按钮分别绑定到 `decrementButton`、`incrementButton`。名字唯一、同属一个 ScrollView 且能保留定位和显隐的同级按钮会移入轨道。报告 `visualBindings.<轨道>.nativeScrollbar.reparentedArrows` 记录父节点变化。
 
-旧 INI 的步数和目标引擎的滚动距离使用不同单位。目标轨道点击固定翻一屏，滑块拖动会连续移动。旧界面有不同翻页步长、离散拖动或惯性滚轮时，转换报告记录具体差异。源方向按钮在轨道外时保留制作节点，HD 导出器只能引用轨道内的按钮路径。
+旧 INI 的步数和目标引擎的滚动距离使用不同单位。目标轨道点击固定翻一屏，滑块拖动会连续移动。不同的翻页步长、离散拖动和惯性滚轮会记录在转换报告中。源隐藏、禁用、共享或路径受到已知 Lua 引用保护的按钮保留原结构和告警。零尺寸方向按钮保留尺寸，报告标明点击区域为空。

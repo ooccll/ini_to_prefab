@@ -3,7 +3,7 @@
 from collections import Counter
 
 from .core import _bool
-from .hd_scroll_motion import scrollbar_motion
+from .hd_scroll_motion import _transform_ok, scrollbar_motion
 
 
 AXES = (
@@ -155,6 +155,46 @@ def _activate_when_content_grows(builder, candidate, arrows):
             builder.objects[builder.node_ids[name]]['_active'] = True
 
 
+def _place_on_track(builder, candidate, arrow):
+    owner = builder.node_ids[candidate['scroll']]
+    track = candidate['trackId']
+    arrow_node_id = builder.node_ids[arrow]
+    if _within(builder, arrow_node_id, track):
+        return _control_path(builder, arrow_node_id, track), False
+
+    # HD projects only the explicitly bound content and tracks. Moving an arrow
+    # out of a different subtree could change its layout or clipping semantics.
+    if (_protect_path(builder, arrow_node_id) != owner or _projecting(builder, arrow_node_id)
+            or _component_ids(builder, track, 'cc.Mask')):
+        raise ValueError('Control is outside the authored track and cannot be safely moved there')
+    if any(builder.objects[c]['_name'] == arrow for c in _children(builder, track)):
+        raise ValueError('Track already contains a control with this name')
+    if builder.lua_referenced_sections.intersection((arrow, *builder._subtree_names(arrow))):
+        raise ValueError('Existing Lua reference may depend on the authored control path')
+
+    objects = builder.objects
+    node, bar = objects[arrow_node_id], objects[track]
+    if not _transform_ok(node):
+        raise ValueError('Direction control uses incompatible transforms')
+    if node['_active'] and not bar['_active']:
+        visibility = (builder.layout_facts or {}).get('nodes', {}).get(candidate['track'], {}).get('visibility', {})
+        if not candidate['noOverflow'] or visibility.get('blockingAncestor') != candidate['track']:
+            raise ValueError('Track is hidden independently of the direction control')
+
+    for axis in range(2):
+        node['_trs']['array'][axis] -= bar['_trs']['array'][axis]
+    # Retain authored anchors relative to the same ScrollView if the old
+    # Widget implicitly selected its parent. Generic Widgets are added later.
+    for widget_id in _component_ids(builder, arrow_node_id, 'cc.Widget'):
+        widget = objects[widget_id]
+        if not widget.get('_target'):
+            widget['_target'] = {'__id__': owner}
+    ref = {'__id__': arrow_node_id}
+    objects[owner]['_children'].remove(ref)
+    node['_parent'] = {'__id__': track}
+    return arrow, True
+
+
 def _bind(builder, candidate, arrow_uses):
     track, owner = candidate['track'], candidate['scroll']
     bid, sid = candidate['trackId'], candidate['scrollId']
@@ -162,6 +202,8 @@ def _bind(builder, candidate, arrow_uses):
     axis = candidate['axis']
     references = {'handleButton': candidate['handlePath']}
     bound_arrows = []
+    moved = set()
+    owner_children = _children(builder, builder.node_ids[owner])
     component = {'__type__': 'cc.Scrollbar', '_name': '', '_objFlags': 0,
                  '_enabled': True, '_id': '', 'node': {'__id__': bid},
                  '_N$direction': int(axis == 'vertical'), '_scrollView': {'__id__': sid},
@@ -175,15 +217,26 @@ def _bind(builder, candidate, arrow_uses):
             if _bool(builder.sections[arrow].get('ButtonDisable')) or _bool(builder.sections[arrow].get('Disable')):
                 raise ValueError('HD arrow listeners do not check the authored button disabled state')
             arrow_id = _button_component(builder, arrow)
-            if not _within(builder, builder.node_ids[arrow], bid):
-                raise ValueError('Control is outside the authored track; HD projects only the content and tracks')
-            path = _control_path(builder, builder.node_ids[arrow], bid)
+            path, reparented = _place_on_track(builder, candidate, arrow)
         except ValueError as exc:
             limitations.append(f'{key}={arrow}: {exc}')
         else:
             component[field] = {'__id__': arrow_id}
             references[field] = path
             bound_arrows.append(arrow)
+            arrow_node_id = builder.node_ids[arrow]
+            if reparented:
+                moved.add(arrow_node_id)
+            size = builder.objects[arrow_node_id]['_contentSize']
+            if min(size['width'], size['height']) <= 0:
+                limitations.append(f'{key}={arrow}: Source direction button has an empty hit area')
+    track_index = owner_children.index(bid)
+    before = [i for i in owner_children[:track_index] if i in moved]
+    after = [i for i in owner_children[track_index + 1:] if i in moved]
+    if moved:
+        children = builder.objects[bid]['_children']
+        children[:0] = [{'__id__': i} for i in before]
+        children.extend({'__id__': i} for i in after)
     _activate_when_content_grows(builder, candidate, bound_arrows)
     cid = builder.add(component)
     builder.objects[bid]['_components'].append({'__id__': cid})
@@ -198,6 +251,9 @@ def _bind(builder, candidate, arrow_uses):
                'interactionMapped': True, 'references': references,
                'sourceArrows': dict(zip(candidate['arrowKeys'], candidate['arrows'])),
                **candidate['engine'], 'limitations': limitations}
+    if moved:
+        binding['reparentedArrows'] = [{'node': builder.objects[i]['_name'], 'sourceParent': owner,
+                                       'targetParent': track} for i in before + after]
     builder.visual_bindings.setdefault(track, {})['nativeScrollbar'] = binding
     if limitations:
         builder.report['warnings'].append({'code': 'native_scrollbar_partial', 'node': track,

@@ -286,7 +286,8 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                                                     'image': raw, 'frame': index})
         record = {'rawPath': raw, 'groups': groups, 'target': str(dest), 'source': str(source),
                   'directImage': direct, 'emptyFrames': empty_frames,
-                  'finalTarget': str(existing or dest), 'sourceDirectory': str(final_cuts)}
+                  'finalTarget': str(existing or dest), 'sourceDirectory': str(final_cuts),
+                  'sourceTextures': source_details.get('sourceTextures', {})}
         if catalog is not None and len(empty_frames) == len(catalog):
             record['packingStatus'] = 'empty'
             manifest['images'][path_key(source)] = record
@@ -464,4 +465,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     if hd and manifest['hdCapabilities']['localization']:
         from .hd_localization import prepare_localization
         prepare_localization(hd, manifest, client, [audit['sections'] for audit in audits])
+    if hd:
+        from .hd_toggle_images import prepare_transparent_page_frame
+        prepare_transparent_page_frame(hd, manifest, [audit['sections'] for audit in audits])
     return manifest

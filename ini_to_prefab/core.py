@@ -349,13 +349,15 @@ class PrefabBuilder:
                  font_defs: dict[int, dict[str, str]] | None = None,
                  colors: dict[str, tuple[int, int, int]] | None = None,
                  scroll_specs: dict[str, dict] | None = None, font_uuid: str | None = None, layout_facts: dict | None = None, visual_facts: dict | None = None, visual_assets: dict | None = None,
-                 string_tables: dict[int, dict[str, str]] | None = None):
+                 string_tables: dict[int, dict[str, str]] | None = None,
+                 lua_referenced_sections: set[str] | None = None):
         self.root_name = root_name
         self.sections = sections
         self.report = report
         self.resolver = resolver
         self.strings = strings or {}
         self.string_tables = string_tables
+        self.lua_referenced_sections = lua_referenced_sections or set()
         self.font_schemes = font_schemes or {}
         self.font_defs = font_defs or {}
         self.colors = colors or {}
@@ -575,6 +577,9 @@ class PrefabBuilder:
         from .item_events import add_item_button
         add_item_button(self, name, node_id, component_ids)
         node["_components"] = [{"__id__": cid} for cid in component_ids]
+        if typ == "WndButton" and self.visual_assets.get("hdCapabilities", {}).get("buttonTouch"):
+            from .hd_controls import button_extension
+            button_extension(self, node_id)
         for child in self.children.get(name, []):
             child_id = self._node(child, node_id, name)
             node["_children"].append({"__id__": child_id})
@@ -606,7 +611,7 @@ class PrefabBuilder:
         # Child type dispatch prefers Sprite over Toggle. At the prefab root the
         # reader takes the first supported component, including a Button's Sprite.
         hd_button_root = (name == self.root_name and cfg.get('._WndType') == 'WndButton' and
-                          (capabilities.get('buttonFonts') or capabilities.get('buttonSfx')))
+                          any(capabilities.get(key) for key in ('buttonTouch', 'buttonFonts', 'buttonSfx')))
         separate_control_sprite = hd_toggle or hd_button_root
         if separate_control_sprite and not image:
             return []
@@ -1483,6 +1488,10 @@ class PrefabBuilder:
                 self.objects[node_id]["_active"] = checked
                 self.objects[component]["_N$isChecked"] = checked
                 self._apply_button_visual(toggle, self.sections[toggle], component, checked=checked)
+                if (self.sections[toggle].get("._WndType") == "WndCheckBox"
+                        and self.visual_assets.get("hdCapabilities", {}).get("buttonTouch")):
+                    from .hd_controls import button_extension
+                    button_extension(self, self.node_ids[toggle])
                 if self.visual_assets.get('hdCapabilities', {}).get('toggleImages'):
                     continue
                 sprite_owner = self.sprite_targets.get(toggle, self.node_ids[toggle])
@@ -1492,10 +1501,30 @@ class PrefabBuilder:
                         sprite["_spriteFrame"] = self.objects[component].get("_N$normalSprite")
                         if sprite['_spriteFrame'] is None:
                             sprite['_atlas'] = None
+            if len(pairs) == len(valid) == _int(cfg.get("PageCount"), len(pairs)) == 2:
+                self._bind_two_page_visibility(valid)
             self.page_defaults.append({"pageSet": owner, "status": "applied", "defaultPage": chosen,
                 "treeOrder": [page for _, page, _, _ in valid], "sourceDefaultPage": source_default,
                 "sourceActivePages": source_active, "sourceCheckedPages": source_checked,
                 "expectedStateAdjustment": adjusted, "reason": "first_bound_page_in_node_tree"})
+
+    def _bind_two_page_visibility(self, bindings: list[tuple[str, str, int, int]]) -> None:
+        page_members = {name for tab, page, _, _ in bindings for name in (tab, page)}
+        # Hiding a page must leave both tabs and the other page eligible to activate.
+        if any(page_members.intersection(self._subtree_names(page)) != {page} for _, page, _, _ in bindings):
+            return
+        toggle_objects = []
+        for tab, _, page_id, _ in bindings:
+            tab_node = self.objects[self.node_ids[tab]]
+            objects = [self.objects[ref["__id__"]] for ref in tab_node["_components"]
+                       if self.objects[ref["__id__"]]["__type__"] == "cc.ToggleObject"]
+            if len(objects) != 1 or objects[0]["activateList"] != [{"__id__": page_id}]:
+                return
+            toggle_objects.append(objects[0])
+        # The group unchecks the old tab without emitting its toggle event.
+        # With two pages, either callback order still leaves a single visible page.
+        toggle_objects[0]["deactivateList"] = toggle_objects[1]["activateList"].copy()
+        toggle_objects[1]["deactivateList"] = toggle_objects[0]["activateList"].copy()
 
     def _subtree_names(self, name: str) -> list[str]:
         result = [name]
@@ -1522,9 +1551,8 @@ class PrefabBuilder:
                 self.report["warnings"].append({"code": "page_mapping_unresolved",
                                                  "toggle": toggle_name, "page": page_name})
                 continue
-            # ToggleObject runs in the editor and reverses deactivateList when unchecked.
-            # Bind only this page so initialization cannot reactivate its sibling pages.
-            # Descendants inherit visibility and retain their own active state.
+            # Start with only this page. The default pass adds the inverse
+            # binding for validated groups with exactly two pages.
             activate = [{"__id__": page_id}]
             toggle_component = next((cid for cid in self.objects[toggle_id].get("_components", [])
                                      if self.objects[cid["__id__"]].get("__type__") == "cc.Toggle"), None)
@@ -1916,13 +1944,17 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         hd = load_hd_project(project, visual_assets)
         if hd:
             prepare_schemes(hd, visual_assets, options.client_root, used_scheme_ids(sections))
+            from .hd_toggle_images import prepare_transparent_page_frame
+            prepare_transparent_page_frame(hd, visual_assets, [sections])
             if visual_assets['hdCapabilities']['localization']:
                 from .hd_localization import prepare_localization
                 prepare_localization(hd, visual_assets, options.client_root, [sections])
         resources.extend(visual_assets['inputs'])
+    lua_referenced_sections = {name for evidence in audit['lua']['evidence'] for name in evidence['sections']}
     builder = PrefabBuilder(root, sections, report, resolver, _load_strings(options.client_root, sections[root]),
         _load_numeric_ini(elem / "Font.ini"), _load_numeric_ini(elem / "fontlist.ini"),
-        _load_colors(elem / "Color.txt"), decisions.get("scrolls", {}), options.font_uuid, layout, visual, visual_assets)
+        _load_colors(elem / "Color.txt"), decisions.get("scrolls", {}), options.font_uuid, layout, visual, visual_assets,
+        lua_referenced_sections=lua_referenced_sections)
     private_table = sections[root].get('StringTable', '')
     private_path = options.client_root / private_table.replace('\\','/') if private_table else None
     builder.string_tables = {0: _load_string_table(options.client_root / 'ui/Scheme/Case/string.txt'),

@@ -1,5 +1,6 @@
 import pytest
 
+from ini_to_prefab.core import add_position_widgets
 from ini_to_prefab.planning import symbolic_plan
 from ini_to_prefab.toolkit import call_json
 from test_native_mapping import build
@@ -31,10 +32,10 @@ def scene(vertical=True, *, implicit=False, external_arrow=False, **overrides):
     return sections
 
 
-def build_hd(sections):
+def build_hd(sections, **kwargs):
     return build(sections, visual_assets={
         'hdCapabilities': {'interactiveScrollbar': True}, 'fonts': {}, 'images': {},
-    })
+    }, **kwargs)
 
 
 @pytest.mark.parametrize(('vertical', 'implicit', 'step'), [(True, False, 20), (False, True, 10)])
@@ -65,15 +66,86 @@ def test_binds_buttons_and_native_units_in_both_directions(tmp_path, vertical, i
     assert call_json('prefab_tool', 'validate', path, '--force')['errors'] == 0
 
 
-def test_scroll_arrow_outside_track_preserves_hierarchy_and_reports_projection():
-    builder, objects, report = build_hd(scene(external_arrow=True))
+@pytest.mark.parametrize('vertical', [True, False])
+def test_scroll_sibling_arrow_moves_onto_track_at_same_position(vertical):
+    sections = scene(vertical, external_arrow=True, Track={'Left': '7', 'Top': '9'},
+                     ArrowNext={'Left': '75', 'Top': '80', 'Width': '12', 'Height': '10'})
+    builder, objects, report = build_hd(sections)
+    track = next(o for o in objects if o['__type__'] == 'cc.Scrollbar')
+    arrow_id = builder.node_ids['ArrowNext']
+    track_id = builder.node_ids['Track']
+    arrow = objects[arrow_id]
+    track_node = objects[track_id]
+    assert objects[track['incrementButton']['__id__']]['node'] == {'__id__': arrow_id}
+    assert arrow['_parent'] == {'__id__': track_id}
+    assert {'__id__': arrow_id} in track_node['_children']
+    assert {'__id__': arrow_id} not in objects[builder.node_ids['Scroll']]['_children']
+    arrow_xy = arrow['_trs']['array'][:2]
+    bar_xy = track_node['_trs']['array'][:2]
+    assert [a + b for a, b in zip(arrow_xy, bar_xy)] == [31, -35]
+    assert [arrow['_contentSize'][axis] for axis in ('width', 'height')] == [12, 10]
+    assert arrow['_active'] is True
+
+    add_position_widgets(objects, builder.sections, 'Root', report)
+    widget = next(objects[ref['__id__']] for ref in arrow['_components']
+                  if objects[ref['__id__']]['__type__'] == 'cc.Widget')
+    assert widget['_target'] == {'__id__': track_id}
+    assert (widget['_left'], widget['_top']) == (75 - 7, 80 - 9)
+    binding = builder.visual_bindings['Track']['nativeScrollbar']
+    assert binding['references']['incrementButton'] == 'ArrowNext'
+    assert binding['reparentedArrows'] == [{'node': 'ArrowNext', 'sourceParent': 'Scroll', 'targetParent': 'Track'}]
+
+
+def test_scroll_moved_arrow_preserves_an_authored_viewport_anchor():
+    builder, objects, _ = build_hd(scene(external_arrow=True, ArrowNext={
+        'Left': '75', 'Top': '80', 'AnchorDst': 'Scroll', 'AnchorArgs': 'LEFT,TOP,75,80',
+    }))
+    arrow_id = builder.node_ids['ArrowNext']
+    widget = next(obj for obj in objects if obj['__type__'] == 'cc.Widget' and obj['node'] == {'__id__': arrow_id})
+    assert objects[arrow_id]['_parent'] == {'__id__': builder.node_ids['Track']}
+    assert widget['_target'] == {'__id__': builder.node_ids['Scroll']}
+    assert (widget['_left'], widget['_top']) == (75, 80)
+
+
+def test_empty_source_scroll_arrow_keeps_geometry_and_reports_empty_hit_area():
+    builder, objects, _ = build_hd(scene(external_arrow=True, ArrowNext={'Width': '0', 'Height': '0'}))
+    track = next(o for o in objects if o['__type__'] == 'cc.Scrollbar')
+    arrow = objects[builder.node_ids['ArrowNext']]
+    assert 'incrementButton' in track
+    assert arrow['_contentSize']['width'] == arrow['_contentSize']['height'] == 0
+    assert any('ArrowNext' in row and 'empty hit area' in row
+               for row in builder.visual_bindings['Track']['nativeScrollbar']['limitations'])
+
+
+def test_scroll_arrow_in_other_branch_preserves_hierarchy_and_reports_projection():
+    builder, objects, report = build_hd(scene(ArrowNext={'._Parent': 'OtherBranch'},
+        OtherBranch={'._WndType': 'WndWindow', '._Parent': 'Scroll'}))
     track = next(o for o in objects if o['__type__'] == 'cc.Scrollbar')
     assert 'decrementButton' in track and 'incrementButton' not in track
     arrow = objects[builder.node_ids['ArrowNext']]
-    assert arrow['_parent'] == {'__id__': builder.node_ids['Scroll']}
+    assert arrow['_parent'] == {'__id__': builder.node_ids['OtherBranch']}
     limitations = builder.visual_bindings['Track']['nativeScrollbar']['limitations']
     assert any('ArrowNext' in s and 'outside' in s for s in limitations)
     assert any(w['code'] == 'native_scrollbar_partial' for w in report['warnings'])
+
+
+def test_scroll_arrow_with_lua_referenced_descendant_preserves_path():
+    builder, objects, _ = build_hd(scene(external_arrow=True,
+        ArrowLabel={'._WndType': 'Text', '._Parent': 'ArrowNext'}), lua_referenced_sections={'ArrowLabel'})
+    track = next(o for o in objects if o['__type__'] == 'cc.Scrollbar')
+    assert 'incrementButton' not in track
+    assert objects[builder.node_ids['ArrowNext']]['_parent'] == {'__id__': builder.node_ids['Scroll']}
+    assert any('ArrowNext' in row and 'Lua reference' in row
+               for row in builder.visual_bindings['Track']['nativeScrollbar']['limitations'])
+
+
+def test_locked_scroll_arrow_stays_hidden_at_its_source_path():
+    builder, objects, _ = build_hd(scene(external_arrow=True, ArrowNext={'LockShowAndHide': '1'}))
+    track = next(o for o in objects if o['__type__'] == 'cc.Scrollbar')
+    arrow = objects[builder.node_ids['ArrowNext']]
+    assert 'incrementButton' not in track
+    assert arrow['_active'] is False
+    assert arrow['_parent'] == {'__id__': builder.node_ids['Scroll']}
 
 
 @pytest.mark.parametrize(('overrides', 'cause'), [

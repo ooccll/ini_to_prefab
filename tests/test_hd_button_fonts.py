@@ -9,7 +9,7 @@ NORMAL = '0367ddad-800f-43e1-84af-0c19d206589f'
 HOVER = 'e80d2723-e567-41ba-b981-98feb0bce197'
 
 
-def build(button=None, text=None, extra=None, *, enabled=True, font_file=True, text_name='Title'):
+def build(button=None, text=None, extra=None, *, enabled=True, font_file=True, text_name='Title', button_touch=False):
     sections = {
         'Root': {'._WndType': 'WndFrame'},
         'Btn': {'._WndType': 'WndButton', '._Parent': 'Root', **(button or {})},
@@ -20,7 +20,7 @@ def build(button=None, text=None, extra=None, *, enabled=True, font_file=True, t
     }
     styles = {'22': {'uuid': NORMAL, 'color': [240, 240, 240]},
               '31': {'uuid': HOVER, 'color': [255, 27, 27]}}
-    assets = {'images': {}, 'hdCapabilities': {'buttonFonts': enabled},
+    assets = {'images': {}, 'hdCapabilities': {'buttonFonts': enabled, 'buttonTouch': button_touch},
               'targetFontSchemes': {'schemes': styles, 'rejected': {'999': 'Not in target table'}},
               'fonts': {}, 'fontStyles': {}}
     report = {'warnings': []}
@@ -30,10 +30,55 @@ def build(button=None, text=None, extra=None, *, enabled=True, font_file=True, t
     return builder, next(c for c in builder.objects if c.get('__type__') == 'cc.Button')
 
 
+@pytest.mark.parametrize('button_touch', [True, False])
+def test_button_extension_is_added_only_to_the_native_button(button_touch):
+    builder, _ = build(
+        {'._Parent': 'Toggle', 'Image': 'ui/Image/close.png', 'Width': '22', 'Height': '22'},
+        extra={
+            'Toggle': {'._WndType': 'WndCheckBox', '._Parent': 'Root'},
+            'HitArea': {'._WndType': 'Handle', '._Parent': 'Btn', 'Width': '40', 'Height': '40', 'EventID': '784'},
+        },
+        button_touch=button_touch,
+    )
+    owner_id = builder.node_ids['Btn']
+    owner = builder.objects[owner_id]
+    hit_area = builder.objects[builder.node_ids['HitArea']]
+    owner_components = {builder.objects[ref['__id__']]['__type__']: builder.objects[ref['__id__']]
+                        for ref in owner['_components']}
+    hit_components = {builder.objects[ref['__id__']]['__type__'] for ref in hit_area['_components']}
+
+    assert ('cc.ButtonExt' in owner_components) is button_touch
+    assert 'cc.Button' in hit_components and 'cc.ButtonExt' not in hit_components
+    assert hit_area['_parent'] == {'__id__': owner_id}
+    assert (owner['_contentSize']['width'], owner['_contentSize']['height']) == (22, 22)
+    assert (hit_area['_contentSize']['width'], hit_area['_contentSize']['height']) == (40, 40)
+    assert owner_components['cc.Sprite']['_spriteFrame']['__uuid__'] == 'frame-0-slice-0'
+    assert builder.visual_bindings['HitArea']['itemEvents']['sourceEventID'] == 784
+    if button_touch:
+        extension = owner_components['cc.ButtonExt']
+        assert extension['node'] == {'__id__': owner_id}
+        assert extension['clickSound'] == ''
+        assert extension['spriteTransTarget'] is None and extension.get('labelTransTarget') is None
+
+
+def test_root_button_keeps_button_dispatch_when_only_touch_extension_is_supported():
+    sections = {'Root': {'._WndType': 'WndButton', 'Image': 'ui/Image/close.png', 'Width': '22', 'Height': '22'}}
+    builder = PrefabBuilder('Root', sections, {'warnings': []}, Resolver(),
+                            visual_assets={'hdCapabilities': {'buttonTouch': True}})
+    objects = builder.build()
+    root = objects[builder.node_ids['Root']]
+    components = [objects[ref['__id__']] for ref in root['_components']]
+    assert [component['__type__'] for component in components] == ['cc.Button', 'cc.ButtonExt']
+    background = objects[components[0]['_N$target']['__id__']]
+    assert background['_parent'] == {'__id__': builder.node_ids['Root']}
+    assert objects[background['_components'][0]['__id__']]['_spriteFrame']['__uuid__'] == 'frame-0-slice-0'
+
+
 @pytest.mark.parametrize('interactive_text', [False, True])
 def test_native_button_state_fonts_and_colors_survive_handle_folding(interactive_text):
     builder, button = build({'NormalFont': '22', 'MouseOverFont': '31'},
-                            {'EventID': '1'} if interactive_text else {})
+                            {'EventID': '1'} if interactive_text else {},
+                            button_touch=True)
     assert button['normalFontSchemeId'] == 22
     assert button['hoverFontSchemeId'] == 31
     assert button['pressedFontSchemeId'] == button['disabledFontSchemeId'] == -1

@@ -90,7 +90,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 | Animate | 复用现有 cc.Animation，生成原生 .anim 序列帧资源；按毫秒间隔生成离散 SpriteFrame 关键帧，支持无限循环、有限次数和从源起始帧反向播放；LoopCount=0 保持静止 | 缺帧、零间隔或展开超过 10000 帧时保留静态图并告警；原生连续时间/隐藏时暂停与旧引擎时钟不同，仍需运行验收 |
 | Text | 使用 Label；`ShowAll=1` 或缺省时设为 `Overflow.NONE`，`ShowAll=0` 时设为 `CLAMP`；有布局快照时保留序列化初始矩形，NONE 刷新后的自动尺寸变化记录在 layoutRefresh | 动态尺寸、省略号、AutoTip、竖排和富文本片段没有等价原生映射时告警，不添加行为组件 |
 | WndEdit | 按目标工程实际存储格式使用 _N$textLabel/_N$placeholderLabel/_N$background 组件引用及 _N$inputFlag/_N$inputMode；保留独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox，不能等价的设置告警 |
-| WndNewScrollBar | HD 工程可把直属轨道、滑块按钮及轨道内的方向按钮绑定到 `cc.Scrollbar` 和 `cc.ScrollView`，保留固定滑块，并按源步长换算滚轮与按钮位移 | 轨道外按钮、不能等价的翻页距离、双轴滚轮和滚动动画在报告中说明。旧工程沿用已有的显示同步映射 |
+| WndNewScrollBar | HD 工程把直属轨道、滑块及方向按钮绑定到 `cc.Scrollbar` 和 `cc.ScrollView`，按源步长换算滚轮与按钮位移。满足迁移条件的同级方向按钮移入轨道 | 无法迁移的方向按钮、不能等价的翻页距离、双轴滚轮和滚动动画在报告中说明。旧工程沿用已有的显示同步映射 |
 | Flex | 保留源最终布局及已有 ScrollView 内容引用 | 不引入 Yoga 或新的布局组件，无法表达的动态行为报告未映射 |
 
 生成报告及一键结果中的 `layoutRefresh` 比较序列化图与 `prefab_render` 刷新后的宽、高、X、Y，逐节点记录变化；固定尺寸不代表 Layout 不会重排子节点。隐藏分支标记 skipped，静态几何相同不代表游戏交互通过。发现变化保留候选并标记 needs_review；检查执行失败阻止一键发布。
@@ -156,4 +156,6 @@ python -m ini_to_prefab.cli repair-references --prefab '<Screen.prefab>' --repor
 
 每个 WndPageSet（包括内层组）默认只激活生成节点树中最靠上的已绑定 Page，其余绑定 Page 默认隐藏；普通子控件自身 active 不递归修改。对应页签选中状态及初始图片同步更新，规则统一适用于 GUI、一键 CLI 和分阶段生成。CharacterPanel 默认主组 Equipment、装备内组 StrengthenPage、阵营内组 Zhanjie；阵营父页隐藏时，其内层组仍保持自身默认状态。报告 pageDefaults 记录这些选择，截图比较中单独说明与源默认页不同的预期状态差异。
 
-分页的 `ToggleObject.activateList` 仅绑定自己的 Page，`deactivateList` 留空，避免 Creator 编辑器初始化未选中页签时反向显示其他页面。不生成 `checkEvents` 或额外切页同步逻辑；本规则保证初始显隐，现有 `ToggleGroup` 静默取消选中时旧页面可能仍显示，后续切页互斥需由业务逻辑处理。
+分页的 `ToggleObject.activateList` 绑定自己的 Page。两个页签和两个页面均可独立激活的双页组，其 `deactivateList` 同时绑定对页，切页时显示本页并隐藏对页。其他分页组沿用单页绑定来保证初始显隐，运行期间的多页互斥由业务逻辑处理。
+
+目标工程支持 ButtonExt 时，已绑定的 HD 页签在 Toggle 同节点生成 ButtonExt。切图目标是独立 Sprite，八个状态全部有可解析的贴图时启用原生切图。对于普通模式的非分块图，禁用和禁用悬停都指向越界组，且已核实源图左上角透明时，可复用目标工程的现有透明图帧。报告的 `transparentDisabledStates` 记录使用的资源。其余缺图状态保留初始静态效果，报告的 `unavailableStates` 记录状态和原因。

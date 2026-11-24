@@ -102,7 +102,9 @@ def test_editor_initialization_preserves_defaults_in_every_callback_order():
     assert all(toggle['checkEvents'] == [] for toggle in toggles.values())
     for binding in bindings:
         assert len(binding['activateList']) == 1
-        assert binding['deactivateList'] == []
+        own_page = objects[binding['activateList'][0]['__id__']]['_name']
+        other_pages = [objects[ref['__id__']]['_name'] for ref in binding['deactivateList']]
+        assert other_pages == {'InnerFirst': ['InnerLater'], 'InnerLater': ['InnerFirst']}.get(own_page, [])
 
     for order in permutations(bindings):
         for name, active in expected.items():
@@ -114,6 +116,50 @@ def test_editor_initialization_preserves_defaults_in_every_callback_order():
                 for ref in binding[field]:
                     objects[ref['__id__']]['_active'] = active
             assert {name: node['_active'] for name, node in nodes.items()} == expected
+
+
+def test_two_tabs_keep_pages_exclusive_when_only_the_new_tab_emits_toggle():
+    _, objects, nodes, toggles, _ = build(sections())
+    bindings = {objects[obj['node']['__id__']]['_name']: obj for obj in objects
+                if obj.get('__type__') == 'cc.ToggleObject'}
+    assert nodes['First']['_active'] and not nodes['Later']['_active']
+    assert not objects[toggles['TabFirst']['toggleGroup']['__id__']]['allowSwitchOff']
+
+    for selected, other, shown, hidden in (
+        ('TabLater', 'TabFirst', 'Later', 'First'),
+        ('TabLater', 'TabFirst', 'Later', 'First'),
+        ('TabFirst', 'TabLater', 'First', 'Later'),
+    ):
+        if not toggles[selected]['_N$isChecked']:
+            toggles[selected]['_N$isChecked'] = True
+            # CCToggleGroup clears the old checkmark without invoking its callback.
+            toggles[other]['_N$isChecked'] = False
+            for field, active in [('activateList', True), ('deactivateList', False)]:
+                for ref in bindings[selected][field]:
+                    objects[ref['__id__']]['_active'] = active
+        assert nodes[shown]['_active'] and not nodes[hidden]['_active']
+        assert nodes['HiddenChild']['_active'] is False
+        assert nodes['InnerFirst']['_active'] and not nodes['InnerLater']['_active']
+
+
+def test_tabs_inside_content_do_not_gain_inverse_visibility_bindings():
+    s = sections()
+    s['TabLater']['._Parent'] = 'First'
+    _, objects, _, _, _ = build(s)
+    outer_tabs = {'TabFirst', 'TabLater'}
+    bindings = [obj for obj in objects if obj.get('__type__') == 'cc.ToggleObject'
+                and objects[obj['node']['__id__']]['_name'] in outer_tabs]
+    assert len(bindings) == 2
+    assert all(binding['deactivateList'] == [] for binding in bindings)
+
+
+def test_hd_button_extension_belongs_to_bound_tabs_only():
+    s = sections()
+    s['Standalone'] = {'._WndType': 'WndCheckBox', '._Parent': 'Root'}
+    _, objects, _, _, _ = build(s, visual_assets={'hdCapabilities': {'buttonTouch': True, 'toggleImages': True}})
+    assert {objects[obj['node']['__id__']]['_name'] for obj in objects if obj.get('__type__') == 'cc.ButtonExt'} == {
+        'TabFirst', 'TabLater', 'TabInnerFirst', 'TabInnerLater',
+    }
 
 
 def test_missing_and_non_pageset_bindings_do_not_change_unrelated_nodes():
