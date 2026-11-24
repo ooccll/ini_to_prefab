@@ -14,7 +14,7 @@ from .report_io import ReportStore, write_report
 # Extend this set only after checking the target engine, never by shipping a script.
 EXISTING_COMPONENT_TYPES = {
     'cc.Sprite', 'cc.Label', 'cc.LabelOutline', 'cc.LabelShadow', 'cc.LabelExt', 'cc.Button',
-    'cc.Toggle', 'cc.ToggleGroupIndex', 'cc.ToggleGroup', 'cc.ToggleObject',
+    'cc.Toggle', 'cc.ToggleGroupIndex', 'cc.ToggleGroup', 'cc.ToggleObject', 'cc.ButtonExt',
     'cc.EditBox', 'cc.ScrollView', 'cc.Layout', 'cc.Widget', 'cc.Mask',
     'cc.SFX', 'cc.MiniScene', 'cc.VideoPlayer', 'cc.WebView',
     'cc.Animation', 'cc.Scrollbar',

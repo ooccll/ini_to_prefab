@@ -11,6 +11,27 @@ BUTTON_SLOTS = {
     'SfxDisable': 'disabledSFX',
 }
 
+TOGGLE_SLOTS = {
+    'SfxUnCheckAndEnable': 'uncheckedNormalSFX',
+    'SfxUnCheckAndEnableOver': 'uncheckedHoverSFX',
+    'SfxChecking': 'uncheckedPressedSFX',
+    'SfxUnCheckAndDisable': 'uncheckedDisabledSFX',
+    'SfxCheckAndEnable': 'checkedNormalSFX',
+    'SfxCheckAndEnableOver': 'checkedHoverSFX',
+    'SfxUnChecking': 'checkedPressedSFX',
+    'SfxCheckAndDisable': 'checkedDisabledSFX',
+}
+
+CONTROLS = {
+    'WndButton': ('cc.Button', 'buttonSfx', 'buttonSFXEnabled', BUTTON_SLOTS),
+    'WndCheckBox': ('cc.Toggle', 'toggleSfx', 'stateSFXEnabled', TOGGLE_SLOTS),
+}
+
+TOGGLE_DISABLED_HOVER = {
+    'SfxUnCheckAndDisableOver': 'SfxUnCheckAndDisable',
+    'SfxCheckAndDisableOver': 'SfxCheckAndDisable',
+}
+
 # KItemHandle::GetDescendant descends only into items derived from KItemHandle.
 ITEM_HANDLES = {'Handle', 'FlexHandle', 'TreeLeaf'}
 
@@ -75,29 +96,59 @@ def _resolve_target(builder, owner, source):
     return target_id
 
 
-def bind_button_sfx(builder):
-    supported = builder.visual_assets.get('hdCapabilities', {}).get('buttonSfx', False)
+def _report_disabled_hover(builder, owner, cfg, bindings):
+    for hover_key, disabled_key in TOGGLE_DISABLED_HOVER.items():
+        source = cfg.get(hover_key, '')
+        disabled = cfg.get(disabled_key, '')
+        record = bindings[hover_key] = {
+            'source': source, 'disabledSource': disabled, 'disabledKey': disabled_key,
+        }
+        if source != disabled:
+            record['reason'] = 'Distinct disabled-hover state has no target component slot'
+            builder.report['warnings'].append({'code': 'toggle_state_sfx_disabled_hover_unmapped',
+                'node': owner, 'key': hover_key, **record})
+        elif not source:
+            record['empty'] = True
+        elif target := bindings[disabled_key].get('targetNode'):
+            record['sameAs'] = disabled_key
+            record['targetNode'] = target
+        else:
+            record['reason'] = bindings[disabled_key]['reason']
+
+
+def bind_control_sfx(builder):
+    capabilities = builder.visual_assets.get('hdCapabilities', {})
     for owner, cfg in builder.sections.items():
-        if cfg.get('._WndType') != 'WndButton':
+        control = CONTROLS.get(cfg.get('._WndType'))
+        if control is None:
             continue
-        slots = {key: cfg[key] for key in BUTTON_SLOTS if cfg.get(key)}
-        if not slots:
+        component_type, capability, enabled_field, slots = control
+        is_toggle = component_type == 'cc.Toggle'
+        source_keys = slots.keys() | TOGGLE_DISABLED_HOVER.keys() if is_toggle else slots.keys()
+        if not any(cfg.get(key) for key in source_keys):
             continue
         node = builder.objects[builder.node_ids[owner]]
-        button = next(c for c in _components(builder, node) if c['__type__'] == 'cc.Button')
+        component = next(c for c in _components(builder, node) if c['__type__'] == component_type)
         bindings = builder.visual_bindings.setdefault(owner, {}).setdefault('stateSFX', {})
-        for key, source in slots.items():
-            field = BUTTON_SLOTS[key]
+        for key, field in slots.items():
+            source = cfg.get(key, '')
+            if not source and key not in cfg:
+                continue
             record = bindings[key] = {'source': source, 'field': field}
+            if not source:
+                continue
             try:
-                if not supported:
-                    raise ValueError('Target does not support button-owned state SFX')
+                if not capabilities.get(capability):
+                    raise ValueError(f'Target does not support {component_type} state SFX')
                 target_id = _resolve_target(builder, owner, source)
             except ValueError as exc:
                 record['reason'] = str(exc)
-                builder.report['warnings'].append({'code': 'button_state_sfx_unmapped',
+                code = 'toggle_state_sfx_unmapped' if is_toggle else 'button_state_sfx_unmapped'
+                builder.report['warnings'].append({'code': code,
                     'node': owner, 'key': key, **record})
                 continue
-            button['buttonSFXEnabled'] = True
-            button[field] = {'__id__': target_id}
+            component[enabled_field] = True
+            component[field] = {'__id__': target_id}
             record['targetNode'] = builder.objects[target_id]['_name']
+        if is_toggle:
+            _report_disabled_hover(builder, owner, cfg, bindings)

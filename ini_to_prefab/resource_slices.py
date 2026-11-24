@@ -4,14 +4,15 @@ from __future__ import annotations
 SLICE_TYPES = {10, 11, 12, 17, 18, 19}
 
 
-def slice_requirements(uses, groups=None, *, direct=False):
+def slice_requirements(uses, groups=None, *, direct=False, checkbox_defaults=False):
     from .visual import resource_frames
     result = {}
     for _, cfg, fact in uses:
         image_type = int(fact.get('resource', {}).get('imageType', cfg.get('ImageType', 0)))
         if image_type not in SLICE_TYPES:
             continue
-        states = {'normal': [{'frame_index': 0}]} if direct else resource_frames(cfg, fact, groups or {})
+        states = {'normal': [{'frame_index': 0}]} if direct else resource_frames(
+            cfg, fact, groups or {}, checkbox_defaults=checkbox_defaults)
         for frames in states.values():
             for frame in frames:
                 result.setdefault(int(frame['frame_index']), set()).add(image_type)

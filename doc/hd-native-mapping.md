@@ -13,3 +13,9 @@
 HD 普通按钮在 `cc.Button` 上保存文字目标、四态字体及状态特效。旧 INI 的 `NormalFont`、`MouseOverFont`、`MouseDownFont`、`DisableFont` 分别对应常态、悬停、按下和禁用。旧客户端会修改按钮自身 Handle 里每个直接文字项，而 HD 按钮只有一个文字目标。因此，仅在能确定唯一文字项及其 TTF Label 时绑定。转换后可检查导出数据的 `transObject.labelTarget` 和 `fontSchemes`。
 
 `SfxNormal`、`SfxMouseOver`、`SfxMouseDown`、`SfxDisable` 的值是 Handle 内的特效项名称。特效文件仍由原来生成的 `cc.SFX` 持有。按钮通过节点引用指定每个状态使用的特效。目标不明确或缺少特效资源路径时，该槽留空并记录原因。旧客户端进入未配置状态时可能继续显示上一个特效，游戏端对空槽的播放表现需实机核对。
+
+## 勾选框
+
+`WndCheckBox` 使用 `cc.Toggle` 保存未勾选、已勾选两套常态、悬停、按下和禁用贴图。底图由单独的 Sprite 子节点承载，使导出器能把控件识别为 Toggle，同时保留原点击矩形。只有八个状态均有可解析的 SpriteFrame 时才启用八态切换。INI 中省略的组使用 UITex 的第 0 组。多帧组使用首帧并报告；独立的禁用悬停图与禁用图不同时也会报告。勾选框初始显示帧单独根据勾选及禁用状态选择。
+
+五项字体写入同节点的 `cc.ButtonExt`，其中 `CheckFont` 是已选常态的字体。勾选框的状态特效直接由 `cc.Toggle` 引用；两个额外的禁用悬停特效只有与对应禁用态等价时才能合并。报告的 `visualBindings` 记录各状态来自哪个 INI 字段。

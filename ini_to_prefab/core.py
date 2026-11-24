@@ -571,6 +571,16 @@ class PrefabBuilder:
 
     def _sprite(self, name: str, node_id: int, cfg: dict[str, str]) -> int | None:
         image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
+        capabilities = self.visual_assets.get('hdCapabilities', {})
+        hd_toggle = (cfg.get('._WndType') == 'WndCheckBox' and
+                     any(capabilities.get(k) for k in ('toggleImages', 'toggleFonts', 'toggleSfx')))
+        # Child type dispatch prefers Sprite over Toggle. At the prefab root the
+        # reader takes the first supported component, including a Button's Sprite.
+        hd_button_root = (name == self.root_name and cfg.get('._WndType') == 'WndButton' and
+                          (capabilities.get('buttonFonts') or capabilities.get('buttonSfx')))
+        separate_control_sprite = hd_toggle or hd_button_root
+        if separate_control_sprite and not image:
+            return None
         fact=self.visual_facts["nodes"].get(name,{}) if self.visual_facts else {}
         resource=fact.get("resource",{})
         image_type=_int(str(resource.get("imageType",cfg.get("ImageType","0"))))
@@ -597,7 +607,7 @@ class PrefabBuilder:
             current = ancestor.get('._Parent')
         # Filled/rotated paint bounds have already been cropped/transformed by
         # the source renderer. Reconstruct their uncropped drawing rectangle.
-        if image_type in {1,2,3,4,6,7,8,9} or transformed:
+        if image_type in {1,2,3,4,6,7,8,9} or transformed or (separate_control_sprite and not (paint and fact_rect)):
             w,h = self.objects[node_id]['_contentSize']['width'], self.objects[node_id]['_contentSize']['height']
             base = fact_rect or {'x':0, 'y':0, 'w':w, 'h':h}
             paint = dict(base)
@@ -606,8 +616,10 @@ class PrefabBuilder:
                     w=_num(cfg.get('ImageWidth')) if _num(cfg.get('ImageWidth'))>0 else w,
                     h=_num(cfg.get('ImageHeight')) if _num(cfg.get('ImageHeight'))>0 else h)
             fact_rect = base
-        if image_only_transform or (paint and fact_rect and paint!=fact_rect and cfg.get("._WndType") in {"WndButton","WndCheckBox"}):
+        if separate_control_sprite or image_only_transform or (paint and fact_rect and paint!=fact_rect and cfg.get("._WndType") in {"WndButton","WndCheckBox"}):
             child=copy.deepcopy(self.objects[node_id]);child["_name"]=name+"__background"
+            while child["_name"] in self.sections:
+                child["_name"] += "_"
             child["_parent"]={"__id__":node_id};child["_children"]=[];child["_components"]=[]
             child["_migrationOrigin"]={"kind":"internal","owner":name,"role":"background"}
             child["_contentSize"]=_size(paint["w"],paint["h"])
@@ -751,10 +763,10 @@ class PrefabBuilder:
         from .single_image import IMAGE_EXTENSIONS
         if (record and record.get("directImage")) or Path(image).suffix.lower() in IMAGE_EXTENSIONS:
             return {"normal":[{"frame_index":0,"interval_ms":0}]}
-        groups={int(k):v for k,v in record["groups"].items()} if record else {}
+        groups={int(k):v for k,v in record.get("groups", {}).items()} if record else {}
         fact = (self.visual_facts or {}).get("nodes", {}).get(name,{})
         if checked is None:
-            return resource_frames(cfg, fact, groups)
+            return resource_frames(cfg, fact, groups, checkbox_defaults=self.visual_assets.get('hdCapabilities', {}).get('toggleImages', False))
         state = dict(fact.get("state", {}), checked=checked)
         states = resource_frames(cfg, dict(fact, state=state), groups)
         prefix = "checked" if checked else "unchecked"
@@ -791,6 +803,8 @@ class PrefabBuilder:
     def _apply_button_visual(self,name: str,cfg: dict,component_id: int, checked: bool | None = None) -> None:
         node_id=self.node_ids[name]
         if cfg.get("._WndType") not in {"WndButton","WndCheckBox"}:return
+        if cfg.get('._WndType') == 'WndCheckBox' and self.visual_assets.get('hdCapabilities', {}).get('toggleImages'):
+            return  # Resolve both sets of sprites once the initial page and checked state are known.
         if self.visual_facts:
             component=self.objects[component_id];states=self._visual_states(name,cfg,checked)
             component["_N$transition"]=2;component["transition"]=2
@@ -837,7 +851,7 @@ class PrefabBuilder:
                          "hoverColor": _color(255, 255, 255), "_N$disabledColor": _color(124, 124, 124),
                          "_N$normalSprite": None, "_N$pressedSprite": None, "pressedSprite": None,
                          "_N$hoverSprite": None, "hoverSprite": None, "_N$disabledSprite": None,
-                         "_N$target": {"__id__": node_id}, "_N$isChecked": _bool(cfg.get("CheckedWhenCreate")), "toggleGroup": None,
+                         "_N$target": {"__id__": self.sprite_targets.get(name, node_id)}, "_N$isChecked": _bool(cfg.get("CheckedWhenCreate")), "toggleGroup": None,
                          "checkMark": None, "checkEvents": [], "_id": ""})
         if self.visual_facts:
             self.objects[component_id]["_N$isChecked"]=bool(self.visual_facts["nodes"].get(name,{}).get("state",{}).get("checked", _bool(cfg.get("CheckedWhenCreate"))))
@@ -854,7 +868,7 @@ class PrefabBuilder:
         for name, cfg in self.sections.items():
             typ = cfg.get('._WndType')
             fields = []
-            if typ == 'WndCheckBox' and cfg.get('Image'):
+            if typ == 'WndCheckBox' and cfg.get('Image') and 'toggleImages' not in self.visual_bindings.get(name, {}):
                 fields = [k for k in ('CheckAndEnable', 'UnCheckAndEnable', 'CheckAndDisable',
                           'UnCheckAndDisable', 'Checking', 'UnChecking') if k in cfg]
             elif typ == 'Text':
@@ -1246,10 +1260,12 @@ class PrefabBuilder:
         add_animations(self)
         from .scrollbars import bind_native_scrollbars
         bind_native_scrollbars(self)
-        from .hd_controls import bind_button_fonts
-        from .hd_state_sfx import bind_button_sfx
-        bind_button_fonts(self)
-        bind_button_sfx(self)
+        from .hd_controls import bind_control_fonts
+        from .hd_state_sfx import bind_control_sfx
+        from .hd_toggle_images import bind_toggle_images
+        bind_control_fonts(self)
+        bind_control_sfx(self)
+        bind_toggle_images(self)
         self._report_native_limits()
         return self.objects
 
@@ -1306,6 +1322,8 @@ class PrefabBuilder:
                 self.objects[node_id]["_active"] = checked
                 self.objects[component]["_N$isChecked"] = checked
                 self._apply_button_visual(toggle, self.sections[toggle], component, checked=checked)
+                if self.visual_assets.get('hdCapabilities', {}).get('toggleImages'):
+                    continue
                 sprite_owner = self.sprite_targets.get(toggle, self.node_ids[toggle])
                 for ref in self.objects[sprite_owner].get("_components", []):
                     sprite = self.objects[ref["__id__"]]

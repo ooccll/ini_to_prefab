@@ -74,12 +74,15 @@ def slice_borders(width: int,height: int,image_type: int) -> tuple[int,int,int,i
     return x,x,y,y
 
 
-def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]]) -> dict:
+def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]], *, checkbox_defaults=False) -> dict:
     resource=fact.get('resource',{})
-    def group(key):
-        raw=cfg.get(key)
+    def group(key, default=None):
+        raw=cfg.get(key) or default
         if raw is None or raw=='':return None
-        frames=groups.get(int(raw))
+        try:
+            frames=groups.get(int(raw))
+        except (ValueError, TypeError):
+            return []
         return copy.deepcopy(frames) if frames else []
     states={}
     if cfg.get('._WndType') == 'Animate':
@@ -97,7 +100,7 @@ def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]]) -> dict
             ('hover_unchecked','UnCheckedAndEnableWhenMouseOver'),('hover_checked','CheckedAndEnableWhenMouseOver'),
             ('hover_checked_disabled','CheckedAndDisableWhenMouseOver'),('hover_unchecked_disabled','UnCheckedAndDisableWhenMouseOver'),
             ('checking','Checking'),('unchecking','UnChecking')]:
-            frames=group(key)
+            frames=group(key, '0' if checkbox_defaults else None)
             if frames is not None:states[state]=frames
         state=fact.get('state',{})
         key='checked' if state.get('checked') else 'unchecked'
@@ -212,6 +215,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                     publication.add(folder_output, Path(str(folder_identity) + '.meta'))
                 manifest['outputs'].append({'path': str(folder_output), 'sha256': sha256(folder_output)})
             folder = folder.parent
+    checkbox_defaults = manifest.get('hdCapabilities', {}).get('toggleImages', False)
     for uses in images.values():
         raw = uses[0][1]['Image']
         from .resource_slices import slice_requirements, apply_atlas_slices
@@ -264,7 +268,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         groups = animation_groups(source) if source.is_file() and not direct else {}
         used_frames = set()
         for name, cfg, fact in uses:
-            for frames in resource_frames(cfg, fact, groups).values():
+            for frames in resource_frames(cfg, fact, groups, checkbox_defaults=checkbox_defaults).values():
                 for frame in frames:
                     index = int(frame['frame_index'])
                     used_frames.add(index)
@@ -377,7 +381,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         if existing:
             plist, texture, meta = preserve_atlas(existing, plist, texture, meta, identity_store=identities,
                                                  empty_frames=empty_frames, entries=prepared_entries)
-        apply_atlas_slices(meta, mapping, slice_requirements(uses, groups))
+        apply_atlas_slices(meta, mapping, slice_requirements(uses, groups, checkbox_defaults=checkbox_defaults))
         auxiliary = {kind: identities.read(asset_file(existing, '.' + kind)) for kind in ('json', 'ktx')} if existing else None
         outputs = publish_atlas(paths[0], plist, texture, meta, dest, client, prepared_ktx=prepared_ktx,
                                 work_root=work_root, asset_metas=auxiliary,

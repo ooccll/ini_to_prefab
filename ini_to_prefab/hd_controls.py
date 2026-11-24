@@ -9,6 +9,12 @@ BUTTON_FONT_STATES = (
     ('DisableFont', 'disabledFontSchemeId', '_labelTextColor_disable'),
 )
 
+TOGGLE_FONT_STATES = (
+    ('UncheckFont', 'normalFontSchemeId', '_labelTextColor_normal'),
+    *BUTTON_FONT_STATES[1:],
+    ('CheckFont', 'checkedNormalFontSchemeId', None),
+)
+
 
 def _components(builder, node_id):
     return [builder.objects[ref['__id__']] for ref in builder.objects[node_id]['_components']]
@@ -40,10 +46,10 @@ def _state_ids(declared, states, catalog):
 
 
 def _font_target(builder, name, ttf_uuids):
-    # KWndButton::UpdataOverTextShow changes all direct text items of its own
-    # ItemHandle. A native HD Button can name exactly one descendant Label.
+    # KWndButton and KWndCheckBox change all direct text items of their own
+    # ItemHandle. A native HD state-font binding can name one descendant Label.
     handles = [n for n in builder.children.get(name, ())
-               if builder.sections[n].get('._WndType') in {'Handle', 'FlexHandle'}]
+               if builder.sections[n].get('._WndType') in {'Handle', 'FlexHandle', 'TreeLeaf'}]
     if len(handles) != 1:
         raise ValueError('Expected one direct item handle')
     text_nodes = [n for n in builder.children.get(handles[0], ())
@@ -89,7 +95,39 @@ def _font_target(builder, name, ttf_uuids):
     return text, target_id
 
 
-def bind_button_fonts(builder):
+def _check_control_owner(builder, name, toggle):
+    parent_name = builder.sections[name].get('._Parent')
+    # The Toggle exporter also reads the ButtonExt of each direct child as
+    # its own legacy transition. A pure Handle can disappear during folding.
+    first_container = True
+    while parent_name in builder.sections:
+        parent = builder.sections[parent_name]
+        kind = parent.get('._WndType')
+        if kind == 'WndEdit':
+            raise ValueError('State fonts are not exported inside EditBox')
+        if toggle and first_container and kind in {'WndCheckBox', 'WndPage'}:
+            raise ValueError('Parent Toggle would also export this ButtonExt as its own transition')
+        if kind != 'Handle':
+            first_container = False
+        parent_name = parent.get('._Parent')
+
+
+def _toggle_extension(builder, owner_id):
+    existing = next((c for c in _components(builder, owner_id) if c['__type__'] == 'cc.ButtonExt'), None)
+    if existing:
+        return existing
+    extension = {
+        '__type__': 'cc.ButtonExt', '_name': '', '_objFlags': 0, '_id': '',
+        '_enabled': True, 'node': {'__id__': owner_id}, 'stateSFXEnabled': False,
+        'freedrag': False, 'swallowTouches': True, 'touchDownHideTips': True,
+        # Preserve the ordinary unconfigured Toggle's silent click on editor re-save.
+        'multiTouch': False, 'clickInterval': .3, 'clickSound': '', 'spriteTransTarget': None,
+    }
+    builder.objects[owner_id]['_components'].append({'__id__': builder.add(extension)})
+    return extension
+
+
+def bind_control_fonts(builder):
     from .core import _color
     catalog = builder.visual_assets.get('targetFontSchemes', {})
     capabilities = builder.visual_assets.get('hdCapabilities', {})
@@ -99,41 +137,55 @@ def bind_button_fonts(builder):
         if ref := obj.get('labelTransTarget'):
             targets[ref['__id__']] = obj['node']['__id__']
     for name, cfg in builder.sections.items():
-        if cfg.get('._WndType') != 'WndButton':
+        kind = cfg.get('._WndType')
+        if kind not in {'WndButton', 'WndCheckBox'}:
             continue
-        declared = {k: cfg[k] for k, _, _ in BUTTON_FONT_STATES if cfg.get(k, '').strip()}
-        ids, errors = _state_ids(declared, BUTTON_FONT_STATES, catalog)
+        toggle = kind == 'WndCheckBox'
+        capability, title = ('toggleFonts', 'Toggle') if toggle else ('buttonFonts', 'Button')
+        states = TOGGLE_FONT_STATES if toggle else BUTTON_FONT_STATES
+        declared = {key: cfg[key] for key, _, _ in states if cfg.get(key, '').strip()}
+        ids, errors = _state_ids(declared, states, catalog)
         if not errors and not any(v >= 0 for v in ids.values()):
             continue
         binding = {'source': declared, 'mapped': False}
-        builder.visual_bindings.setdefault(name, {})['buttonFonts'] = binding
+        builder.visual_bindings.setdefault(name, {})[capability] = binding
         owner_id = builder.node_ids[name]
         try:
-            if not capabilities.get('buttonFonts'):
-                raise ValueError('Target does not expose Button-owned state fonts')
+            if not capabilities.get(capability):
+                raise ValueError(f'Target does not expose {title} state fonts')
             if errors:
                 binding['unmappedStates'] = errors
                 raise ValueError('Unresolved state fonts would change the normal-state fallback')
+            _check_control_owner(builder, name, toggle)
+            host = [c for c in _components(builder, owner_id) if c['__type__'] == 'cc.' + title]
+            if len(host) != 1:
+                raise ValueError(f'Target requires one cc.{title}')
+            if toggle and any(c['__type__'] in {'cc.Button', 'cc.ScrollView', 'cc.EditBox', 'cc.Layout', 'cc.Label',
+                                                'cc.Sprite', 'cc.RichText', 'cc.ProgressBar', 'cc.Slider'}
+                              for c in _components(builder, owner_id)):
+                raise ValueError('Target Toggle exports as another node type')
             source_name, target_id = _font_target(builder, name, ttf_uuids)
             if targets.get(target_id, owner_id) != owner_id:
                 raise ValueError('Target Label already belongs to another control')
         except ValueError as exc:
             binding['reason'] = str(exc)
-            builder.report['warnings'].append({'code': 'hd_button_fonts_static', 'node': name, **binding})
+            builder.report['warnings'].append({'code': f'hd_{title.lower()}_fonts_static', 'node': name, **binding})
             continue
-        button = next(c for c in _components(builder, owner_id) if c['__type__'] == 'cc.Button')
-        button.update(ids, labelTransTarget={'__id__': target_id})
+        state_owner = _toggle_extension(builder, owner_id) if toggle else host[0]
+        state_owner.update(ids, labelTransTarget={'__id__': target_id})
         targets[target_id] = owner_id
         schemes = catalog['schemes']
         initial_rgb = builder.objects[target_id]['_color']
         colors = {}
-        for key, field, color_field in BUTTON_FONT_STATES:
+        for key, field, color_field in states:
+            if color_field is None:
+                continue
             # Unset state selects the normal font; when neither is set KGUI
             # retains the current text style and the HD runtime retains it too.
-            effective_key = key if ids[field] >= 0 else 'NormalFont'
+            effective_key = key if ids[field] >= 0 else states[0][0]
             effective = schemes.get(declared.get(effective_key))
             rgb = effective['color'] if effective else [initial_rgb[k] for k in 'rgb']
-            button[color_field] = _color(*rgb)
+            state_owner[color_field] = _color(*rgb)
             colors[color_field] = list(rgb)
         binding.update(mapped=True, sourceText=source_name, targetNode=builder.objects[target_id]['_name'],
                        schemeIds=ids, colors=colors)

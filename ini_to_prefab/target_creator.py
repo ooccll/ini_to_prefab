@@ -65,6 +65,18 @@ class HdCreator:
                 components / 'CCButton.js': ('buttonSFXEnabled:', 'normalSFX:', 'pressedSFX:', 'hoverSFX:', 'disabledSFX:'),
                 parser / 'StateSFX.js': ('component.buttonSFXEnabled', 'buttonFields', 'cc.SFX'),
             }),
+            'toggleImages': self.supports({
+                components / 'CCToggle.js': ('enableCheckedSprites:', 'checkedPressedSprite:', 'checkedHoverSprite:'),
+                parser / 'Toggle.js': ('enableCheckedSprites', 'checkedDisabledSprite', 'Toggle missing state image'),
+            }),
+            'toggleFonts': self.supports({
+                components / 'CCButtonExt.js': ('checkedNormalFontSchemeId:', 'labelTransTarget:'),
+                parser / 'Toggle.js': ('toggleStates(buttonExt)', 'checkedNormalFontSchemeId', 'buttonTransList'),
+            }),
+            'toggleSfx': self.supports({
+                components / 'CCToggle.js': ('stateSFXEnabled:', 'uncheckedNormalSFX:', 'checkedDisabledSFX:'),
+                parser / 'StateSFX.js': ('toggles.filter(component => component.stateSFXEnabled)', 'toggleFields'),
+            }),
         }
 
 
