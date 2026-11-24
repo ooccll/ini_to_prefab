@@ -87,6 +87,12 @@ class HdCreator:
                 self.engine / 'cocos2d/core/base-ui/CCWidgetManager.js': ('alignCross', 'captureDescendantBaseline'),
                 parser / 'Node.js': ('resolve_widget_references', 'targetNodeId', 'widget.descendantBaseline'),
             }),
+            'interactiveScrollbar': self.supports({
+                components / 'CCScrollBar.js': ('handleButton:', 'fixedHandleLength:', 'wheelScrollStep:',
+                                                'decrementButton:', 'incrementButton:', '_onHandleMove:'),
+                components / 'CCScrollView.js': ('authoredBar.handleButton', 'authoredBar.wheelScrollStep'),
+                parser / 'ScrollView.js': ('handlePath: localPath(handle)', 'fixedHandleLength:', 'wheelScrollStep:'),
+            }),
         }
 
 

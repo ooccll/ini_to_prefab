@@ -86,11 +86,11 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 | --- | --- | --- |
 | Handle / WndContainer | 使用已有 cc.Layout 映射排列方向、Grid、间距和尺寸模式；显式滚动 content 布局覆盖自动 Layout，避免重复组件；保留 Layout 直接子节点，避免折叠后改变排版单位 | 行高限制、复杂对齐、隐藏项占位、树行为等记录近似告警；混合装饰子节点的 WndContainer 保留静态布局 |
 | 锚点 / 拉伸 | 使用现有 Widget 表达直接父级挂靠。支持跨节点的 HD 工程还可绑定已核实的同树目标，父挂子孙时记录设计态基准 | 目标不唯一、测量证据不足、布局相互依赖或无法等价表达时保留静态位置并报告原因 |
-| 按钮 / 复选框 | 映射禁用、默认选中、初始图片及已有 Button 状态字段；分页继续复用工程已有 ToggleObject/ToggleGroup | 选中/未选中整套换图、状态字体及多帧过渡不新增脚本实现，保留源状态证据和告警 |
+| 按钮 / 复选框 | HD 支持普通按钮四态字体和特效、勾选框八态图和特效及五项字体。分页继续使用 ToggleObject/ToggleGroup | 多帧状态组、独立禁用悬停和无法唯一绑定的文字或特效保留源证据及告警 |
 | Animate | 复用现有 cc.Animation，生成原生 .anim 序列帧资源；按毫秒间隔生成离散 SpriteFrame 关键帧，支持无限循环、有限次数和从源起始帧反向播放；LoopCount=0 保持静止 | 缺帧、零间隔或展开超过 10000 帧时保留静态图并告警；原生连续时间/隐藏时暂停与旧引擎时钟不同，仍需运行验收 |
 | Text | 使用 Label；`ShowAll=1` 或缺省时设为 `Overflow.NONE`，`ShowAll=0` 时设为 `CLAMP`；有布局快照时保留序列化初始矩形，NONE 刷新后的自动尺寸变化记录在 layoutRefresh | 动态尺寸、省略号、AutoTip、竖排和富文本片段没有等价原生映射时告警，不添加行为组件 |
 | WndEdit | 按目标工程实际存储格式使用 _N$textLabel/_N$placeholderLabel/_N$background 组件引用及 _N$inputFlag/_N$inputMode；保留独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox，不能等价的设置告警 |
-| WndNewScrollBar | 仅在方向、层级、叶子 Sprite 滑块、自动尺寸比例及初始几何匹配时绑定已有 cc.Scrollbar 与 ScrollView | 原生 Scrollbar 只同步显示；滑块拖动和方向按钮事件不生成处理器。固定尺寸、不匹配的步数比例及复杂滑块保留静态结果并告警 |
+| WndNewScrollBar | HD 工程可把直属轨道、滑块按钮及轨道内的方向按钮绑定到 `cc.Scrollbar` 和 `cc.ScrollView`，保留固定滑块，并按源步长换算滚轮与按钮位移 | 轨道外按钮、不能等价的翻页距离、双轴滚轮和滚动动画在报告中说明。旧工程沿用已有的显示同步映射 |
 | Flex | 保留源最终布局及已有 ScrollView 内容引用 | 不引入 Yoga 或新的布局组件，无法表达的动态行为报告未映射 |
 
 生成报告及一键结果中的 `layoutRefresh` 比较序列化图与 `prefab_render` 刷新后的宽、高、X、Y，逐节点记录变化；固定尺寸不代表 Layout 不会重排子节点。隐藏分支标记 skipped，静态几何相同不代表游戏交互通过。发现变化保留候选并标记 needs_review；检查执行失败阻止一键发布。

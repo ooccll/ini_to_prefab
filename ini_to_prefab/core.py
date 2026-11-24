@@ -912,7 +912,7 @@ class PrefabBuilder:
             elif typ == 'Text':
                 fields = [k for k in ('AutoEtc', 'AutoTip') if _bool(cfg.get(k))]
                 if self.layout_facts and self._layout_resize(cfg): fields.append('AutoSize')
-            elif typ == 'WndNewScrollBar':
+            elif typ == 'WndNewScrollBar' and not self.visual_bindings.get(name, {}).get('nativeScrollbar', {}).get('interactionMapped'):
                 fields = ['scrollbar interaction']
             elif typ == 'WndEdit':
                 fields = [k for k in ('PaddingLeft', 'PaddingRight', 'PaddingTop', 'PaddingBottom',
@@ -1519,7 +1519,11 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
     # ScrollView content and source scrollbar thumbs are controlled by their
     # native components and must not receive an independent position Widget.
     scroll_content_ids: set[int] = set()
+    interactive_thumbs: set[int] = set()
     for obj in objects:
+        if obj.get('__type__') == 'cc.Scrollbar' and obj.get('handleButton'):
+            button = objects[obj['handleButton']['__id__']]
+            interactive_thumbs.add(button['node']['__id__'])
         if obj.get("__type__") != "cc.ScrollView":
             continue
         for key in ("content", "_N$content"):
@@ -1648,7 +1652,7 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
                 existing["_enabled"] = False
             record.update({"mode": "component_controlled", "reason": "ScrollView content placement is controlled by cc.ScrollView"})
             continue
-        if name in scrollbar_thumb_names:
+        if name in scrollbar_thumb_names or node_id in interactive_thumbs:
             existing = widget_component(node)
             if existing is not None:
                 existing["_enabled"] = False

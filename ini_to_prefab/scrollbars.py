@@ -3,6 +3,10 @@ import math
 
 
 def bind_native_scrollbars(b):
+    if b.visual_assets.get('hdCapabilities', {}).get('interactiveScrollbar'):
+        from .hd_scrollbars import bind_hd_scrollbars
+        bind_hd_scrollbars(b)
+        return
     from .core import _bool, _int
     bound=set()
     def comp(node_id,kind):
