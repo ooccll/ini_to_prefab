@@ -18,7 +18,7 @@ from typing import Any
 
 from .toolkit import read_ini, read_json, write_json, sha256, verify_tools
 from .report_io import ReportStore, write_report
-from .visual import image_key
+from .visual import BACKGROUND_BLUR_TYPES, image_key
 from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, validate_ktx, png_size
 from .default_paths import (DEFAULT_ASSETS_ROOT, DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_ATLAS_ROOT,
                             LEGACY_ATLAS_ASSET_SUBDIR, texture_root_for_atlas)
@@ -613,8 +613,8 @@ class PrefabBuilder:
         fact=self.visual_facts["nodes"].get(name,{}) if self.visual_facts else {}
         resource=fact.get("resource",{})
         image_type=_int(str(resource.get("imageType",cfg.get("ImageType","0"))))
-        if image_type == 16 and cfg.get('._WndType') == 'Image' and 'Frame' not in cfg:
-            frame = 0  # KItemImageData defaults to frame 0.
+        background_blur = image_type in BACKGROUND_BLUR_TYPES
+        sliced_blur = background_blur and image_type != 16
         states=self._visual_states(name,cfg)
         if states.get("normal"):frame=states["normal"][0]["frame_index"]
         if cfg.get("._WndType") == "Animate":
@@ -626,13 +626,13 @@ class PrefabBuilder:
         data = self._resolve_frame(name,image,frame,image_type) if image and frame>=0 else None
         native_blur = False
         separate_blur_sprite = False
-        if image_type == 16:
-            reason = self._background_blur_fallback(cfg, data, capabilities)
-            if reason:
+        blur_note = None
+        if background_blur:
+            native_blur, blur_note = self._background_blur_support(image_type, cfg, data, capabilities)
+            if not native_blur:
                 self.report['warnings'].append({'code': 'sprite_mode_partial', 'node': name,
-                                                'imageType': image_type, 'reason': reason})
+                                                'imageType': image_type, 'reason': blur_note})
             else:
-                native_blur = True
                 # The exporter serializes a node with a button as a Button.
                 # Give an interactive Image its own Sprite render node.
                 from .item_events import MOUSE_EVENTS, event_mask
@@ -694,16 +694,37 @@ class PrefabBuilder:
             percent=max(0,min(1,_num(cfg.get('AnimatePercent',cfg.get('ImagePercent')),1)))
             obj.update(_type=3,_fillType=0 if image_type in {1,2} else 1,
                        _fillStart=1-percent if image_type in {2,3} else 0,_fillRange=percent)
-        if image_type in {5,13,14,15,17,18,19} or image_type not in range(20):
+        if image_type in {5,13,14,15} or image_type not in range(20):
             self.report['warnings'].append({'code':'sprite_mode_partial','node':name,'imageType':image_type,
-                'reason':'Radial timer/blur or unknown mode has no verified equivalent native configuration'})
+                'reason':'Radial timer or unknown mode has no verified equivalent native configuration'})
+        limitations = [blur_note] if native_blur and blur_note else []
         if data and image_type in {10,11,12,17,18,19}:
             from .visual import slice_borders
-            l,r,t,b=data.get('borders', slice_borders(data.get('width',0),data.get('height',0),image_type))
+            width, height = data.get('width', 0), data.get('height', 0)
+            expected = slice_borders(width, height, image_type)
+            actual = data.get('borders')
+            if native_blur and sliced_blur:
+                if actual is None:
+                    limitations.append('Target SpriteFrame slice borders could not be verified')
+                elif tuple(actual) != expected:
+                    self.report['warnings'].append({
+                        'code': 'sprite_slice_borders_mismatch', 'node': name, 'imageType': image_type,
+                        'expectedBorders': list(expected), 'actualBorders': list(actual),
+                        'reason': 'Shared SpriteFrame borders differ from the requested slice geometry',
+                    })
+            l, r, t, b = actual if actual is not None else expected
             size=self.objects[owner_id]['_contentSize']
-            if size['width']<l+r or size['height']<t+b:
+            # KGUI clamps each sliced edge to a third of the target size before
+            # Cocos starts compressing the pair of fixed SpriteFrame borders.
+            source_clamps_edges = native_blur and sliced_blur and not blur_note and (
+                (image_type in (17, 18) and size['width'] < width) or
+                (image_type in (17, 19) and size['height'] < height))
+            below_fixed_borders = size['width'] < l + r or size['height'] < t + b
+            if below_fixed_borders or source_clamps_edges:
                 self.report['warnings'].append({'code':'nine_slice_small_target_review','node':name,
-                    'reason':'Target smaller than fixed slice borders; Cocos and KGUI corner compression can differ'})
+                    'reason': ('Target smaller than fixed slice borders; Cocos and KGUI corner compression can differ'
+                               if below_fixed_borders else
+                               'KGUI starts compressing slice edges below the source frame size')})
         component_ids = [self.add(obj)]
         if native_blur:
             component_ids.append(self.add({
@@ -714,7 +735,6 @@ class PrefabBuilder:
             self.visual_bindings.setdefault(name, {})['backgroundBlur'] = {
                 'imageType': image_type, 'targetNode': self.objects[owner_id]['_name'], 'enabled': True,
             }
-            limitations = []
             if _int(cfg.get('Gray')):
                 limitations.append('Gray grayscale rendering')
             if _int(cfg.get('CommonAlpha')):
@@ -735,21 +755,27 @@ class PrefabBuilder:
             return []
         return component_ids
 
-    def _background_blur_fallback(self, cfg: dict[str, str], data: dict | None, capabilities: dict) -> str | None:
+    def _background_blur_support(self, image_type: int, cfg: dict[str, str], data: dict | None,
+                                 capabilities: dict) -> tuple[bool, str | None]:
         if cfg.get('._WndType') != 'Image':
-            return 'ImageType=16 is only verified for KGUI Image items'
+            return False, f'ImageType={image_type} is only verified for KGUI Image items'
         if not capabilities.get('spriteBackgroundBlur'):
-            return 'Target SpriteExt or exporter does not support realtime background blur'
-        if not data:
-            return 'Background blur requires a resolved, nonempty SpriteFrame'
+            return False, 'Target SpriteExt or exporter does not support realtime background blur'
+        if not data or data.get('width', 0) <= 0 or data.get('height', 0) <= 0:
+            return False, 'Background blur requires a resolved, nonempty SpriteFrame'
         image = cfg.get('Image', '')
-        if Path(image).suffix.casefold() == '.uitex':
-            diced = self.resolver.source_uitex_is_diced(image)
-            if diced is None:
-                return 'Source UITex drawing mode could not be verified'
-            if diced:
-                return 'Source UITex is diced and KGUI draws type 16 without blur'
-        return None
+        if Path(image).suffix.casefold() != '.uitex':
+            if image_type != 16:
+                return True, 'KGUI builds no slice geometry for a direct texture; the target uses Sliced'
+            return True, None
+        diced = self.resolver.source_uitex_is_diced(image)
+        if diced is None:
+            return image_type != 16, 'Source UITex drawing mode could not be verified'
+        if diced and image_type == 16:
+            return False, 'Source UITex is diced and KGUI draws type 16 without blur'
+        if diced:
+            return True, 'KGUI blurs diced UITex blocks in proportion to the frame; the Sliced mask can differ'
+        return True, None
 
     def _label(self, name: str, node_id: int, cfg: dict[str, str], *, use_visual=True) -> int:
         font_size, text_color = self._text_style(cfg)

@@ -30,6 +30,17 @@ def test_requirements_include_all_button_states_and_animation_frames():
     assert slice_requirements(uses, groups) == {0: {11, 12}, 2: {11, 12}, 3: {11}}
 
 
+def test_sliced_blur_collects_default_declared_and_resolved_frame_borders():
+    uses = [
+        ('Nine', {'._WndType': 'Image', 'ImageType': '17'}, {}),
+        ('Horizontal', {'._WndType': 'Image', 'ImageType': '18', 'Frame': '3'}, {}),
+        ('Vertical', {'._WndType': 'Image', 'ImageType': '19'},
+         {'resource': {'frameKnown': True, 'selectedFrame': 5}}),
+        ('Empty', {'._WndType': 'Image', 'ImageType': '19', 'Frame': '-1'}, {}),
+    ]
+    assert slice_requirements(uses) == {0: {17}, 3: {18}, 5: {19}}
+
+
 def test_small_target_warning_uses_shared_nine_slice_borders():
     from ini_to_prefab.core import PrefabBuilder
     class Resolver:

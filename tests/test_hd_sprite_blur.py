@@ -8,17 +8,32 @@ from ini_to_prefab.planning import EXISTING_COMPONENT_TYPES, symbolic_plan
 from ini_to_prefab.target_creator import HdCreator
 
 
+SLICED_BORDERS = {
+    17: (12, 12, 8, 8),
+    18: (12, 12, 0, 0),
+    19: (0, 0, 8, 8),
+}
+
+
 class Resolver(AtlasResolver):
+    def __init__(self, options, report, borders):
+        super().__init__(options, report)
+        self.borders = borders
+        self.requests = []
+
     def is_empty_frame(self, image, frame):
         return frame == 2
 
     def resolve(self, image, frame, image_type=0):
-        if frame == 0:
-            return {'uuid': 'frame-zero', 'width': 36, 'height': 24}
+        self.requests.append((image, frame, image_type))
+        if frame in (0, 3):
+            return {'uuid': 'frame-zero' if frame == 0 else 'frame-three', 'width': 36, 'height': 24,
+                    'borders': list(self.borders if self.borders is not None else
+                                    SLICED_BORDERS.get(image_type, (0, 0, 0, 0)))}
         return None
 
 
-def build(tmp_path, overrides=None, *, supported=True):
+def build(tmp_path, overrides=None, *, supported=True, borders=None):
     sections = OrderedDict({
         'Root': {'._WndType': 'WndFrame', 'Width': '200', 'Height': '100'},
         'Glass': {'._WndType': 'Image', '._Parent': 'Root', 'Width': '100', 'Height': '50',
@@ -26,7 +41,7 @@ def build(tmp_path, overrides=None, *, supported=True):
     })
     sections['Glass'].update(overrides or {})
     report = {'warnings': [], 'errors': []}
-    resolver = Resolver(ConversionOptions(tmp_path / 'Scene.ini', tmp_path, tmp_path), report)
+    resolver = Resolver(ConversionOptions(tmp_path / 'Scene.ini', tmp_path, tmp_path), report, borders)
     builder = PrefabBuilder('Root', sections, report, resolver,
                             visual_assets={'hdCapabilities': {'spriteBackgroundBlur': supported}})
     return builder, builder.build(), report
@@ -39,7 +54,17 @@ def components(node, objects):
 def write_atlas(tmp_path, diced):
     atlas = tmp_path / 'ui/Image/glass.UITex'
     atlas.parent.mkdir(parents=True)
-    atlas.write_bytes(struct.pack('<4I', 0x24955, 0, 0, 1) + bytes(92) + struct.pack('<i', diced))
+    sizes = [(36, 24), (36, 24), (0, 0), (36, 24)]
+    frames = b''.join(struct.pack('<5i', index, 0, 0, width, height)
+                      for index, (width, height) in enumerate(sizes))
+    layout = struct.pack('<i', diced)
+    if diced:
+        layout += struct.pack('<2i', 36, 24)
+        layout += b''.join(struct.pack('<2i', 1, 0) if width else struct.pack('<i', 0) for width, _ in sizes)
+        layout += struct.pack('<5i', 1, 0, 0, 36, 24)
+    header = struct.Struct('<6I32s32s')
+    length = header.size + len(frames) + len(layout)
+    atlas.write_bytes(header.pack(0x24955, 36, 24, len(sizes), 0, length, b'glass.tga', b'') + frames + layout)
     return atlas
 
 
@@ -74,11 +99,34 @@ def test_diced_uitex_retains_source_static_drawing(tmp_path):
     builder, objects, report = build(tmp_path, {'Image': 'ui/Image/glass.UITex'})
     sprite, = components(objects[builder.node_ids['Glass']], objects)
     assert sprite['_spriteFrame'] == {'__uuid__': 'frame-zero'}
-    assert any('diced' in row['reason'] for row in report['warnings'])
+    assert any(row['code'] == 'sprite_mode_partial' and 'diced' in row['reason'] for row in report['warnings'])
 
 
-def test_interactive_blur_exports_its_sprite_separately_from_the_button(tmp_path):
-    builder, objects, report = build(tmp_path, {'EventID': '4'})
+@pytest.mark.parametrize('image_type', [17, 18, 19])
+def test_sliced_uitex_blur_uses_existing_spriteframe_and_default_frame(tmp_path, image_type):
+    atlas = write_atlas(tmp_path, diced=0)
+    image = 'ui/Image/glass.UITex'
+    builder, objects, report = build(tmp_path, {'Image': image, 'ImageType': str(image_type)})
+    owner_id = builder.node_ids['Glass']
+    sprite, extension = components(objects[owner_id], objects)
+    assert sprite['_type'] == 1
+    assert sprite['_spriteFrame'] == {'__uuid__': 'frame-zero'}
+    assert (image, 0, image_type) in builder.resolver.requests
+    assert extension['__type__'] == 'cc.SpriteExt'
+    assert extension['node'] == {'__id__': owner_id}
+    assert extension['bBackgroundBlur'] is True
+    assert builder.visual_bindings['Glass']['backgroundBlur']['imageType'] == image_type
+    assert not report['warnings']
+    assert str(atlas) in report['resourceInputs']
+
+
+@pytest.mark.parametrize('image_type', [16, 17, 18, 19])
+def test_interactive_blur_exports_its_sprite_separately_from_the_button(tmp_path, image_type):
+    config = {'EventID': '4', 'ImageType': str(image_type), 'Alpha': '180'}
+    if image_type != 16:
+        write_atlas(tmp_path, diced=0)
+        config['Image'] = 'ui/Image/glass.UITex'
+    builder, objects, report = build(tmp_path, config)
     owner_id = builder.node_ids['Glass']
     owner = objects[owner_id]
     button, = components(owner, objects)
@@ -86,18 +134,96 @@ def test_interactive_blur_exports_its_sprite_separately_from_the_button(tmp_path
     render_id = owner['_children'][0]['__id__']
     sprite, extension, widget = components(objects[render_id], objects)
     assert sprite['__type__'] == 'cc.Sprite'
+    assert sprite['_type'] == (0 if image_type == 16 else 1)
+    assert sprite['_spriteFrame'] == {'__uuid__': 'frame-zero'}
+    assert extension['__type__'] == 'cc.SpriteExt'
     assert extension['node'] == {'__id__': render_id} and extension['bBackgroundBlur']
     assert widget['__type__'] == 'cc.Widget' and widget['_target'] == {'__id__': owner_id}
     assert objects[render_id]['_contentSize'] == owner['_contentSize']
+    assert objects[render_id]['_opacity'] == 255 and owner['_opacity'] == 180
     assert not report['warnings']
 
 
-@pytest.mark.parametrize(('image_type', 'expected_type'), [(0, 0), (17, 1), (18, 1), (19, 1)])
+@pytest.mark.parametrize(('image_type', 'expected_type'), [(0, 0), (10, 1), (11, 1), (12, 1)])
 def test_other_image_modes_keep_existing_sprite_behavior(tmp_path, image_type, expected_type):
-    builder, objects, report = build(tmp_path, {'ImageType': str(image_type)})
+    builder, objects, report = build(tmp_path, {'ImageType': str(image_type), 'Frame': '0'})
     sprite, = components(objects[builder.node_ids['Glass']], objects)
     assert sprite['_type'] == expected_type
-    assert any(w['code'] == 'sprite_mode_partial' for w in report['warnings']) is bool(image_type)
+    assert not report['warnings']
+
+
+def test_sliced_blur_reports_shared_border_and_small_target_differences(tmp_path):
+    write_atlas(tmp_path, diced=0)
+    builder, objects, report = build(tmp_path, {'Image': 'ui/Image/glass.UITex', 'ImageType': '18', 'Width': '15'},
+                                     borders=(12, 12, 8, 8))
+    sprite, extension = components(objects[builder.node_ids['Glass']], objects)
+    assert sprite['_type'] == 1 and extension['bBackgroundBlur'] is True
+    assert any(w['code'] == 'nine_slice_small_target_review' for w in report['warnings'])
+    difference = next(w for w in report['warnings'] if w['code'] == 'sprite_slice_borders_mismatch')
+    assert tuple(difference['expectedBorders']) == (12, 12, 0, 0)
+    assert tuple(difference['actualBorders']) == (12, 12, 8, 8)
+
+
+@pytest.mark.parametrize(('image_type', 'width', 'height', 'warning'), [
+    (17, 32, 50, True),
+    (18, 100, 22, False),
+    (19, 100, 22, True),
+])
+def test_non_diced_blur_warns_when_kgui_compresses_fixed_thirds(tmp_path, image_type, width, height, warning):
+    write_atlas(tmp_path, diced=0)
+    builder, objects, report = build(tmp_path, {'Image': 'ui/Image/glass.UITex', 'ImageType': str(image_type),
+                                                'Width': str(width), 'Height': str(height)})
+    sprite, extension = components(objects[builder.node_ids['Glass']], objects)
+    assert sprite['_type'] == 1 and extension['bBackgroundBlur']
+    assert any(w['code'] == 'nine_slice_small_target_review' for w in report['warnings']) is warning
+
+
+def test_sliced_blur_requires_drawable_frame_dimensions(tmp_path, monkeypatch):
+    monkeypatch.setattr(Resolver, 'resolve', lambda *args: {'uuid': 'empty', 'width': 0, 'height': 24})
+    builder, objects, report = build(tmp_path, {'ImageType': '19'})
+    assert not any(obj['__type__'] == 'cc.SpriteExt' for obj in objects)
+    assert 'backgroundBlur' not in builder.visual_bindings.get('Glass', {})
+    assert any(w['code'] == 'sprite_mode_partial' and 'nonempty SpriteFrame' in w['reason']
+               for w in report['warnings'])
+
+
+@pytest.mark.parametrize(('image_type', 'overrides', 'supported', 'frame', 'reason'), [
+    (17, {}, False, {'__uuid__': 'frame-zero'}, 'Target SpriteExt'),
+    (18, {'Frame': '2'}, True, None, 'nonempty SpriteFrame'),
+    (19, {'Frame': '1'}, True, None, 'nonempty SpriteFrame'),
+    (17, {'Image': ''}, True, None, 'nonempty SpriteFrame'),
+])
+def test_unsupported_sliced_blur_keeps_static_sprite(tmp_path, image_type, overrides, supported, frame, reason):
+    write_atlas(tmp_path, diced=0)
+    config = {'Image': 'ui/Image/glass.UITex', 'ImageType': str(image_type), **overrides}
+    builder, objects, report = build(tmp_path, config, supported=supported)
+    sprite, = components(objects[builder.node_ids['Glass']], objects)
+    assert sprite['_type'] == 1
+    assert sprite['_spriteFrame'] == frame
+    assert 'backgroundBlur' not in builder.visual_bindings.get('Glass', {})
+    assert any(w['code'] == 'sprite_mode_partial' and reason in w['reason'] for w in report['warnings'])
+
+
+@pytest.mark.parametrize(('image_type', 'source_kind', 'limitation'), [
+    (17, 'direct', 'direct texture'),
+    (18, 'diced', 'diced uitex'),
+    (19, 'unknown', 'could not be verified'),
+])
+def test_sliced_blur_keeps_resolved_mask_and_records_source_geometry_difference(
+        tmp_path, image_type, source_kind, limitation):
+    if source_kind == 'diced':
+        write_atlas(tmp_path, diced=1)
+    image = 'ui/Image/glass.tga' if source_kind == 'direct' else 'ui/Image/glass.UITex'
+    cfg = {'Image': image, 'ImageType': str(image_type), 'Frame': '3'}
+    builder, objects, report = build(tmp_path, cfg)
+    sprite, extension = components(objects[builder.node_ids['Glass']], objects)
+    assert sprite['_type'] == 1
+    assert sprite['_spriteFrame'] == {'__uuid__': 'frame-zero' if source_kind == 'direct' else 'frame-three'}
+    assert extension['bBackgroundBlur'] is True
+    assert builder.visual_bindings['Glass']['backgroundBlur']['enabled']
+    warning, = [w for w in report['warnings'] if w['code'] == 'sprite_mode_partial']
+    assert warning['imageType'] == image_type
+    assert any(limitation in text.lower() for text in warning['limitations'])
 
 
 @pytest.mark.parametrize(('overrides', 'supported', 'reason'), [

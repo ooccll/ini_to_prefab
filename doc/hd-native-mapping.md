@@ -20,9 +20,20 @@ HD 普通按钮在 `cc.Button` 上保存文字目标、四态字体及状态特�
 
 热区使用无贴图、无点击过渡的 `cc.Button`，排在窗口已有子节点下层，使重叠的关闭按钮等控件优先接收点击。HD 的 `cc.ButtonExt` 开启 `swallowTouches`，关闭热区自身的 `freedrag`。截至 SVN `r5543`，导出器没有指定拖动目标的字段。窗口 Lua 可用已有的 `UIHelper.BindFreeDrag` 接收按钮事件并移动脚本的 `_rootNode`。报告的 `visualBindings.<窗口名>.frameDrag.areaNode` 给出实际按钮名，`frame_drag_target_unavailable` 表示整窗拖动仍待绑定。
 
-## 图片的普通毛玻璃
+## 图片毛玻璃
 
-旧 `Image` 的 `ImageType=16` 对应 HD `cc.SpriteExt` 的「实时背景模糊」。目标工程支持该字段并且图片帧已解析时，转换器在实际绘制贴图的 Sprite 节点上设置 `bBackgroundBlur=true`。HD 先模糊场景和下层 UI，再按贴图透明度合成玻璃区域，半透明部分显示模糊后的背景。旧版分块 UITex 在类型 16 下走普通绘制，转换器也只为非分块图片开启模糊。目标缺少能力、帧为空或无法确认 UITex 类型时，报告在 `sprite_mode_partial` 中给出原因。类型 17–19 的九宫和三宫毛玻璃仍按切片处理。
+HD 转换器为以下四种 `ImageType` 启用 `cc.SpriteExt` 的「实时背景模糊」。`bBackgroundBlur=true` 写在实际绘图的 Sprite 节点上。HD 按贴图透明度，在半透明区域显示模糊后的场景和下层 UI。
+
+| ImageType | Prefab 中的图片 | 切片边距 |
+| --- | --- | --- |
+| 16 | 普通毛玻璃（Simple） | 无 |
+| 17 | 九宫毛玻璃（Sliced） | 左、右、上、下 |
+| 18 | 左中右三宫毛玻璃（Sliced） | 左、右 |
+| 19 | 上中下三宫毛玻璃（Sliced） | 上、下 |
+
+切片边距由 SpriteFrame 共享。同一帧同时用于横、纵三宫时，资源保留两个方向的边距，两个节点都启用实时模糊，报告通过 `sprite_slice_borders_mismatch` 列出各节点期望值和实际值。Creator 使用整数像素边距，原图尺寸不能被三等分时，分界位置可能与旧版略有差异。切片目标较小、旧版分块 UITex 或独立贴图的绘制方式会影响轮廓，这些情况也记录在转换报告中。
+
+目标不支持背景模糊或贴图帧缺失时，报告通过 `sprite_mode_partial` 说明原因。类型 16 的分块 UITex 沿用旧版普通绘制；类型 17–19 在贴图帧可用时保留切片和模糊。
 
 ## 勾选框
 

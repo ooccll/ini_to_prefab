@@ -13,6 +13,9 @@ from .atlas import publish_atlas, asset_file, SUFFIXES
 from .default_paths import DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_FONT_ROOT, texture_root_for_atlas
 
 
+BACKGROUND_BLUR_TYPES = {16, 17, 18, 19}
+
+
 def normalize_atlas_asset_subdir(value: str | Path | None = None) -> Path:
     """Return the assets-relative directory used to stage the selected atlas."""
     path = Path(value or DEFAULT_ATLAS_ASSET_SUBDIR)
@@ -111,7 +114,12 @@ def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]], *, chec
         if selected is None:
             grouped=group('Group')
             if grouped:states['normal']=grouped
-            elif int(cfg.get('Frame','-1'))>=0:selected=int(cfg['Frame'])
+            elif 'Frame' in cfg:
+                selected = int(cfg['Frame'])
+            elif cfg.get('._WndType') == 'Image':
+                mode = str(resource.get('imageType', cfg.get('ImageType', ''))).strip()
+                if mode.isdecimal() and int(mode) in BACKGROUND_BLUR_TYPES:
+                    selected = 0  # KItemImage's default must also receive its slice borders.
         if selected is not None and selected>=0:states['normal']=[{'frame_index':selected,'interval_ms':0}]
     return states
 
