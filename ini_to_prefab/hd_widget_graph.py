@@ -1,0 +1,337 @@
+"""Validate and apply HD cross-node Widget links on the final Prefab graph."""
+from collections import Counter, defaultdict, deque
+import math
+
+
+HORIZONTAL = 56
+VERTICAL = 7
+SYNTHETIC = {'widget_left_top', 'widget_text_alignment'}
+
+
+def _parent(objects, node):
+    return (objects[node].get('_parent') or {}).get('__id__')
+
+
+def _children(objects, node):
+    return [ref['__id__'] for ref in objects[node]['_children']]
+
+
+def _components(objects, node):
+    return {objects[ref['__id__']]['__type__']: objects[ref['__id__']]
+            for ref in objects[node]['_components']}
+
+
+def _axis_mask(flags):
+    return int(bool(flags & HORIZONTAL)) | (2 * bool(flags & VERTICAL))
+
+
+def _stretch_mask(flags):
+    return int(flags & 40 == 40) | (2 * (flags & 5 == 5))
+
+
+def _path(objects, source, target):
+    """Return the paths up to their common parent coordinate frame."""
+    ancestors = []
+    node = _parent(objects, source)
+    while node is not None:
+        ancestors.append(node)
+        node = _parent(objects, node)
+    target_path = []
+    node = target
+    while node not in ancestors:
+        if node is None:
+            raise ValueError('挂靠节点无法定位到同一棵预制树')
+        target_path.append(node)
+        node = _parent(objects, node)
+    return ancestors[:ancestors.index(node)], target_path
+
+
+def _geometry(node):
+    x, y = node['_trs']['array'][:2]
+    w, h = (node['_contentSize'][key] for key in ('width', 'height'))
+    ax, ay = (node['_anchorPoint'][key] for key in ('x', 'y'))
+    if not all(math.isfinite(v) and abs(v) < 3.4e38 for v in (x, y, w, h, ax, ay)) or min(w, h) < 0:
+        raise ValueError('目标几何包含非有限值、负尺寸或超过导出范围')
+    return x, y, w, h, ax, ay
+
+
+def _assert_design_geometry(objects, source, target, source_path, target_path, attrs):
+    x, y, w, h, ax, ay = _geometry(objects[source])
+    tx, ty, tw, th, tax, tay = _geometry(objects[target])
+    if target_path:
+        for node in target_path[1:]:
+            dx, dy, *_ = _geometry(objects[node])
+            tx += dx
+            ty += dy
+    else:
+        tx = ty = 0
+    for node in source_path:
+        dx, dy, *_ = _geometry(objects[node])
+        tx -= dx
+        ty -= dy
+    bounds = tx - tw * tax, ty - th * tay, tx + tw * (1 - tax), ty + th * (1 - tay)
+    actual = x - w * ax, y - h * ay, x + w * (1 - ax), y + h * (1 - ay)
+    left, bottom, right, top = actual
+    dst_left, dst_bottom, dst_right, dst_top = bounds
+    offsets = (
+        (8, left - dst_left, '_left'), (32, dst_right - right, '_right'),
+        (1, dst_top - top, '_top'), (4, bottom - dst_bottom, '_bottom'),
+        (16, (left + right - dst_left - dst_right) / 2, '_horizontalCenter'),
+        (2, (bottom + top - dst_bottom - dst_top) / 2, '_verticalCenter'),
+    )
+    for bit, offset, field in offsets:
+        if attrs['_alignFlags'] & bit and not math.isclose(offset, attrs[field], rel_tol=0, abs_tol=1e-5):
+            raise ValueError('精简后的节点几何与源挂靠边距不一致')
+
+
+def _source_components(objects):
+    return {index: _components(objects, index) for index, obj in enumerate(objects) if obj.get('__type__') == 'cc.Node'}
+
+
+def _export_nodes(objects, components, root):
+    """Track which source IDs survive the HD Reader's structural projection."""
+    counts = Counter()
+    # Moving/clipped scroll content is usable as a common frame but not as a
+    # projected cross-branch coordinate transform.
+    projected = {}
+    pending = deque([(root, None)])
+    while pending:
+        node, special = pending.popleft()
+        types = components[node]
+        if types.keys() & {'cc.TiledMap', 'dragonBones.ArmatureDisplay', 'cc.MotionStreak'}:
+            continue
+        counts[node] += 1
+        if special is not None:
+            projected[node] = special
+        children = _children(objects, node)
+        if scroll := types.get('cc.ScrollView') or types.get('cc.PageView'):
+            content = (scroll.get('_N$content') or scroll.get('content') or {}).get('__id__')
+            if content in components:
+                counts[content] += 1
+                projected[content] = content
+                pending.extend((child, content) for child in _children(objects, content))
+            if scroll.get('showScrollBar'):
+                for axis in ('_N$verticalScrollBar', '_N$horizontalScrollBar'):
+                    ref = (scroll.get(axis) or {}).get('__id__')
+                    if ref is not None and objects[ref].get('_enabled', True):
+                        track = objects[ref]['node']['__id__']
+                        if track in children:
+                            # Visible tracks keep their original fixed position in
+                            # the ScrollView; only its content goes through projection.
+                            pending.append((track, special))
+            continue
+        if edit := types.get('cc.EditBox'):
+            # EditBox does not export its native sub-label and background nodes.
+            removed = set()
+            for field in ('_N$textLabel', '_N$placeholderLabel'):
+                ref = (edit.get(field) or {}).get('__id__')
+                if ref is not None:
+                    removed.add(objects[ref]['node']['__id__'])
+            if children and not edit.get('_N$backgroundImage'):
+                removed.add(children[0])
+            children = [child for child in children if child not in removed]
+            special = node
+        pending.extend((child, special) for child in children)
+    return counts, projected
+
+
+def _declared_cycles(edges):
+    finished, blocked = set(), set()
+    for start in edges:
+        chain = {}
+        current = start
+        while current in edges and current not in chain and current not in finished:
+            chain[current] = len(chain)
+            current = edges[current]
+        if current in chain:
+            blocked.update(list(chain)[chain[current]:])
+        finished.update(chain)
+    return blocked
+
+
+def _cyclic_widgets(objects, links):
+    """Match the WidgetManager's widget dependencies for untransformed nodes."""
+    deps = defaultdict(set)
+    for owner, (target, flags) in links.items():
+        source_path, target_path = _path(objects, owner, target)
+        deps[owner]
+        for node in source_path + [n for n in target_path if n != owner]:
+            if node in links and _axis_mask(links[node][1]) & _axis_mask(flags):
+                deps[owner].add(node)
+        if target in links:
+            # Even two Widgets on independent axes are blocked by the engine
+            # for a direct mutual link (including a Widget with no own target).
+            if links[target][0] == owner or _stretch_mask(links[target][1]) & _axis_mask(flags):
+                deps[owner].add(target)
+
+    # Remove dependencies that can run in order. The remaining set also includes
+    # followers of cycles, whose target geometry is therefore unverified.
+    followers = defaultdict(set)
+    for owner, waits in deps.items():
+        for dependency in waits:
+            followers[dependency].add(owner)
+    ready = deque(node for node, waits in deps.items() if not waits)
+    while ready:
+        finished = ready.popleft()
+        deps.pop(finished)
+        for follower in followers[finished]:
+            deps[follower].discard(finished)
+            if not deps[follower]:
+                ready.append(follower)
+    return set(deps)
+
+
+def _remove_components(objects, removed):
+    for component in removed:
+        owner = objects[component]['node']['__id__']
+        objects[owner]['_components'].remove({'__id__': component})
+    keep = [index for index in range(len(objects)) if index not in removed]
+    new_ids = {old: new for new, old in enumerate(keep)}
+
+    rewritten = set()
+    def rewrite(value):
+        if isinstance(value, dict):
+            if '__id__' in value:
+                if id(value) not in rewritten:
+                    value['__id__'] = new_ids[value['__id__']]
+                    rewritten.add(id(value))
+            else:
+                for item in value.values():
+                    rewrite(item)
+        elif isinstance(value, list):
+            for item in value:
+                rewrite(item)
+
+    objects[:] = [objects[index] for index in keep]
+    for obj in objects:
+        rewrite(obj)
+
+
+def bind_cross_widgets(objects, sections, layout, report, *, specs=None):
+    from .hd_anchor_geometry import cross_widget_spec, has_cross_anchor
+    from .planning import _walk_refs
+
+    if specs is None:
+        specs = {name: cross_widget_spec(name, sections, layout) for name in sections
+                 if has_cross_anchor(name, sections)}
+    if not specs:
+        return
+    root = objects[0]['data']['__id__']
+    names = {obj['_migrationOrigin']['section']: index for index, obj in enumerate(objects)
+             if obj.get('__type__') == 'cc.Node' and obj.get('_migrationOrigin', {}).get('kind') == 'source'}
+    records = {row['node']: row for row in report['positioning']['nodes']}
+    components = _source_components(objects)
+    export_counts, projected = _export_nodes(objects, components, root)
+    widget_refs = {obj['node']['__id__']: i for i, obj in enumerate(objects) if obj.get('__type__') == 'cc.Widget'}
+    reference_counts = Counter(ref for obj in objects for ref in _walk_refs(obj))
+    existing = {}
+    for node, refs in components.items():
+        widget = refs.get('cc.Widget')
+        if widget and widget.get('_alignFlags') and _parent(objects, node) is not None:
+            target = (widget.get('_target') or {}).get('__id__', _parent(objects, node))
+            if target in components and target != node:
+                existing[node] = (target, widget['_alignFlags'])
+    declared = {names[name]: existing[names[name]][0] for name in records
+                if name in names and names[name] in existing and records[name]['mode'] == 'widget_constraint'}
+    declared.update({names[name]: names[target] for name, (target, _, _) in specs.items()
+                     if name in names and target in names})
+    explicit_cycles = _declared_cycles(declared)
+
+    candidates = {}
+    failed = {}
+    for name, (target, attrs, error) in specs.items():
+        try:
+            if not attrs:
+                raise ValueError(error or '缺少已核实的挂靠边距')
+            if name not in names or target not in names:
+                raise ValueError('源节点或目标节点在结构精简后不可用')
+            owner_id, target_id = names[name], names[target]
+            if owner_id in {root, target_id}:
+                raise ValueError('根节点或自身不可作为跨节点挂靠源')
+            if owner_id in explicit_cycles:
+                raise ValueError('源 INI 的挂靠约束形成循环')
+            if export_counts[owner_id] != 1 or export_counts[target_id] != 1:
+                raise ValueError('源节点或目标节点未唯一导出')
+            if records[name]['mode'] not in SYNTHETIC:
+                raise ValueError('已有布局、显式约束或变换控制源节点')
+            source_path, target_path = _path(objects, owner_id, target_id)
+            touched = set(source_path + target_path + [owner_id, target_id])
+            for node in touched:
+                if export_counts[node] != 1:
+                    raise ValueError('挂靠路径包含未唯一导出的节点')
+                if components[node].keys() & {'cc.Layout', 'cc.SafeArea', 'cc.EditBox'}:
+                    raise ValueError('挂靠路径与 Layout、安全区或输入框控制冲突')
+                if 'cc.Layout' in components.get(_parent(objects, node), {}):
+                    raise ValueError('挂靠路径受父 Layout 控制')
+                ancestor = _parent(objects, node)
+                while ancestor is not None:
+                    if 'cc.EditBox' in components[ancestor]:
+                        raise ValueError('输入框内部节点可能被展平或移除')
+                    ancestor = _parent(objects, ancestor)
+                o = objects[node]
+                if (o['_trs']['array'][3:9] != [0, 0, 0, 1, 1, 1] or
+                        o.get('_skewX') or o.get('_skewY') or o.get('_eulerAngles', {}).get('z')):
+                    raise ValueError('挂靠路径包含缩放、旋转或斜切')
+            if projected.get(target_id) != projected.get(owner_id):
+                raise ValueError('坐标关系跨越滚动内容或轨道的运行时投影')
+            _assert_design_geometry(objects, owner_id, target_id, source_path, target_path, attrs)
+            remove = []
+            if owner_id in target_path:
+                # The direct child positioning Widget points back to the
+                # source. Intermediate anchors that size or position their
+                # descendants from this source are checked in the graph below.
+                direct_child = target_path[target_path.index(owner_id) - 1]
+                needs_removal = direct_child == target_id or _stretch_mask(attrs['_alignFlags'])
+                if needs_removal and existing.get(direct_child, (None,))[0] == owner_id:
+                    child = objects[direct_child].get('_migrationOrigin', {}).get('section')
+                    widget = widget_refs[direct_child]
+                    if (records.get(child, {}).get('mode') not in SYNTHETIC or
+                            reference_counts[widget] != 1):
+                        raise ValueError('父挂子孙会与子节点的显式约束形成循环')
+                    remove.append(direct_child)
+            candidates[owner_id] = (name, target, target_id, attrs, remove, owner_id in target_path)
+        except (ValueError, KeyError, TypeError, IndexError) as exc:
+            failed[name] = str(exc)
+
+    while candidates:
+        ignored = {node for _, _, _, _, remove, _ in candidates.values() for node in remove if node not in candidates}
+        links = {node: spec for node, spec in existing.items() if node not in ignored}
+        links.update({node: (target, attrs['_alignFlags']) for node, (_, _, target, attrs, _, _) in candidates.items()})
+        blocked = _cyclic_widgets(objects, links) & candidates.keys()
+        if not blocked:
+            break
+        for owner in blocked:
+            name, *_ = candidates.pop(owner)
+            failed[name] = 'Widget 的位置或尺寸依赖形成循环'
+
+    removed = set()
+    for owner, (name, target, target_id, attrs, remove, descendant) in candidates.items():
+        widget = objects[widget_refs[owner]]
+        widget.update(attrs, _enabled=True, _target={'__id__': target_id})
+        record = records[name]
+        record.update(mode='widget_cross_node', alignFlags=attrs['_alignFlags'], target=target)
+        for field in ('left', 'top', 'reason'):
+            record.pop(field, None)
+        if descendant:
+            x, y, width, height, _, _ = _geometry(objects[owner])
+            baseline = {'x': x, 'y': y, 'width': width, 'height': height}
+            widget['_descendantBaseline'] = baseline
+            record['descendantBaseline'] = dict(baseline)
+        for node in remove:
+            if node in candidates:
+                continue
+            removed.add(widget_refs[node])
+            child = objects[node]['_migrationOrigin']['section']
+            records[child].update(mode='static_for_cross_anchor', reason='保留父挂子孙设计态局部位置')
+            for field in ('left', 'top', 'alignFlags'):
+                records[child].pop(field, None)
+
+    for name, reason in failed.items():
+        evidence = {'target': specs[name][0], 'reason': reason,
+                    'source': {key: value for key, value in sections[name].items()
+                               if key in {'AnchorDefault', 'AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs'}}}
+        if name in records:
+            records[name]['hdCrossWidget'] = evidence
+        report['warnings'].append({'code': 'hd_cross_widget_static', 'node': name, **evidence})
+    if removed:
+        _remove_components(objects, removed)

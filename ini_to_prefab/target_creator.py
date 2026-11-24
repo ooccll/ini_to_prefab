@@ -82,6 +82,11 @@ class HdCreator:
                 parser / 'Label.js': ('cc.Localization', 'textRef = localized.ref', 'labelText = localized.value'),
                 self.project / 'packages/localization-editor/binding.js': ('tables.resolve', 'tablePath', 'cc.ClearFlag'),
             }),
+            'crossWidgets': self.supports({
+                components / 'CCWidget.js': ('_descendantBaseline',),
+                self.engine / 'cocos2d/core/base-ui/CCWidgetManager.js': ('alignCross', 'captureDescendantBaseline'),
+                parser / 'Node.js': ('resolve_widget_references', 'targetNodeId', 'widget.descendantBaseline'),
+            }),
         }
 
 

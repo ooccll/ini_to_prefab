@@ -1172,6 +1172,11 @@ class PrefabBuilder:
                          "_N$inverted": False, "_id": ""})
 
     def _widget(self, name: str, node_id: int, parent_name: str | None, cfg: dict[str, str]) -> int | None:
+        if self.visual_assets.get('hdCapabilities', {}).get('crossWidgets'):
+            from .hd_anchor_geometry import has_cross_anchor
+            if has_cross_anchor(name, self.sections):
+                # Targets are resolved against the final export tree after simplification.
+                return None
         if parent_name:
             parent_cfg = self.sections.get(parent_name, {})
             parent_type = parent_cfg.get("._WndType", "")
@@ -1830,12 +1835,22 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
             for path in (Path(entry["path"]),Path(entry["path"]+".meta")):
                 resources.append({"path":str(path),"sha256":sha256(path)})
         report["warnings"].extend(options.visual_assets["unknowns"])
+    specs = {}
+    if visual_assets.get('hdCapabilities', {}).get('crossWidgets'):
+        from .hd_anchor_geometry import has_cross_anchor, cross_widget_spec
+        specs = {name: cross_widget_spec(name, sections, layout) for name in sections if has_cross_anchor(name, sections)}
+        # A path can reach an unnamed ancestor via "..". Protect it even when
+        # the generic simplifier cannot find its section name in the raw INI.
+        audit = dict(audit, hdWidgetTargets={target for target, attrs, _ in specs.values() if attrs})
     if automatic:
         selected, auto_review = automatic_decisions(objects, audit, preserve_hierarchy=preserve_hierarchy)
         decisions.update(selected)
         auto_review['scrolls'] = scroll_review
     objects, changes, bindings = simplify(objects, audit, decisions)
     positioning = add_position_widgets(objects, sections, root, report)
+    if specs:
+        from .hd_widget_graph import bind_cross_widgets
+        bind_cross_widgets(objects, sections, layout, report, specs=specs)
     report['warnings'].extend(lua_simplification_warnings(audit, changes))
     source_identity=logical_identity(options.identity_namespace,options.ini_path,options.client_root)
     graph_plan = symbolic_plan(objects, source_identity)

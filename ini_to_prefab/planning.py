@@ -37,6 +37,8 @@ def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[di
     def protect(name, operation):
         if name not in audit['sections'] or name not in names or names[name] in removed:
             raise ValueError(f'unknown or previously removed section: {name}')
+        if name in audit.get('hdWidgetTargets', ()):
+            raise ValueError(f'{name}: required by an HD Widget target')
         if not operation.get('reason'):
             raise ValueError(f'{name}: explicit reason and luaReviewed=true are required')
         if operation.get('luaReviewed') is not True:

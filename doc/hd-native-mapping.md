@@ -25,3 +25,9 @@ HD 普通按钮在 `cc.Button` 上保存文字目标、四态字体及状态特�
 查表文字在同一个 Label 节点上生成 `cc.Localization`。交互文字使用其实际显示文字的子节点。公共表来自 `TableType=0`，私表来自 `TableType=1` 和本界面的 `StringTable`。工具同时核对源表词条、目标基准表词条及本次转换显示的文案。导出结果包含基础文案及 `textRef.tablePath`、`textRef.key`，其它语种交给目标工程原有机制处理。
 
 字面文本、空文字保留原样。缺键、目标文案变化、无法等价显示的标记，以及导出时会被合并为静态字符串的 EditBox 输入和占位文字，保留静态结果。可在报告中查找 `hd_localization_static`。目标基准表优先使用 TXT，同名 TXT 缺失时按目标规则读取 KBT；生成计划也记录这项文件优先关系。
+
+## 跨节点挂靠
+
+转换器按旧 INI 的路径查找 `AnchorDst` 和 `StretchAnchorDst`，使用同一个布局快照核对两个节点的位置，再在精简后的 Prefab 中设置 `cc.Widget._target`。支持明确的兄弟节点、跨分支目标和父挂子孙；对单边锚点只设置相应轴。父挂子孙时，Widget 保存源节点自身的局部设计坐标和尺寸作为 `_descendantBaseline`。
+
+`positioning.nodes` 中的 `widget_cross_node` 表示已经写入动态关系。未唯一导出、存在环、由其它布局控制、几何不一致或缺少足够证据的关系，在 `hd_cross_widget_static` 中附有源字段和原因。真实验收可用 `MacroSettingPanel.ini` 的 `Image_Bg_770x510_Ornament`，改变兄弟背景的尺寸后，装饰图应保持右下对齐。

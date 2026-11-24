@@ -1,0 +1,238 @@
+"""Translate KGUI point and size relations into HD Widget margins."""
+import math
+
+from .audit import EXTERNAL_LAYERS
+from .responsive import ANCHORS
+
+
+# Bare sides have no coordinate on the other axis in KGUI CalcRelativePosition.
+SIDES = dict(ANCHORS, TOP=(None, 0), BOTTOM=(None, 1), LEFT=(0, None), RIGHT=(1, None))
+ITEM_HANDLES = {'Handle', 'TreeLeaf', 'FlexHandle'}
+FLOW = {'WndList', 'WndTreeList', 'WndFlexContainer', 'FlexHandle'}
+H_FIELDS = (('_left', 8, 1), ('_horizontalCenter', 16, 1), ('_right', 32, -1))
+V_FIELDS = (('_top', 1, 1), ('_verticalCenter', 2, -1), ('_bottom', 4, -1))
+AXES = (('x', 'w', 'Width', H_FIELDS), ('y', 'h', 'Height', V_FIELDS))
+
+
+def _window(cfg):
+    return cfg.get('._WndType', '').startswith('Wnd')
+
+
+def _parent_alias(path, parent):
+    return path in (parent, 'parent', '..', '../', '..\\')
+
+
+def has_cross_anchor(name, sections):
+    cfg = sections[name]
+    parent = cfg.get('._Parent')
+    paths = [cfg.get('AnchorDst'), cfg.get('StretchAnchorDst')]
+    if not any(paths):
+        return False
+    if parent not in sections:
+        return True
+    if any(path and not _parent_alias(path, parent) for path in paths):
+        return True
+    sides = [s.strip().upper() for s in cfg.get('AnchorArgs', '').split(',')[:2]]
+    return ((_window(cfg) and cfg.get('AnchorDefault', '0') not in ('', '0'))
+            or (len(sides) == 2 and (sides[0] != sides[1] or sides[0] in {'TOP', 'BOTTOM', 'LEFT', 'RIGHT'})))
+
+
+def _root(name, sections):
+    visited = set()
+    while sections[name].get('._Parent') in sections:
+        if name in visited:
+            raise ValueError('Anchor source parent cycle')
+        visited.add(name)
+        name = sections[name]['._Parent']
+    return name
+
+
+def _lookup(start, path, sections, *, item_path=False):
+    """UILookup walks relative segments; Wnd children ignore case, item names do not."""
+    current = start
+    lua_relative = not item_path and './' in path
+    for segment in path.replace('\\', '/').split('/'):
+        if not segment or (lua_relative and segment == '.'):
+            continue
+        if segment == '..':
+            parent = sections[current].get('._Parent')
+            if parent not in sections:
+                return None
+            # Lua GetParent can return a top-level item's owner window.
+            # KItemNull::GetItemByTreePath alone cannot cross that boundary.
+            if not _window(sections[current]) and _window(sections[parent]) and not lua_relative:
+                return None
+            current = parent
+            continue
+        if _window(sections[current]):
+            matches = [key for key, cfg in sections.items()
+                       if cfg.get('._Parent') == current and _window(cfg) and key.casefold() == segment.casefold()]
+            if len(matches) > 1:
+                raise ValueError('Ambiguous case-insensitive window name in anchor path')
+            if not matches:
+                return None
+            current = matches[0]
+        else:
+            if (sections[current].get('._WndType') not in ITEM_HANDLES or segment not in sections or
+                    sections[segment].get('._Parent') != current or _window(sections[segment])):
+                return None
+            current = segment
+    return current
+
+
+def _target(name, path, sections):
+    path = path.strip()
+    parent = sections[name].get('._Parent')
+    if _parent_alias(path, parent):
+        return parent
+    root = _root(name, sections)
+    if path == 'root':
+        return root
+    parts = path.split(',')
+    if (path == 'client' or len(parts) > 2 or path.startswith(('/', '\\')) or
+            parts[0].replace('\\', '/').split('/')[0] in EXTERNAL_LAYERS):
+        raise ValueError('Anchor target is external or has an unsupported path')
+    # c_call_func.lua LookupRelObj tries UILookup from the source before frame:Lookup.
+    for start in (name, root):
+        target = _lookup(start, parts[0], sections)
+        if target is None:
+            continue
+        if len(parts) == 1:
+            return target
+        if not _window(sections[target]):
+            continue
+        handles = [key for key, cfg in sections.items() if cfg.get('._Parent') == target
+                   and cfg.get('._WndType') in ITEM_HANDLES]
+        if len(handles) == 1:
+            item = _lookup(handles[0], parts[1], sections, item_path=True)
+            if item is not None:
+                return item
+        elif handles:
+            raise ValueError('Window anchor target has multiple ItemHandles')
+    raise ValueError('Anchor path does not resolve in the source frame')
+
+
+def _final_rects(name, target, layout):
+    nodes = (layout or {}).get('nodes', {})
+    source = nodes.get(name, {})
+    dest = nodes.get(target, {})
+    sid = source.get('snapshot')
+    if sid != dest.get('snapshot'):
+        snapshots = layout.get('snapshots', [])
+        if not isinstance(sid, int) or not 0 <= sid < len(snapshots):
+            raise ValueError('Anchor endpoints have no common layout snapshot')
+        raw = next((n for n in snapshots[sid].get('nodes', []) if n['name'] == target), {})
+        dest = {'status': raw.get('layoutStatus'), 'rect': raw.get('stableRect')}
+    rects = []
+    for fact in (source, dest):
+        rect = fact.get('rect') or {}
+        if (fact.get('status') != 'final' or
+            not all(isinstance(rect.get(k), (int, float)) and math.isfinite(rect[k]) for k in ('x', 'y', 'w', 'h')) or
+            rect['w'] < 0 or rect['h'] < 0):
+            raise ValueError('Both anchor endpoints require final geometry in the same snapshot')
+        rects.append(rect)
+    return rects
+
+
+def _fixed_size(cfg, key, size):
+    try:
+        return not _dynamic_size(cfg) and float(cfg.get(key, '')) == size
+    except ValueError:
+        return False
+
+
+def _dynamic_size(cfg):
+    kind = cfg.get('._WndType')
+    return (kind in FLOW or cfg.get('AutoSize', '0') not in ('0', '') or
+            (kind == 'Text' and cfg.get('ShowAll', '1') != '0') or
+            (kind in ITEM_HANDLES and not (cfg.get('Width') or cfg.get('Height'))))
+
+
+def _args(text):
+    parts = [token.strip() for token in text.split(',')]
+    if len(parts) != 4:
+        raise ValueError('Anchor requires a complete four-value declaration')
+    return parts
+
+
+def _number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError('Anchor offset must be finite')
+    return value
+
+
+def _map_axis(attrs, cfg, source, dest, i, side, relative, offset, stretch):
+    coord, extent, key, fields = AXES[i]
+    if (side is None) != (relative is None):
+        raise ValueError('Bare source and target sides must constrain the same axes')
+    if side is None:
+        if stretch is not None:
+            raise ValueError('Size binding without a position binding cannot track a separate node')
+        return
+    size = source[extent]
+    expected = dest[coord] + relative * dest[extent] + offset - side * size
+    if abs(source[coord] - expected) > 1e-6:
+        raise ValueError('Declared anchor differs from the final source geometry')
+    if stretch is not None:
+        if (side != relative or dest[extent] + stretch <= 0 or
+                abs(size - dest[extent] - stretch) > 1e-6):
+            raise ValueError('Anchor and stretch geometry cannot share fixed edge margins')
+        if _dynamic_size(cfg):
+            raise ValueError('Widget stretch competes with source content sizing')
+        leading = offset - side * stretch
+        attrs[fields[0][0]] = leading
+        attrs[fields[2][0]] = -stretch - leading
+        attrs['_alignFlags'] |= fields[0][1] | fields[2][1]
+    else:
+        if side != relative and not _fixed_size(cfg, key, size):
+            raise ValueError('Different anchor points require a fixed source extent')
+        field, flag, sign = fields[int(relative * 2)]
+        attrs[field] = sign * (offset + (relative - side) * size)
+        attrs['_alignFlags'] |= flag
+
+
+def cross_widget_spec(name, sections, layout):
+    if not has_cross_anchor(name, sections):
+        return None, None, None
+    cfg = sections[name]
+    parent_cfg = sections.get(cfg.get('._Parent'))
+    target = None
+    try:
+        if parent_cfg is None:
+            raise ValueError('Root or external source has no parent coordinate frame')
+        if (parent_cfg.get('._WndType') in FLOW or
+                (parent_cfg.get('._WndType') == 'Handle' and int(parent_cfg.get('HandleType') or 0)) or
+                (parent_cfg.get('._WndType') == 'WndContainer' and int(parent_cfg.get('ContainerType') or 0))):
+            raise ValueError('Parent layout controls source placement')
+        if _window(cfg) and int(cfg.get('AnchorDefault') or 0):
+            raise ValueError('AnchorDefault disables the initial window position binding')
+        if not cfg.get('AnchorDst') or not cfg.get('AnchorArgs'):
+            raise ValueError('Cross-node Widget requires a source position relation')
+        target = _target(name, cfg['AnchorDst'], sections)
+        if name == target:
+            raise ValueError('Widget cannot target itself')
+        s, r, dx, dy = _args(cfg['AnchorArgs'])
+        sides = SIDES.get(s.upper()), SIDES.get(r.upper())
+        if None in sides:
+            raise ValueError('Unknown source or target anchor point')
+        deltas = [None, None]
+        if cfg.get('StretchAnchorDst'):
+            bw, dw, bh, dh = _args(cfg.get('StretchAnchorArgs') or 'true,0,true,0')
+            for i, (flag, value) in enumerate(((bw, dw), (bh, dh))):
+                if flag not in ('true', 'false'):
+                    raise ValueError('Invalid source stretch flag')
+                if flag == 'true':
+                    deltas[i] = _number(value)
+            if deltas != [None, None] and _target(name, cfg['StretchAnchorDst'], sections) != target:
+                raise ValueError('Position and size constraints use different targets')
+        source, dest = _final_rects(name, target, layout)
+        attrs = {'_alignFlags': 0, '_originalWidth': source['w'], '_originalHeight': source['h']}
+        for field, _, _ in (*H_FIELDS, *V_FIELDS):
+            attrs[field] = 0
+            attrs['_isAbs' + field[1].upper() + field[2:]] = True
+        for i, delta in enumerate((dx, dy)):
+            _map_axis(attrs, cfg, source, dest, i, sides[0][i], sides[1][i], _number(delta), deltas[i])
+    except ValueError as exc:
+        return target, None, str(exc)
+    return target, attrs, None

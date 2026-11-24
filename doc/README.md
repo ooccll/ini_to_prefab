@@ -1,6 +1,6 @@
 # 端游 INI 到 Cocos Prefab
 
-文档索引：[正式图集与单图转换](official-resource-conversion.md) · [历史图集同步说明](atlas-sync.md) · [UIEditor 属性映射](uieditor-prop-map.md) · [文档与源码入口](source-reference.md)
+文档索引：[HD 工程属性映射](hd-native-mapping.md) · [正式图集与单图转换](official-resource-conversion.md) · [历史图集同步说明](atlas-sync.md) · [UIEditor 属性映射](uieditor-prop-map.md) · [文档与源码入口](source-reference.md)
 
 批量转换某个目录里的 UITex 图集和独立图片时，可以直接使用 [独立资源转换工具](atlas-batch.md)。
 
@@ -85,7 +85,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 | 功能 | 当前转换方式 | 未等价部分 |
 | --- | --- | --- |
 | Handle / WndContainer | 使用已有 cc.Layout 映射排列方向、Grid、间距和尺寸模式；显式滚动 content 布局覆盖自动 Layout，避免重复组件；保留 Layout 直接子节点，避免折叠后改变排版单位 | 行高限制、复杂对齐、隐藏项占位、树行为等记录近似告警；混合装饰子节点的 WndContainer 保留静态布局 |
-| 锚点 / 拉伸 | 有最终矩形证据时，将直接父级、相同锚点且与测量结果一致的关系映射为已有 Widget | 跨节点、client 锚点、不完整关系及与父布局冲突时保留静态结果并告警 |
+| 锚点 / 拉伸 | 使用现有 Widget 表达直接父级挂靠。支持跨节点的 HD 工程还可绑定已核实的同树目标，父挂子孙时记录设计态基准 | 目标不唯一、测量证据不足、布局相互依赖或无法等价表达时保留静态位置并报告原因 |
 | 按钮 / 复选框 | 映射禁用、默认选中、初始图片及已有 Button 状态字段；分页继续复用工程已有 ToggleObject/ToggleGroup | 选中/未选中整套换图、状态字体及多帧过渡不新增脚本实现，保留源状态证据和告警 |
 | Animate | 复用现有 cc.Animation，生成原生 .anim 序列帧资源；按毫秒间隔生成离散 SpriteFrame 关键帧，支持无限循环、有限次数和从源起始帧反向播放；LoopCount=0 保持静止 | 缺帧、零间隔或展开超过 10000 帧时保留静态图并告警；原生连续时间/隐藏时暂停与旧引擎时钟不同，仍需运行验收 |
 | Text | 使用 Label；`ShowAll=1` 或缺省时设为 `Overflow.NONE`，`ShowAll=0` 时设为 `CLAMP`；有布局快照时保留序列化初始矩形，NONE 刷新后的自动尺寸变化记录在 layoutRefresh | 动态尺寸、省略号、AutoTip、竖排和富文本片段没有等价原生映射时告警，不添加行为组件 |
