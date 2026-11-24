@@ -1,5 +1,6 @@
 """Map the KGUI check box's two sets of image groups to HD Toggle sprites."""
 from pathlib import Path
+from subprocess import TimeoutExpired
 from uuid import UUID
 
 from .single_image import IMAGE_EXTENSIONS
@@ -68,7 +69,7 @@ def _source_groups(builder, image, record):
     builder.report.setdefault('resourceInputs', {})[str(source)] = digest
     try:
         groups = animation_groups(source)
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, TimeoutExpired) as exc:
         return {}, str(exc)
     if sha256(source) != digest:
         raise RuntimeError(f'UITex changed while resolving check box image groups: {source}')
@@ -78,6 +79,8 @@ def _source_groups(builder, image, record):
 def bind_toggle_images(builder):
     if not builder.visual_assets.get('hdCapabilities', {}).get('toggleImages'):
         return
+    from .core import _int
+
     groups_by_image = {}
     for name, cfg in builder.sections.items():
         image = cfg.get('Image')
@@ -99,7 +102,7 @@ def bind_toggle_images(builder):
                 _source_groups(builder, image, record))
         groups, reason = groups_by_image[asset]
         fact = (builder.visual_facts or {}).get('nodes', {}).get(name, {})
-        image_type = int(fact.get('resource', {}).get('imageType', cfg.get('ImageType', 0)))
+        image_type = _int(fact.get('resource', {}).get('imageType', cfg.get('ImageType')))
         states = {k: _group(cfg, k, groups) for k in (*SLOTS, *DISABLED_HOVER)}
         checked = toggle['_N$isChecked']
         disabled = not toggle['_N$interactable']
