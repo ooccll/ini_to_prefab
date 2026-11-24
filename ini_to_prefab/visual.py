@@ -54,6 +54,10 @@ def source_asset(client: Path, raw: str) -> Path:
     return client / raw.replace('\\','/').lstrip('/')
 
 
+def image_key(raw: str) -> str:
+    return raw.replace('\\', '/').casefold()
+
+
 def animation_groups(path: Path) -> dict[int,list[dict]]:
     p=subprocess.run([str(tool('MergeTgaCli')),'--json','list-animations',str(path)],capture_output=True,timeout=30)
     d=json.loads(p.stdout.decode('utf-8'))
@@ -155,7 +159,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                 raw=resolved.relative_to(client.resolve()).as_posix()
                 effective=dict(cfg,Image=raw,Frame=str(resource['selectedFrame']))
             if raw:
-                images.setdefault(raw,[]).append((name,effective,fact))
+                images.setdefault(image_key(raw),[]).append((name,effective,fact))
     from .fonts import ExistingFonts
     font_root = imported_font_root or (project_root / 'assets/Fonts' if project_root else DEFAULT_FONT_ROOT)
     font_resolver = ExistingFonts(font_root, assets_root, manifest, publication)
@@ -208,7 +212,8 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                     publication.add(folder_output, Path(str(folder_identity) + '.meta'))
                 manifest['outputs'].append({'path': str(folder_output), 'sha256': sha256(folder_output)})
             folder = folder.parent
-    for raw, uses in images.items():
+    for uses in images.values():
+        raw = uses[0][1]['Image']
         from .resource_slices import slice_requirements, apply_atlas_slices
         source = source_asset(client, raw)
         relative = Path(re.sub(r'^ui[/\\]image[/\\]', '', raw, flags=re.I).replace('\\', '/')).with_suffix('')

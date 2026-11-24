@@ -6,6 +6,7 @@ from pathlib import Path
 import uuid
 
 from .toolkit import read_json, write_json
+from .visual import image_key
 
 
 def clip_spec(data):
@@ -19,8 +20,7 @@ def add_animations(b):
     from .core import _int
     for name,cfg in b.sections.items():
         if cfg.get('._WndType')!='Animate' or not cfg.get('Image'):continue
-        record=next((v for v in b.visual_assets['images'].values()
-                     if v['rawPath'].casefold()==cfg['Image'].casefold()),{})
+        record = b.image_records.get(image_key(cfg['Image']), {})
         group={int(k):v for k,v in record.get('groups',{}).items()}.get(_int(cfg.get('Group')),[])
         if not group:continue
         loops=_int(cfg.get('LoopCount'),-1)

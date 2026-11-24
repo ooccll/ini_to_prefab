@@ -16,6 +16,7 @@ from typing import Any
 
 from .toolkit import read_ini, read_json, write_json, sha256, verify_tools
 from .report_io import ReportStore, write_report
+from .visual import image_key
 from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, validate_ktx, png_size
 from .default_paths import (DEFAULT_ASSETS_ROOT, DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_ATLAS_ROOT,
                             LEGACY_ATLAS_ASSET_SUBDIR, texture_root_for_atlas)
@@ -143,12 +144,12 @@ class AtlasResolver:
         self.report = report
         self.frames: dict[tuple[str, int], dict[str, Any]] = {}
         self.empty_frames: dict[str, set[int]] = {}
-        self.image_records = {record['rawPath'].replace('\\', '/').casefold(): record
+        self.image_records = {image_key(record['rawPath']): record
                               for record in (options.visual_assets or {}).get('images', {}).values()
                               if record.get('rawPath')}
 
     def is_empty_frame(self, image: str, frame: int) -> bool:
-        key = image.replace('\\', '/').casefold()
+        key = image_key(image)
         if key not in self.empty_frames:
             record = self.image_records.get(key, {})
             if 'emptyFrames' in record:
@@ -164,10 +165,10 @@ class AtlasResolver:
     def resolve(self, image: str, frame: int, image_type: int = 0) -> dict[str, Any] | None:
         if self.is_empty_frame(image, frame):
             return None
-        key = (image.lower(), frame, image_type)
+        key = (image_key(image), frame, image_type)
         if key in self.frames:
             return self.frames[key]
-        record = self.image_records.get(image.replace('\\', '/').casefold(), {})
+        record = self.image_records.get(image_key(image), {})
         base = Path(record['target']) if record.get('target') else _atlas_base(self.options, image)
         from .single_image import IMAGE_EXTENSIONS, resolve as resolve_image
         if Path(image).suffix.lower() in IMAGE_EXTENSIONS:
@@ -332,6 +333,8 @@ class PrefabBuilder:
         self.layout_facts = layout_facts
         self.visual_facts = visual_facts
         self.visual_assets = visual_assets or {"fonts":{},"images":{}}
+        self.image_records = {image_key(r['rawPath']): r for r in self.visual_assets.get('images', {}).values()
+                              if r.get('rawPath')}
         self.sprite_targets: dict[str,int] = {}
         self.visual_bindings: dict[str,dict] = {}
         self.text_effect_ids: dict[int,list[int]] = {}
@@ -552,9 +555,7 @@ class PrefabBuilder:
         return node_id
 
     def _is_empty_frame(self, image: str, frame: int) -> bool:
-        key = image.replace('\\', '/').casefold()
-        record = next((v for v in self.visual_assets.get('images', {}).values()
-                       if v['rawPath'].replace('\\', '/').casefold() == key), {})
+        record = self.image_records.get(image_key(image), {})
         if 'emptyFrames' in record:
             return frame in record['emptyFrames']
         return getattr(self.resolver, 'is_empty_frame', lambda *_: False)(image, frame)
@@ -744,9 +745,9 @@ class PrefabBuilder:
 
     def _visual_states(self,name: str,cfg: dict, checked: bool | None = None) -> dict:
         if not cfg.get("Image"):return {}
-        from .visual import path_key,resource_frames,source_asset
+        from .visual import resource_frames
         image=cfg.get("Image","")
-        record=next((v for v in self.visual_assets["images"].values() if v["rawPath"].casefold()==image.casefold()),None)
+        record=self.image_records.get(image_key(image))
         from .single_image import IMAGE_EXTENSIONS
         if (record and record.get("directImage")) or Path(image).suffix.lower() in IMAGE_EXTENSIONS:
             return {"normal":[{"frame_index":0,"interval_ms":0}]}
@@ -1245,6 +1246,10 @@ class PrefabBuilder:
         add_animations(self)
         from .scrollbars import bind_native_scrollbars
         bind_native_scrollbars(self)
+        from .hd_controls import bind_button_fonts
+        from .hd_state_sfx import bind_button_sfx
+        bind_button_fonts(self)
+        bind_button_sfx(self)
         self._report_native_limits()
         return self.objects
 

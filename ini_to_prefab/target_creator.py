@@ -53,6 +53,20 @@ class HdCreator:
         return all(all(token.encode() in sources[path.resolve()] for token in tokens)
                    for path, tokens in required.items())
 
+    def capabilities(self):
+        components = self.engine / 'cocos2d/core/components'
+        parser = self.project / 'packages/creator-luacpp-support/core/parser'
+        return {
+            'buttonFonts': self.supports({
+                components / 'CCButton.js': ('labelTransTarget:', 'normalFontSchemeId:', '_labelTextColor_normal:'),
+                parser / 'Button.js': ('buttonStates(label,', 'label.labelTransTarget', 'transObjectInfo.fontSchemes'),
+            }),
+            'buttonSfx': self.supports({
+                components / 'CCButton.js': ('buttonSFXEnabled:', 'normalSFX:', 'pressedSFX:', 'hoverSFX:', 'disabledSFX:'),
+                parser / 'StateSFX.js': ('component.buttonSFXEnabled', 'buttonFields', 'cc.SFX'),
+            }),
+        }
+
 
 def load_hd_project(project, manifest, publication=None):
     if project is None or project.name != 'project_hd':
@@ -74,4 +88,5 @@ def load_hd_project(project, manifest, publication=None):
             settings.get('version') != '2.4.9' or engine.get('version') != '2.4.9'):
         return None
     manifest['targetProject'] = str(hd.project)
+    manifest['hdCapabilities'] = hd.capabilities()
     return hd

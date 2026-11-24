@@ -80,6 +80,9 @@ def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[di
         if trs[3:] != [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0] or node.get('_skewX', 0) or node.get('_skewY', 0):
             raise ValueError(f'{name}: unsupported transform composition')
         children = node['_children']
+        siblings = {objects[r['__id__']]['_name'] for r in parent['_children'] if r['__id__'] != node_id}
+        if any(objects[r['__id__']]['_name'] in siblings for r in children):
+            raise ValueError(f'{name}: folding would create an ambiguous exported child path')
         position = parent['_children'].index({'__id__': node_id})
         parent['_children'][position:position + 1] = children
         for ref in children:

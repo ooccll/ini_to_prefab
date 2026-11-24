@@ -76,6 +76,17 @@ def verify_root_assets(data):
     assert not list(data.atlas.rglob('*'))
 
 
+def test_image_path_aliases_share_one_resource(hd_picture):
+    data = hd_picture
+    with data.ini.open('a', encoding='ascii') as ini:
+        ini.write('[Button]\n._WndType=WndButton\n._Parent=Panel\nWidth=24\nHeight=18\n'
+                  'Image=ui\\Image\\Screen\\Nested\\Background.png\nFrame=0\n')
+    result = publish(data)
+    assert result.ok, result.report
+    assert result.report['resourceCache']['rebuilt'] == 1
+    assert len(list(data.texture.rglob('*.png'))) == 1
+
+
 @pytest.mark.parametrize('atlas_relative', [Path(), Path('Login')])
 def test_automatic_hd_image_publishes_to_texture_and_keeps_nested_identity(hd_picture, atlas_relative):
     data = hd_picture
