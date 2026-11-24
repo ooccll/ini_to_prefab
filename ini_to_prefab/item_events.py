@@ -26,8 +26,7 @@ def add_item_button(builder, name, node_id, component_ids):
     if added:
         if types & {'cc.Label', 'cc.RichText'}:
             _move_text(builder, name, node_id, component_ids)
-        cid = builder._button(name, node_id, cfg)
-        builder.objects[cid].update(transition=0, **{'_N$transition': 0, '_N$target': None})
+        cid = builder._button(name, node_id, cfg, hit_only=True)
         component_ids.append(cid)
     binding = {'sourceEventID': mask, 'mouseMask': mask & MOUSE_EVENTS,
                'buttonAdded': added, 'businessCallbacksMigrated': False,

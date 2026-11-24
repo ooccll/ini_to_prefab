@@ -95,7 +95,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 生成报告及一键结果中的 `layoutRefresh` 比较序列化图与 `prefab_render` 刷新后的宽、高、X、Y，逐节点记录变化；固定尺寸不代表 Layout 不会重排子节点。隐藏分支标记 skipped，静态几何相同不代表游戏交互通过。发现变化保留候选并标记 needs_review；检查执行失败阻止一键发布。
 
-图片模式 1–4 映射为原生 Sprite Filled，按源 ImagePercent/AnimatePercent 设置裁切方向和比例；7/8/9 的翻转及 6 的弧度旋转只作用于内部 Sprite 渲染节点，源子节点与点击区域不跟随图片变换。按钮的绘制区域使用未裁切尺寸，避免对已裁切/变换的 paintRect 再处理一次。径向计时、模糊和过小九宫目标仍报告差异，不缩小共享边距来掩盖过小目标问题。
+图片模式 1–4 映射为原生 Sprite Filled，按源 ImagePercent/AnimatePercent 设置裁切方向和比例；7/8/9 的翻转及 6 的弧度旋转只作用于内部 Sprite 渲染节点，源子节点与点击区域不跟随图片变换。按钮的绘制区域使用未裁切尺寸，避免对已裁切/变换的 paintRect 再处理一次。普通图片的模式 16 可映射到 HD 实时背景模糊。径向计时、切片毛玻璃和过小九宫目标仍报告差异。窗口拖动热区和图片毛玻璃的转换条件见 [HD 工程属性映射](hd-native-mapping.md)。
 
 `EventID` 按 KGUI 位定义识别鼠标交互，包括仅悬停、移入移出、移动、区域检测及滚轮的控件；这些节点生成原生 `cc.Button`，关闭默认视觉过渡。缺省、零值和仅键盘事件不加按钮，已有 Button、Toggle 等交互组件不重复添加。交互文字的 Label 与描边、阴影保留在内部显示子节点，原节点保留名称、交互矩形和源子节点，避免目标导出器将它识别为 Button 后丢失文字。`visualBindings.itemEvents` 保存原掩码、映射和未实现位；Button 只提供基础交互，未严格复刻源事件过滤，也不自动迁移右键、双击、拖拽、滚轮或旧 Lua 回调。
 

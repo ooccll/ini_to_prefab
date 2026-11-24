@@ -14,6 +14,16 @@ HD 普通按钮在 `cc.Button` 上保存文字目标、四态字体及状态特�
 
 `SfxNormal`、`SfxMouseOver`、`SfxMouseDown`、`SfxDisable` 的值是 Handle 内的特效项名称。特效文件仍由原来生成的 `cc.SFX` 持有。按钮通过节点引用指定每个状态使用的特效。目标不明确或缺少特效资源路径时，该槽留空并记录原因。旧客户端进入未配置状态时可能继续显示上一个特效，游戏端对空槽的播放表现需实机核对。
 
+## 窗口拖动区域
+
+`WndFrame` 设置 `IsCustomDragable=1` 且热区宽高均大于零时，转换器生成名为 `<窗口名>__dragArea` 的直接子节点，重名时追加下划线。`DragAreaLeft`、`DragAreaTop` 是相对窗口左上角的偏移，`DragAreaWidth`、`DragAreaHeight` 是热区尺寸。例如 `NewPet` 的热区左距为 26，顶距为 0，尺寸为 1145 × 50，即使超过窗口右边缘也保留原值。
+
+热区使用无贴图、无点击过渡的 `cc.Button`，排在窗口已有子节点下层，使重叠的关闭按钮等控件优先接收点击。HD 的 `cc.ButtonExt` 开启 `swallowTouches`，关闭热区自身的 `freedrag`。截至 SVN `r5543`，导出器没有指定拖动目标的字段。窗口 Lua 可用已有的 `UIHelper.BindFreeDrag` 接收按钮事件并移动脚本的 `_rootNode`。报告的 `visualBindings.<窗口名>.frameDrag.areaNode` 给出实际按钮名，`frame_drag_target_unavailable` 表示整窗拖动仍待绑定。
+
+## 图片的普通毛玻璃
+
+旧 `Image` 的 `ImageType=16` 对应 HD `cc.SpriteExt` 的「实时背景模糊」。目标工程支持该字段并且图片帧已解析时，转换器在实际绘制贴图的 Sprite 节点上设置 `bBackgroundBlur=true`。HD 先模糊场景和下层 UI，再按贴图透明度合成玻璃区域，半透明部分显示模糊后的背景。旧版分块 UITex 在类型 16 下走普通绘制，转换器也只为非分块图片开启模糊。目标缺少能力、帧为空或无法确认 UITex 类型时，报告在 `sprite_mode_partial` 中给出原因。类型 17–19 的九宫和三宫毛玻璃仍按切片处理。
+
 ## 勾选框
 
 `WndCheckBox` 使用 `cc.Toggle` 保存未勾选、已勾选两套常态、悬停、按下和禁用贴图。底图由单独的 Sprite 子节点承载，使导出器能把控件识别为 Toggle，同时保留原点击矩形。只有八个状态均有可解析的 SpriteFrame 时才启用八态切换。INI 中省略的组使用 UITex 的第 0 组。多帧组使用首帧并报告；独立的禁用悬停图与禁用图不同时也会报告。勾选框初始显示帧单独根据勾选及禁用状态选择。

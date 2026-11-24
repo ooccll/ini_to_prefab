@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import copy
+import hashlib
 import math
 import os
 import plistlib
 import re
 import shutil
+import struct
 import subprocess
 import uuid
 from collections import OrderedDict, defaultdict
@@ -151,6 +153,7 @@ class AtlasResolver:
         self.report = report
         self.frames: dict[tuple[str, int], dict[str, Any]] = {}
         self.empty_frames: dict[str, set[int]] = {}
+        self.diced_sources: dict[str, bool | None] = {}
         self.image_records = {image_key(record['rawPath']): record
                               for record in (options.visual_assets or {}).get('images', {}).values()
                               if record.get('rawPath')}
@@ -168,6 +171,27 @@ class AtlasResolver:
                          if f['width'] == 0 or f['height'] == 0] if source.is_file() and source.suffix.lower() == '.uitex' else []
             self.empty_frames[key] = set(empty)
         return frame in self.empty_frames[key]
+
+    def source_uitex_is_diced(self, image: str) -> bool | None:
+        key = image_key(image)
+        if key in self.diced_sources:
+            return self.diced_sources[key]
+        source = _source_uitex(self.options.client_root, image)
+        diced = None
+        if source.is_file():
+            raw = source.read_bytes()
+            self.report.setdefault('resourceInputs', {})[str(source)] = hashlib.sha256(raw).hexdigest()
+            if len(raw) >= 88:
+                flag, _, _, frame_count = struct.unpack_from('<4I', raw)
+                version = flag >> 16
+                frame_table_end = 88 + 20 * frame_count
+                if (flag & 0xFFFF) == 0x4955 and 0 < frame_count and frame_table_end <= len(raw):
+                    if version < 2:
+                        diced = False
+                    elif version == 2 and frame_table_end + 4 <= len(raw):
+                        diced = struct.unpack_from('<i', raw, frame_table_end)[0] != 0
+        self.diced_sources[key] = diced
+        return diced
 
     def resolve(self, image: str, frame: int, image_type: int = 0) -> dict[str, Any] | None:
         if self.is_empty_frame(image, frame):
@@ -515,9 +539,7 @@ class PrefabBuilder:
             if record and resource.get("kind")=="icon" and resource.get("status")=="resolved":
                 sprite_cfg=dict(cfg,Image=record["rawPath"],Frame=str(resource["selectedFrame"]))
         if typ in {"Image", "Animate", "WndButton", "WndCheckBox"} or (typ=="Box" and sprite_cfg is not cfg):
-            sprite = self._sprite(name, node_id, sprite_cfg)
-            if sprite is not None:
-                component_ids.append(sprite)
+            component_ids.extend(self._sprite(name, node_id, sprite_cfg))
         if typ == "WndButton":
             component_ids.append(self._button(name, node_id, cfg))
         elif typ in {"WndCheckBox", "WndPage"}:
@@ -576,7 +598,7 @@ class PrefabBuilder:
             return None
         return self.resolver.resolve(image, frame, image_type) if image_type else self.resolver.resolve(image, frame)
 
-    def _sprite(self, name: str, node_id: int, cfg: dict[str, str]) -> int | None:
+    def _sprite(self, name: str, node_id: int, cfg: dict[str, str]) -> list[int]:
         image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
         capabilities = self.visual_assets.get('hdCapabilities', {})
         hd_toggle = (cfg.get('._WndType') == 'WndCheckBox' and
@@ -587,10 +609,12 @@ class PrefabBuilder:
                           (capabilities.get('buttonFonts') or capabilities.get('buttonSfx')))
         separate_control_sprite = hd_toggle or hd_button_root
         if separate_control_sprite and not image:
-            return None
+            return []
         fact=self.visual_facts["nodes"].get(name,{}) if self.visual_facts else {}
         resource=fact.get("resource",{})
         image_type=_int(str(resource.get("imageType",cfg.get("ImageType","0"))))
+        if image_type == 16 and cfg.get('._WndType') == 'Image' and 'Frame' not in cfg:
+            frame = 0  # KItemImageData defaults to frame 0.
         states=self._visual_states(name,cfg)
         if states.get("normal"):frame=states["normal"][0]["frame_index"]
         if cfg.get("._WndType") == "Animate":
@@ -600,6 +624,19 @@ class PrefabBuilder:
             if resource.get('frameKnown') and resource.get('selectedFrame') is not None:
                 frame = int(resource['selectedFrame'])
         data = self._resolve_frame(name,image,frame,image_type) if image and frame>=0 else None
+        native_blur = False
+        separate_blur_sprite = False
+        if image_type == 16:
+            reason = self._background_blur_fallback(cfg, data, capabilities)
+            if reason:
+                self.report['warnings'].append({'code': 'sprite_mode_partial', 'node': name,
+                                                'imageType': image_type, 'reason': reason})
+            else:
+                native_blur = True
+                # The exporter serializes a node with a button as a Button.
+                # Give an interactive Image its own Sprite render node.
+                from .item_events import MOUSE_EVENTS, event_mask
+                separate_blur_sprite = bool(event_mask(cfg.get('EventID')) & MOUSE_EVENTS)
         owner_id=node_id
         # A distinct background paint rectangle needs an internal renderer, while the original node keeps the hit rectangle.
         paint=resource.get("stablePaintRect");fact_rect=self.layout_facts["nodes"].get(name,{}).get("rect") if self.layout_facts else None
@@ -614,7 +651,8 @@ class PrefabBuilder:
             current = ancestor.get('._Parent')
         # Filled/rotated paint bounds have already been cropped/transformed by
         # the source renderer. Reconstruct their uncropped drawing rectangle.
-        if image_type in {1,2,3,4,6,7,8,9} or transformed or (separate_control_sprite and not (paint and fact_rect)):
+        if (image_type in {1,2,3,4,6,7,8,9} or transformed or separate_blur_sprite or
+                (separate_control_sprite and not (paint and fact_rect))):
             w,h = self.objects[node_id]['_contentSize']['width'], self.objects[node_id]['_contentSize']['height']
             base = fact_rect or {'x':0, 'y':0, 'w':w, 'h':h}
             paint = dict(base)
@@ -623,7 +661,8 @@ class PrefabBuilder:
                     w=_num(cfg.get('ImageWidth')) if _num(cfg.get('ImageWidth'))>0 else w,
                     h=_num(cfg.get('ImageHeight')) if _num(cfg.get('ImageHeight'))>0 else h)
             fact_rect = base
-        if separate_control_sprite or image_only_transform or (paint and fact_rect and paint!=fact_rect and cfg.get("._WndType") in {"WndButton","WndCheckBox"}):
+        if (separate_control_sprite or separate_blur_sprite or image_only_transform or
+                (paint and fact_rect and paint!=fact_rect and cfg.get("._WndType") in {"WndButton","WndCheckBox"})):
             child=copy.deepcopy(self.objects[node_id]);child["_name"]=name+"__background"
             while child["_name"] in self.sections:
                 child["_name"] += "_"
@@ -655,7 +694,7 @@ class PrefabBuilder:
             percent=max(0,min(1,_num(cfg.get('AnimatePercent',cfg.get('ImagePercent')),1)))
             obj.update(_type=3,_fillType=0 if image_type in {1,2} else 1,
                        _fillStart=1-percent if image_type in {2,3} else 0,_fillRange=percent)
-        if image_type in {5,13,14,15,16,17,18,19} or image_type not in range(20):
+        if image_type in {5,13,14,15,17,18,19} or image_type not in range(20):
             self.report['warnings'].append({'code':'sprite_mode_partial','node':name,'imageType':image_type,
                 'reason':'Radial timer/blur or unknown mode has no verified equivalent native configuration'})
         if data and image_type in {10,11,12,17,18,19}:
@@ -665,11 +704,52 @@ class PrefabBuilder:
             if size['width']<l+r or size['height']<t+b:
                 self.report['warnings'].append({'code':'nine_slice_small_target_review','node':name,
                     'reason':'Target smaller than fixed slice borders; Cocos and KGUI corner compression can differ'})
-        component_id=self.add(obj)
+        component_ids = [self.add(obj)]
+        if native_blur:
+            component_ids.append(self.add({
+                '__type__': 'cc.SpriteExt', '_name': '', '_objFlags': 0, 'node': {'__id__': owner_id},
+                '_enabled': True, 'sync': False, 'flippedX': False, 'flippedY': False,
+                'bBackgroundBlur': True, '_id': '',
+            }))
+            self.visual_bindings.setdefault(name, {})['backgroundBlur'] = {
+                'imageType': image_type, 'targetNode': self.objects[owner_id]['_name'], 'enabled': True,
+            }
+            limitations = []
+            if _int(cfg.get('Gray')):
+                limitations.append('Gray grayscale rendering')
+            if _int(cfg.get('CommonAlpha')):
+                limitations.append('CommonAlpha global opacity')
+            if separate_blur_sprite and cfg.get('StretchAnchorDst'):
+                limitations.append('render child stretch after initial HD Widget alignment')
+            if limitations:
+                self.report['warnings'].append({
+                    'code': 'sprite_mode_partial', 'node': name, 'imageType': image_type,
+                    'reason': 'Background blur is mapped with the listed source behavior differences',
+                    'limitations': limitations,
+                })
+        if separate_blur_sprite:
+            component_ids.append(self._content_widget(
+                name, owner_id, name, {'Width': paint['w'], 'Height': paint['h']}))
         if owner_id!=node_id:
-            self.objects[owner_id]["_components"].append({"__id__":component_id})
-            return None
-        return component_id
+            self.objects[owner_id]["_components"].extend({"__id__": cid} for cid in component_ids)
+            return []
+        return component_ids
+
+    def _background_blur_fallback(self, cfg: dict[str, str], data: dict | None, capabilities: dict) -> str | None:
+        if cfg.get('._WndType') != 'Image':
+            return 'ImageType=16 is only verified for KGUI Image items'
+        if not capabilities.get('spriteBackgroundBlur'):
+            return 'Target SpriteExt or exporter does not support realtime background blur'
+        if not data:
+            return 'Background blur requires a resolved, nonempty SpriteFrame'
+        image = cfg.get('Image', '')
+        if Path(image).suffix.casefold() == '.uitex':
+            diced = self.resolver.source_uitex_is_diced(image)
+            if diced is None:
+                return 'Source UITex drawing mode could not be verified'
+            if diced:
+                return 'Source UITex is diced and KGUI draws type 16 without blur'
+        return None
 
     def _label(self, name: str, node_id: int, cfg: dict[str, str], *, use_visual=True) -> int:
         font_size, text_color = self._text_style(cfg)
@@ -814,17 +894,20 @@ class PrefabBuilder:
                 states[target] = states[key]
         return states
 
-    def _button(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
+    def _button(self, name: str, node_id: int, cfg: dict[str, str], *, hit_only=False) -> int:
+        transition = 0 if hit_only else 2
+        target = None if hit_only else {"__id__": self.sprite_targets.get(name, node_id)}
         component_id=self.add({"__type__": "cc.Button", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
                          "_enabled": True, "_normalMaterial": None, "_grayMaterial": None, "duration": 0.1,
                          "zoomScale": 1, "clickEvents": [], "_N$interactable": self._interactable(name, cfg, "ButtonDisable"),
-                         "_N$enableAutoGrayEffect": False, "_N$transition": 2, "transition": 2,
+                         "_N$enableAutoGrayEffect": False, "_N$transition": transition, "transition": transition,
                          "_N$normalColor": _color(230, 230, 230), "_N$pressedColor": _color(200, 200, 200),
                          "_N$hoverColor": _color(255, 255, 255), "_N$disabledColor": _color(120, 120, 120, 200),
                          "_N$normalSprite": None, "_N$pressedSprite": None, "pressedSprite": None,
                          "_N$hoverSprite": None, "hoverSprite": None, "_N$disabledSprite": None,
-                         "_N$target": {"__id__": self.sprite_targets.get(name,node_id)}, "_id": ""})
-        self._apply_button_visual(name,cfg,component_id)
+                         "_N$target": target, "_id": ""})
+        if not hit_only:
+            self._apply_button_visual(name, cfg, component_id)
         return component_id
 
     def _interactable(self, name: str, cfg: dict, key: str) -> bool:
@@ -953,7 +1036,8 @@ class PrefabBuilder:
             child_object_ids.append(cid)
             child_ids[child_name] = cid
             if child_name == "BACKGROUND_SPRITE":
-                comp = self._sprite(name, cid, {"Image": cfg.get("Image", ""), "Frame": cfg.get("Frame", "-1"), "ImageType": "10"})
+                components = self._sprite(name, cid, {"Image": cfg.get("Image", ""), "Frame": cfg.get("Frame", "-1"), "ImageType": "10"})
+                comp = components[0] if components else None
             else:
                 label_cfg = dict(cfg)
                 label_cfg.update(OrgText='1', **{'$Text': '\u25cf' * len(text) if _bool(cfg.get('Password')) else text})
@@ -963,8 +1047,9 @@ class PrefabBuilder:
                         'VAlign':cfg.get('PlaceholderVAlign','1')})
                     child['_opacity']=_int(cfg.get('PlaceholderAlpha'),255)
                 comp = self._label(name, cid, label_cfg, use_visual=False)
+                components = [comp]
             label_ids[child_name] = comp
-            child["_components"] = ([{"__id__": comp}] if comp is not None else [])+[{"__id__":i} for i in self.text_effect_ids.get(cid,[])]
+            child["_components"] = [{"__id__": i} for i in components + self.text_effect_ids.get(cid, [])]
             pref = self.add({"__type__": "cc.PrefabInfo", "root": {"__id__": 1}, "asset": {"__id__": 0},
                              "fileId": _file_id(), "sync": False})
             child["_prefab"] = {"__id__": pref}
@@ -1314,6 +1399,8 @@ class PrefabBuilder:
         bind_control_fonts(self)
         bind_control_sfx(self)
         bind_toggle_images(self)
+        from .frame_drag import add_frame_drag_areas
+        add_frame_drag_areas(self)
         self._report_native_limits()
         return self.objects
 

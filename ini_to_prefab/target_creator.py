@@ -55,8 +55,20 @@ class HdCreator:
 
     def capabilities(self):
         components = self.engine / 'cocos2d/core/components'
-        parser = self.project / 'packages/creator-luacpp-support/core/parser'
+        exporter = self.project / 'packages/creator-luacpp-support'
+        parser = exporter / 'core/parser'
         return {
+            'spriteBackgroundBlur': self.supports({
+                components / 'CCSpriteExt.js': ("name: 'cc.SpriteExt'", 'bBackgroundBlur:'),
+                parser / 'Sprite.js': ("'cc.SpriteExt'",
+                                        "add_property_bool('bBackgroundBlur', 'bBackgroundBlur', extComp)"),
+                exporter / 'CreatorReader.fbs': ('bBackgroundBlur:bool = false;',),
+            }),
+            'buttonTouch': self.supports({
+                components / 'CCButtonExt.js': ('freedrag:', 'swallowTouches:', 'touchDownHideTips:', 'clickSound:'),
+                parser / 'Button.js': ('buttonExt.freedrag', 'buttonExt.swallowTouches',
+                                       'buttonExt.touchDownHideTips', 'buttonExt.clickSound'),
+            }),
             'buttonFonts': self.supports({
                 components / 'CCButton.js': ('labelTransTarget:', 'normalFontSchemeId:', '_labelTextColor_normal:'),
                 parser / 'Button.js': ('buttonStates(label,', 'label.labelTransTarget', 'transObjectInfo.fontSchemes'),

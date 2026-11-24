@@ -112,7 +112,7 @@ def _check_control_owner(builder, name, toggle):
         parent_name = parent.get('._Parent')
 
 
-def _toggle_extension(builder, owner_id):
+def button_extension(builder, owner_id):
     existing = next((c for c in _components(builder, owner_id) if c['__type__'] == 'cc.ButtonExt'), None)
     if existing:
         return existing
@@ -120,7 +120,7 @@ def _toggle_extension(builder, owner_id):
         '__type__': 'cc.ButtonExt', '_name': '', '_objFlags': 0, '_id': '',
         '_enabled': True, 'node': {'__id__': owner_id}, 'stateSFXEnabled': False,
         'freedrag': False, 'swallowTouches': True, 'touchDownHideTips': True,
-        # Preserve the ordinary unconfigured Toggle's silent click on editor re-save.
+        # Preserve silent clicks on editor re-save.
         'multiTouch': False, 'clickInterval': .3, 'clickSound': '', 'spriteTransTarget': None,
     }
     builder.objects[owner_id]['_components'].append({'__id__': builder.add(extension)})
@@ -171,7 +171,7 @@ def bind_control_fonts(builder):
             binding['reason'] = str(exc)
             builder.report['warnings'].append({'code': f'hd_{title.lower()}_fonts_static', 'node': name, **binding})
             continue
-        state_owner = _toggle_extension(builder, owner_id) if toggle else host[0]
+        state_owner = button_extension(builder, owner_id) if toggle else host[0]
         state_owner.update(ids, labelTransTarget={'__id__': target_id})
         targets[target_id] = owner_id
         schemes = catalog['schemes']
