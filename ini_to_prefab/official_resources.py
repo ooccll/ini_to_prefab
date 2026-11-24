@@ -11,7 +11,7 @@ import sys
 
 from .atlas import asset_file, frame_catalog, png_size, validate_ktx
 from .toolkit import sha256
-from .workspace import scratch_directory, ascii_path
+from .workspace import scratch_directory, ascii_path, filesystem_path
 
 
 def script_path(client: Path, name: str) -> Path:
@@ -103,7 +103,8 @@ def convert_atlas(source: Path, client: Path, work: Path | None, *, catalog=None
     mapping = frame_mapping(packed['frames'], entries, require_explicit=True)
     if {key[0] for key in mapping.values()} != valid:
         raise ValueError(f'正式图集缺少有效帧或帧号越界: {source}\n{log}')
-    cuts = sorted((base.parent / (base.name + '_slices') / base.name).glob('*.png'))
+    cut_directory = base.parent / (base.name + '_slices') / base.name
+    cuts = sorted(cut_directory / p.name for p in filesystem_path(cut_directory, descendants=True).glob('*.png'))
     if {p.name for p in cuts} != set(packed['frames']):
         raise ValueError(f'正式图集散图不完整: {source}')
     return {'empty': False, 'base': base, 'packed': packed, 'entries': entries, 'cuts': cuts, 'log': log}

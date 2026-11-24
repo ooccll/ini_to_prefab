@@ -11,8 +11,10 @@ from ini_to_prefab import official_resources as official, single_image, toolkit,
 from ini_to_prefab.atlas import asset_file, check_texture_links
 from ini_to_prefab.core import AtlasResolver, ConversionOptions, PrefabBuilder, prepare_atlases
 from ini_to_prefab.creator_atlas import IdentityStore
+from ini_to_prefab.planning import check_snapshot
 from ini_to_prefab.publication import Publication
 from ini_to_prefab.toolkit import read_json, write_json, sha256
+from ini_to_prefab.workspace import filesystem_path, safe_remove_task
 
 OFFICIAL = Path('G:/HD/sword3-products/tools/CocosCreator/project/Tools/TexUnpacker/TexUnpackerCode')
 
@@ -271,3 +273,34 @@ def test_many_frames_in_long_ascii_work_path_use_short_converter_output(installe
     assert set(converted['packed']['frames']) == {f'Panel_Frames_{i}.png' for i in range(300)}
     # The real files outlive the mapping; no ephemeral drive may escape to callers.
     assert converted['base'].is_relative_to(work)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows path length limit')
+def test_visual_copies_and_cleans_long_official_cut_paths(installed, tmp_path, monkeypatch):
+    atlas_name = 'LongSourceFrameName' * 2
+    source = make_uitex(installed, f'Panel/{atlas_name}')
+    # Keep the packed atlas path short and push the nested source cuts past MAX_PATH.
+    work = tmp_path / ('x' * max(1, 145 - len(str(tmp_path)) - 1))
+    monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
+    audit = {
+        'sections': {'Image': {'._WndType': 'Image', 'Image': source.relative_to(installed).as_posix(), 'Frame': '0'}},
+        'visual': {'nodes': {}},
+    }
+
+    assets = work / 'staged_project_directory' / 'assets'
+    manifest = visual.prepare_visual_assets([audit], installed, tmp_path / 'existing', assets,
+                                            work_root=work, state_root=tmp_path / 'state/atlases')
+    assert not manifest['unknowns']
+    io_work = filesystem_path(work, descendants=True)
+    originals = {cut.name: cut for cut in io_work.glob('official_*/Panel/*_slices/*/*.png')}
+    assert len(originals) == len(manifest['sourceFrames']) == 2
+    check_snapshot(manifest['outputs'])
+    for entry in manifest['sourceFrames']:
+        staged = Path(entry['path'])
+        original = originals[staged.name]
+        assert len(str(work / original.relative_to(io_work))) > 260
+        assert len(str(staged)) > 260
+        assert filesystem_path(staged).read_bytes() == original.read_bytes()
+
+    safe_remove_task(work, tmp_path)
+    assert not work.exists()

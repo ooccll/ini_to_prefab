@@ -11,6 +11,21 @@ from pathlib import Path
 from .toolkit import PROJECT_ROOT
 
 
+def filesystem_path(path: Path, *, descendants=False) -> Path:
+    """Use Windows extended paths for long file names or a whole directory walk."""
+    if os.name != 'nt':
+        return path
+    absolute = os.path.abspath(path)
+    if absolute.startswith(('\\\\?\\', '\\\\.\\')):
+        return Path(absolute)
+    # Directory creation also needs room for an 8.3 name below MAX_PATH.
+    if not descendants and len(absolute.encode('utf-16-le', errors='surrogatepass')) // 2 < 248:
+        return path
+    if absolute.startswith('\\\\'):
+        return Path('\\\\?\\UNC\\' + absolute[2:])
+    return Path('\\\\?\\' + absolute)
+
+
 def scratch_directory(parent: Path | None = None, prefix='work_') -> Path:
     parent = Path(parent) if parent else PROJECT_ROOT / 'temp'
     parent.mkdir(parents=True, exist_ok=True)
@@ -19,8 +34,10 @@ def scratch_directory(parent: Path | None = None, prefix='work_') -> Path:
 
 def safe_remove_task(path: Path, root: Path) -> None:
     """Only delete a real child of the owned root, never traverse reparse points."""
-    path, root = Path(path).absolute(), Path(root).resolve()
-    if path.is_symlink() or path.is_junction() or path.resolve() == root or not path.resolve().is_relative_to(root):
+    path = filesystem_path(Path(path).absolute(), descendants=True)
+    root = filesystem_path(Path(root), descendants=True).resolve()
+    resolved = path.resolve()
+    if path.is_symlink() or path.is_junction() or resolved == root or not resolved.is_relative_to(root):
         raise ValueError(f'unsafe cleanup target: {path}')
     # Refuse rather than rely on platform-dependent junction traversal semantics.
     for folder, dirs, files in os.walk(path, followlinks=False):

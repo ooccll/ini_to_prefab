@@ -11,6 +11,7 @@ from pathlib import Path
 from .toolkit import call_json,read_json,sha256,tool,write_json
 from .atlas import publish_atlas, asset_file, SUFFIXES
 from .default_paths import DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_FONT_ROOT, texture_root_for_atlas
+from .workspace import filesystem_path
 
 
 BACKGROUND_BLUR_TYPES = {16, 17, 18, 19}
@@ -346,23 +347,25 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             converted = convert_atlas(source, client, work_root or assets_root.parent, catalog=catalog)
             cuts = converted['cuts']
             manifest['warnings'].extend(report_warnings(converted['log'], source))
-        cut_directory.mkdir(parents=True, exist_ok=True)
+        filesystem_path(cut_directory).mkdir(parents=True, exist_ok=True)
         staged_cuts = []
         for cut in cuts:
             target = cut_directory / cut.name
+            staged = filesystem_path(target)
             if cut.resolve() != target.resolve():
-                shutil.copy2(cut, target)
-            if cut.name in cut_digests and sha256(target) != cut_digests[cut.name]:
+                shutil.copy2(filesystem_path(cut), staged)
+            staged_hash = sha256(staged)
+            if cut.name in cut_digests and staged_hash != cut_digests[cut.name]:
                 raise RuntimeError(f'Atlas source cut changed during preparation: {cut}')
             final = final_cuts / cut.name
             if publication:
                 if publication.watch(final) != cut_baseline.get(cut.name):
                     raise RuntimeError(f'Atlas source cut changed during preparation: {final}')
                 publication.add_lock(final)
-                publication.add(target, final)
-            manifest['sourceFrames'].append({'path': str(target), 'target': str(final), 'sha256': sha256(target)})
-            manifest['outputs'].append({'path': str(target), 'sha256': sha256(target)})
-            staged_cuts.append(target)
+                publication.add(staged, final)
+            manifest['sourceFrames'].append({'path': str(target), 'target': str(final), 'sha256': staged_hash})
+            manifest['outputs'].append({'path': str(target), 'sha256': staged_hash})
+            staged_cuts.append(staged)
         plist = plistlib.loads(paths[2].read_bytes())
         meta = read_json(paths[3])
         from .frame_mapping import frame_mapping, text_dependency

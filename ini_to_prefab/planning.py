@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .toolkit import call_json, sha256, verify_tools
 from .report_io import ReportStore, write_report
+from .workspace import filesystem_path
 
 
 # Only components already present in the target Cocos project may be generated.
@@ -212,7 +213,7 @@ def symbolic_plan(objects: list[dict], identity: str) -> dict:
 
 def check_snapshot(snapshot: list[dict]) -> None:
     for record in snapshot:
-        path = Path(record['path'])
+        path = filesystem_path(Path(record['path']))
         if record.get('absent') is True:
             if path.exists() or path.is_symlink():
                 raise ValueError(f'input appeared since plan/audit: {path}')
