@@ -8,6 +8,7 @@ import plistlib
 import shutil
 import struct
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 
 from .toolkit import read_json
@@ -246,10 +247,12 @@ def check_texture_links(base: Path) -> dict:
 
 
 def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Path,
-                  client: Path, *, prepared_ktx: Path | None = None, work_root: Path | None = None,
+                  client: Path | None, *, prepared_ktx: Path | None = None, work_root: Path | None = None,
                   asset_metas: dict | None = None, existing_json: Path | None = None,
                   prepared_entries: list | None = None) -> list[Path]:
     """Stage and validate a complete bundle; never modify the source or overwrite targets."""
+    if prepared_ktx is None and client is None:
+        raise ValueError('需要已生成的 KTX 或客户端目录')
     targets = [asset_file(dest, suffix) for suffix in SUFFIXES]
     for target in targets:
         if target.exists():
@@ -262,7 +265,7 @@ def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Pat
         packed.setdefault("metadata", {})[field] = dest.name + ".png"
     from .workspace import scratch_directory, ascii_path
     scratch = scratch_directory(work_root, "atlas_")
-    with ascii_path(scratch) as folder:
+    with (ascii_path(scratch) if prepared_ktx is None else nullcontext(scratch)) as folder:
         stage = Path(folder)
         base = stage / dest.name
         shutil.copy2(png, asset_file(base, ".png"))
