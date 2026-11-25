@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from posixpath import splitext
 import struct
 import subprocess
 
@@ -68,7 +69,7 @@ def _frame_names(source: Path, frame_count: int, prefix: str, warn) -> dict[int,
     hints = {}
     table = source.with_suffix('.txt')
     try:
-        lines = table.read_text(encoding='gbk', errors='replace').splitlines()
+        lines = table.read_text(encoding='gbk', errors='replace').split('\n')
     except FileNotFoundError:
         lines = []
     except OSError as exc:
@@ -76,18 +77,14 @@ def _frame_names(source: Path, frame_count: int, prefix: str, warn) -> dict[int,
         lines = []
     for line in lines:
         columns = line.split('\t')
-        if len(columns) < 6 or not columns[5].strip():
+        if len(columns) < 6 or not columns[5].strip(' '):
             continue
         try:
             index = int(columns[0])
         except ValueError:
             continue
-        stem = Path(columns[5].strip().replace('\\', '/')).stem
-        hint = ''.join(lazy_pinyin(stem))
-        safe_hint = ''.join('_' if char in '<>:"/\\|?*' or ord(char) < 32 else char for char in hint)
-        if safe_hint != hint:
-            warn(f'第 {index} 帧的图素名含文件名非法字符，改用 {safe_hint}')
-        hints[index] = safe_hint
+        filename = columns[5].strip(' ').replace('\\', '/').rsplit('/', 1)[-1]
+        hints[index] = ''.join(lazy_pinyin(splitext(filename)[0]))
 
     names = {}
     used = set()
@@ -96,16 +93,16 @@ def _frame_names(source: Path, frame_count: int, prefix: str, warn) -> dict[int,
     for index in range(frame_count):
         stem = f'{prefix}_{hints.get(index) or index}'
         name = stem + '.png'
-        if name.casefold() in used:
+        if name in used:
             stem += f'_{index}'
             name = stem + '.png'
             # A source file may already have the same numeric suffix.
             suffix = 1
-            while name.casefold() in used:
+            while name in used:
                 name = f'{stem}_{suffix}.png'
                 suffix += 1
             warn(f'第 {index} 帧的图素名重复，改为 {name}')
-        used.add(name.casefold())
+        used.add(name)
         names[index] = name
     return names
 
@@ -205,6 +202,17 @@ def pack_uitex(source: Path, source_root: Path, work: Path, *, warn) -> dict:
 
     prefix = '_'.join(source.relative_to(source_root).with_suffix('').parts)
     names = _frame_names(source, len(details['frames']), prefix, warn)
+    active_names = {}
+    for index in frames:
+        name = names[index]
+        if any(char in '<>:"/\\|?*' or ord(char) < 32 for char in name):
+            raise ValueError(f'第 {index} 帧的图素文件名含 Windows 非法字符：{name!r}')
+        key = PureWindowsPath(name)
+        if key in active_names:
+            previous = active_names[key]
+            raise ValueError(f'第 {previous} 帧 {names[previous]!r} 和第 {index} 帧 {name!r} '
+                             '仅大小写不同，无法同时保存')
+        active_names[key] = index
     positions, size = _layout(list(dict.fromkeys(frames.values())), warn)
     sheet = Image.new('RGBA', size)
     for (x, y, w, h), (left, top) in positions.items():
@@ -218,7 +226,11 @@ def pack_uitex(source: Path, source_root: Path, work: Path, *, warn) -> dict:
         name = names[index]
         x, y, w, h = frame
         cut = cut_directory / name
-        original.crop((x, y, x + w, y + h)).save(filesystem_path(cut))
+        try:
+            with filesystem_path(cut).open('xb') as output:
+                original.crop((x, y, x + w, y + h)).save(output, format='PNG')
+        except FileExistsError as exc:
+            raise ValueError(f'第 {index} 帧 {name!r} 与 {filesystem_path(cut).resolve().name!r} 共用同一文件路径') from exc
         cuts.append(cut)
         left, top = positions[frame]
         packed_frames[name] = {

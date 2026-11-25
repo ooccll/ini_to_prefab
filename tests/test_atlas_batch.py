@@ -1,3 +1,7 @@
+import os
+import plistlib
+import struct
+
 import pytest
 from PIL import Image
 
@@ -5,6 +9,14 @@ from ini_to_prefab import atlas_batch as batch
 from ini_to_prefab.atlas import SUFFIXES, asset_file
 from ini_to_prefab.publication import Publication, digest
 from ini_to_prefab.toolkit import write_json
+
+
+def _make_atlas(source, widths):
+    atlas = source / 'Frames.UITex'
+    header = struct.pack('<6I32s32s', 0x14955, 4, 4, len(widths), 0, 0, b'Frames.Tga', b'')
+    atlas.write_bytes(header + b''.join(struct.pack('<5i', 0, 0, 0, width, 2) for width in widths))
+    Image.new('RGBA', (4, 4), (50, 100, 150, 190)).save(source / 'Frames.Tga')
+    return atlas
 
 
 def test_batch_continues_and_mirrors_only_selected_tree(tmp_path, monkeypatch):
@@ -115,8 +127,6 @@ def test_selected_directory_routes_standalone_images(tmp_path, atlas, texture, k
 
 
 def test_companions_are_excluded_before_routing_same_named_atlas_and_image(tmp_path, monkeypatch):
-    import struct
-
     source = tmp_path / 'source'
     source.mkdir()
     atlas = source / 'Panel.UITex'
@@ -163,16 +173,10 @@ def test_rescan_excludes_output_directories(tmp_path):
     'JX3Native/ui/UIAtlas', 'Tools/CocosCreator/project_hd/assets/UIAtlas',
 ])
 def test_hd_atlas_publishes_frames_alongside_creator_assets(tmp_path, atlas_directory):
-    import plistlib
-    import struct
-
     client = tmp_path / 'JX3Client'
     source = tmp_path / 'client/ui/Image/Panel'
     source.mkdir(parents=True)
-    atlas = source / 'Frames.UITex'
-    header = struct.pack('<6I32s32s', 0x14955, 4, 4, 2, 0, 0, b'Frames.Tga', b'')
-    atlas.write_bytes(header + struct.pack('<10i', 0, 0, 0, 3, 2, 0, 0, 0, 0, 0))
-    Image.new('RGBA', (4, 4), (50, 100, 150, 190)).save(source / 'Frames.Tga')
+    _make_atlas(source, (3, 0))
     Image.new('RGB', (2, 2), 'red').save(source / 'Standalone.jpg')
     target = client / atlas_directory / 'Event'
     cut_directory = client / 'Tools/CocosCreator/project_hd/UIAtlas/Event/Panel/Frames'
@@ -193,3 +197,74 @@ def test_hd_atlas_publishes_frames_alongside_creator_assets(tmp_path, atlas_dire
             assert frame.getpixel((0, 0)) == (50, 100, 150, 190)
         assert unrelated_png.read_bytes() == manual_cut
         assert (target.parent.with_name('Texture') / 'Event/Panel/Standalone.png').is_file()
+
+
+@pytest.mark.parametrize('first,second,error', [
+    ('Icon', 'icon', "第 0 帧 'Frames_Icon.png' 和第 1 帧 'Frames_icon.png' 仅大小写不同"),
+    ('X:icon', 'arrow', 'Windows 非法字符'),
+    ('bad\x0bname', 'arrow', 'Windows 非法字符'),
+])
+def test_unrepresentable_frame_names_fail_without_renaming_or_modifying_outputs(tmp_path, first, second, error):
+    source = tmp_path / 'source'
+    source.mkdir()
+    atlas = _make_atlas(source, (2, 3))
+    target = tmp_path / 'out'
+    assert batch.convert_directory(source, target) == batch.BatchResult(1, 0, 0)
+    prior = {path: path.read_bytes() for path in target.rglob('*') if path.is_file()}
+
+    atlas.with_suffix('.txt').write_text(f'0\t0\t0\t2\t2\t{first}.tga\n1\t0\t0\t3\t2\t{second}.tga\n', encoding='gbk')
+    Image.new('RGBA', (2, 2)).save(source / 'image.png')
+    log = []
+    assert batch.convert_directory(source, target, progress=log.append) == batch.BatchResult(1, 0, 1)
+    assert any(error in line for line in log)
+    assert {path: path.read_bytes() for path in target.rglob('*') if path.is_file()
+            and not path.is_relative_to(target / 'Texture')} == prior
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires case-insensitive Windows file replacement')
+def test_overwrite_and_rollback_existing_cut_with_different_case(tmp_path, monkeypatch):
+    source = tmp_path / 'source'
+    source.mkdir()
+    atlas = _make_atlas(source, (0, 2))
+    atlas.with_suffix('.txt').write_text('0\t0\t0\t0\t2\tIcon.tga\n1\t0\t0\t2\t2\ticon.tga\n', encoding='gbk')
+    target = tmp_path / 'out'
+    cut_directory = target / 'Slices/Frames'
+    assert batch.convert_directory(source, target) == batch.BatchResult(1, 0, 0)
+    cut = cut_directory / 'Frames_icon.png'
+    content = cut.read_bytes()
+    assert [p.name for p in cut_directory.iterdir()] == [cut.name]
+    previous = cut.with_name('Frames_ICON.png')
+    cut.rename(cut.with_name('tmp.png')).rename(previous)
+
+    def reject_after_replacement(_):
+        assert [p.name for p in cut_directory.iterdir()] == [cut.name]
+        raise ValueError('validation failed')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(batch, 'check_texture_links', reject_after_replacement)
+        log = []
+        assert batch.convert_directory(source, target, progress=log.append) == batch.BatchResult(0, 0, 1)
+        assert any('validation failed' in line for line in log)
+    assert [p.name for p in cut_directory.iterdir()] == [previous.name]
+    assert previous.read_bytes() == content
+    assert batch.convert_directory(source, target) == batch.BatchResult(1, 0, 0)
+    assert [p.name for p in cut_directory.iterdir()] == [cut.name]
+    assert cut.read_bytes() == content
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires case-insensitive Windows file replacement')
+def test_recover_restores_previous_cut_case_even_when_content_is_identical(tmp_path):
+    cut = tmp_path / 'cuts/Frames_icon.png'
+    cut.parent.mkdir()
+    cut.write_bytes(b'unchanged')
+    work = tmp_path / 'work'
+    backup = work / 'backups/0'
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(cut.read_bytes())
+    write_json(work / 'publication.json', {'status': 'publishing', 'files': [
+        {'target': str(cut), 'previousFilename': 'Frames_ICON.png', 'backup': str(backup),
+         'before': digest(backup), 'after': digest(cut), 'written': False},
+    ]})
+
+    batch._recover(work, [], cut.parent)
+    assert [p.name for p in cut.parent.iterdir()] == ['Frames_ICON.png']

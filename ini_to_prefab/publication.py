@@ -19,6 +19,10 @@ def digest(path: Path):
     return sha256(path) if path.is_file() else None
 
 
+def filename_on_disk(path: Path) -> str:
+    return filesystem_path(path).resolve().name
+
+
 class Publication:
     def __init__(self, work: Path, journal_root: Path, destinations: list[Path]):
         self.work = work
@@ -26,6 +30,7 @@ class Publication:
         self.destinations = [p.resolve() for p in destinations]
         self.expected = {}
         self.files = {}
+        self.previous_filenames: dict[Path, str] = {}
         self.generated: dict[Path, Callable[[], Path]] = {}
         self.locks: dict[Path, None] = {}
         self.journal = work / 'publication.json'
@@ -48,8 +53,17 @@ class Publication:
             self.expected[target] = digest(target)
         return self.expected[target]
 
-    def add(self, source: Path, target: Path):
-        target = target.resolve()
+    def add(self, source: Path, target: Path, *, preserve_filename: bool = False):
+        resolved = target.resolve()
+        if preserve_filename:
+            previous = filename_on_disk(target)
+            target = resolved.with_name(target.name)
+            if target.with_name(previous) != target:
+                raise ValueError(f'Output filename is an alias of another file: {target}')
+            if previous != target.name:
+                self.previous_filenames[target] = previous
+        else:
+            target = resolved
         if target in self.generated:
             raise ValueError(f'Conflicting outputs: {target}')
         self.watch(target)
@@ -147,9 +161,13 @@ class Publication:
         for i, (target, source) in enumerate(planned):
             after = sha256(filesystem_path(source)) if source is not None else None
             before = self.expected[target]
+            previous = self.previous_filenames.get(target)
             entries.append({'target': str(target), 'source': str(source) if source is not None else None, 'before': before,
-                            'after': after, 'changed': source is None or before != after, 'written': False,
+                            'after': after, 'changed': source is None or before != after or previous is not None,
+                            'written': False,
                             'backup': str(self.work / 'backups' / str(i)) if before else None})
+            if previous is not None:
+                entries[-1]['previousFilename'] = previous
         for entry in entries:
             if entry['changed'] and entry['backup']:
                 backup = Path(entry['backup'])
@@ -164,6 +182,9 @@ class Publication:
             for target, expected in self.expected.items():
                 if digest(target) != published.get(target, expected):
                     raise RuntimeError(f'Target changed during publication: {target}')
+            for target in self.previous_filenames.keys() & published.keys():
+                if filename_on_disk(target) != target.name:
+                    raise RuntimeError(f'Failed to publish the requested filename: {target}')
 
         try:
             for entry in entries:
@@ -183,6 +204,9 @@ class Publication:
                     continue
                 if digest(target) != entry['before']:
                     raise RuntimeError(f'Target changed before replacement: {target}')
+                previous = entry.get('previousFilename')
+                if previous is not None and filename_on_disk(target) != previous:
+                    raise RuntimeError(f'Target filename changed before replacement: {target}')
                 if sha256(filesystem_path(Path(entry['source']))) != entry['after']:
                     raise RuntimeError(f'Staged source changed before replacement: {entry["source"]}')
                 filesystem_path(target.parent).mkdir(parents=True, exist_ok=True)
@@ -199,13 +223,15 @@ class Publication:
             for entry in reversed(written):
                 target = Path(entry['target'])
                 try:
+                    previous = entry.get('previousFilename')
                     current = digest(target)
-                    if current == entry['before']:
+                    current_name = filename_on_disk(target) if previous is not None else None
+                    if current == entry['before'] and current_name == previous:
                         continue
-                    if current != entry['after']:
+                    if current != entry['after'] or current_name not in {previous, target.name}:
                         raise RuntimeError('target changed after publication; manual recovery required')
                     if entry['backup']:
-                        self._replace(Path(entry['backup']), target)
+                        self._replace(Path(entry['backup']), target.with_name(previous) if previous else target)
                     else:
                         filesystem_path(target).unlink()
                 except Exception as exc:

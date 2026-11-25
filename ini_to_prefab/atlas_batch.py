@@ -16,7 +16,7 @@ from .batch_atlas_asset import build_atlas
 from .batch_atlas_packing import companion_texture
 from .batch_single_image import build_image
 from .default_paths import DEFAULT_ATLAS_ROOT, texture_root_for_atlas
-from .publication import Publication, digest
+from .publication import Publication, digest, filename_on_disk
 from .toolkit import read_json
 from .workspace import filesystem_path, safe_remove_task
 
@@ -93,18 +93,23 @@ def _recover(work: Path, targets: list[Path], slice_directory: Path | None = Non
         return
     files = [(Path(entry['target']), entry) for entry in state['files']]
     with ExitStack() as locks:
-        for target, _ in files:
+        for target, entry in files:
             is_slice = (target.parent == slice_directory and target.suffix == '.png'
                         and ':' not in target.name)
             file = filesystem_path(target)
             if (target not in targets and not is_slice) or file.is_symlink() or file.resolve() != file:
                 raise ValueError(f'恢复记录中的输出路径无效：{target}')
+            previous = entry.get('previousFilename')
+            if previous is not None and (not is_slice or target.with_name(previous) != target):
+                raise ValueError(f'恢复记录中的原文件名无效：{previous}')
             locks.enter_context(AtlasMutex(target))
         for target, entry in reversed(files):
+            previous = entry.get('previousFilename')
             current = digest(target)
-            if current == entry['before']:
+            current_name = filename_on_disk(target) if previous is not None else None
+            if current == entry['before'] and current_name == previous:
                 continue
-            if current != entry['after']:
+            if current != entry['after'] or current_name not in {previous, target.name}:
                 raise RuntimeError(f'中断后文件已被其他程序修改，请检查备份：{work}')
             if entry['before'] is None:
                 filesystem_path(target).unlink()
@@ -112,7 +117,7 @@ def _recover(work: Path, targets: list[Path], slice_directory: Path | None = Non
                 backup = Path(entry['backup']).resolve()
                 if backup.parent != work / 'backups' or digest(backup) != entry['before']:
                     raise RuntimeError(f'中断记录缺少可恢复的备份：{work}')
-                Publication._replace(backup, target)
+                Publication._replace(backup, target.with_name(previous) if previous else target)
 
 
 def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[str], None], *,
@@ -154,7 +159,7 @@ def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[s
                     if publication.watch(target) != baseline.get(os.path.normcase(cut.name)):
                         raise RuntimeError(f'散图在转换期间发生变化：{target}')
                     publication.add_lock(target)
-                    publication.add(cut, target)
+                    publication.add(cut, target, preserve_filename=True)
             else:
                 for suffix in ('.plist', '.plist.meta'):
                     if publication.watch(asset_file(existing, suffix)) is not None:
