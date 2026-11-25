@@ -80,7 +80,7 @@ def _lookup(start, path, sections, *, item_path=False):
     return current
 
 
-def _target(name, path, sections):
+def resolve_anchor_target(name, path, sections):
     path = path.strip()
     parent = sections[name].get('._Parent')
     if _parent_alias(path, parent):
@@ -162,7 +162,7 @@ def _number(text):
     return value
 
 
-def _map_axis(attrs, cfg, source, dest, i, side, relative, offset, stretch):
+def _map_axis(attrs, cfg, source, dest, i, side, relative, offset, stretch, size_follows):
     coord, extent, key, fields = AXES[i]
     if (side is None) != (relative is None):
         raise ValueError('Bare source and target sides must constrain the same axes')
@@ -185,14 +185,14 @@ def _map_axis(attrs, cfg, source, dest, i, side, relative, offset, stretch):
         attrs[fields[2][0]] = -stretch - leading
         attrs['_alignFlags'] |= fields[0][1] | fields[2][1]
     else:
-        if side != relative and not _fixed_size(cfg, key, size):
+        if side != relative and (size_follows or not _fixed_size(cfg, key, size)):
             raise ValueError('Different anchor points require a fixed source extent')
         field, flag, sign = fields[int(relative * 2)]
         attrs[field] = sign * (offset + (relative - side) * size)
         attrs['_alignFlags'] |= flag
 
 
-def cross_widget_spec(name, sections, layout):
+def cross_widget_spec(name, sections, layout, *, size_anchor=None):
     if not has_cross_anchor(name, sections):
         return None, None, None
     cfg = sections[name]
@@ -209,7 +209,7 @@ def cross_widget_spec(name, sections, layout):
             raise ValueError('AnchorDefault disables the initial window position binding')
         if not cfg.get('AnchorDst') or not cfg.get('AnchorArgs'):
             raise ValueError('Cross-node Widget requires a source position relation')
-        target = _target(name, cfg['AnchorDst'], sections)
+        target = resolve_anchor_target(name, cfg['AnchorDst'], sections)
         if name == target:
             raise ValueError('Widget cannot target itself')
         s, r, dx, dy = _args(cfg['AnchorArgs'])
@@ -224,7 +224,7 @@ def cross_widget_spec(name, sections, layout):
                     raise ValueError('Invalid source stretch flag')
                 if flag == 'true':
                     deltas[i] = _number(value)
-            if deltas != [None, None] and _target(name, cfg['StretchAnchorDst'], sections) != target:
+            if deltas != [None, None] and resolve_anchor_target(name, cfg['StretchAnchorDst'], sections) != target:
                 raise ValueError('Position and size constraints use different targets')
         source, dest = _final_rects(name, target, layout)
         attrs = {'_alignFlags': 0, '_originalWidth': source['w'], '_originalHeight': source['h']}
@@ -232,7 +232,8 @@ def cross_widget_spec(name, sections, layout):
             attrs[field] = 0
             attrs['_isAbs' + field[1].upper() + field[2:]] = True
         for i, delta in enumerate((dx, dy)):
-            _map_axis(attrs, cfg, source, dest, i, sides[0][i], sides[1][i], _number(delta), deltas[i])
+            size_follows = size_anchor is not None and size_anchor.offsets[i] is not None
+            _map_axis(attrs, cfg, source, dest, i, sides[0][i], sides[1][i], _number(delta), deltas[i], size_follows)
     except ValueError as exc:
         return target, None, str(exc)
     return target, attrs, None

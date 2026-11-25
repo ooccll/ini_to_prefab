@@ -1,0 +1,202 @@
+import json
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+from ini_to_prefab.core import ConversionOptions, convert_ini
+from ini_to_prefab.default_paths import DEFAULT_ASSETS_ROOT
+from ini_to_prefab.target_creator import load_hd_project
+from ini_to_prefab.toolkit import read_json
+
+
+def window(x, y, w, h, **fields):
+    return {'._WndType': 'WndWindow', '._Parent': 'Root', 'Left': x, 'Top': y,
+            'Width': w, 'Height': h, **fields}
+
+
+def write_ini(folder, **nodes):
+    sections = {'Root': {'._WndType': 'WndFrame', 'Width': 400, 'Height': 300}, **nodes}
+    path = folder / 'SizeAnchor.ini'
+    lines = [line for name, fields in sections.items()
+             for line in [f'[{name}]', *(f'{key}={value}' for key, value in fields.items()), '']]
+    path.write_text('\n'.join(lines), encoding='ascii')
+    return path
+
+
+@pytest.fixture
+def size_anchor_ini(tmp_path):
+    return write_ini(tmp_path,
+        PositionTarget=window(10, 20, 41, 37),
+        SizeTarget=window(68, 40, 80, 50),
+        Follower=window(14, 25, 30, 16, AnchorDst='PositionTarget', AnchorArgs='TOPLEFT,TOPLEFT,4,5',
+                        StretchAnchorDst='SizeTarget', StretchAnchorArgs='true,-8,false,9'),
+        SizeOnly=window(10, 48, 70, 73, StretchAnchorDst='SizeTarget'))
+
+
+def capabilities(size_anchor=True):
+    return {'images': {}, 'fonts': {}, 'inputs': [], 'unknowns': [],
+            'hdCapabilities': {'crossWidgets': True, 'widgetSizeAnchor': size_anchor}}
+
+
+def convert(path, assets):
+    options = ConversionOptions(path, path.parent / 'Candidate', path.parent, visual_assets=assets)
+    result = convert_ini(options)
+    assert result.ok, result.report
+    return result
+
+
+def node_and_widget(objects, name):
+    node = next(obj for obj in objects if obj.get('__type__') == 'cc.Node' and obj['_name'] == name)
+    widgets = [objects[ref['__id__']] for ref in node['_components']
+               if objects[ref['__id__']]['__type__'] == 'cc.Widget']
+    assert len(widgets) == 1
+    return node, widgets[0]
+
+
+@pytest.mark.parametrize('size_anchor_supported', [True, False])
+def test_prefab_preserves_separate_size_anchor_and_source_geometry(size_anchor_ini, size_anchor_supported):
+    result = convert(size_anchor_ini, capabilities(size_anchor_supported))
+    objects = read_json(result.prefab_path)
+    follower, widget = node_and_widget(objects, 'Follower')
+    size_only, size_only_widget = node_and_widget(objects, 'SizeOnly')
+    assert (follower['_contentSize']['width'], follower['_contentSize']['height']) == (72, 16)
+    assert (size_only['_contentSize']['width'], size_only['_contentSize']['height']) == (80, 50)
+
+    if not size_anchor_supported:
+        assert 'sizeAnchorTarget' not in widget and 'sizeAnchorTarget' not in size_only_widget
+        assert any(w['code'] == 'hd_cross_widget_static' and w['node'] == 'Follower'
+                   for w in result.report['warnings'])
+        return
+
+    assert objects[widget['_target']['__id__']]['_name'] == 'PositionTarget'
+    assert objects[widget['sizeAnchorTarget']['__id__']]['_name'] == 'SizeTarget'
+    assert (widget['_alignFlags'], widget['_left'], widget['_top']) == (9, 4, 5)
+    assert widget['alignMode'] == 2
+    assert widget['sizeAnchorWidth'] is True
+    assert widget['sizeAnchorWidthOffset'] == -8
+    assert widget['sizeAnchorHeight'] is False
+    assert widget['sizeAnchorHeightOffset'] == 0
+
+    assert objects[size_only_widget['sizeAnchorTarget']['__id__']]['_name'] == 'SizeTarget'
+    assert size_only_widget['sizeAnchorWidth'] is size_only_widget['sizeAnchorHeight'] is True
+    assert size_only_widget['sizeAnchorWidthOffset'] == size_only_widget['sizeAnchorHeightOffset'] == 0
+
+
+@pytest.mark.parametrize('mutual_width', [True, False])
+def test_mutual_size_links_are_checked_per_axis(tmp_path, mutual_width):
+    ini = write_ini(tmp_path,
+        A=window(14, 25, 72, 16, StretchAnchorDst='B', StretchAnchorArgs='true,0,false,0'),
+        B=window(68, 40, 72, 50, StretchAnchorDst='A',
+                 StretchAnchorArgs='true,0,false,0' if mutual_width else 'false,0,true,2'))
+    result = convert(ini, capabilities())
+    objects = read_json(result.prefab_path)
+    _, a_widget = node_and_widget(objects, 'A')
+    _, b_widget = node_and_widget(objects, 'B')
+    warnings = {w['node'] for w in result.report['warnings'] if w['code'] == 'hd_size_widget_static'}
+
+    if mutual_width:
+        assert 'sizeAnchorTarget' not in a_widget and 'sizeAnchorTarget' not in b_widget
+        assert warnings == {'A', 'B'}
+    else:
+        assert objects[a_widget['sizeAnchorTarget']['__id__']]['_name'] == 'B'
+        assert a_widget['sizeAnchorWidth'] is True and a_widget['sizeAnchorHeight'] is False
+        assert objects[b_widget['sizeAnchorTarget']['__id__']]['_name'] == 'A'
+        assert b_widget['sizeAnchorWidth'] is False and b_widget['sizeAnchorHeight'] is True
+        assert not warnings
+
+
+def test_width_cycle_leaves_valid_height_following_on_same_widget(tmp_path):
+    ini = write_ini(tmp_path,
+        A=window(14, 25, 72, 53, StretchAnchorDst='B', StretchAnchorArgs='true,0,true,3'),
+        B=window(68, 40, 72, 50, StretchAnchorDst='A', StretchAnchorArgs='true,0,false,0'),
+        C=window(0, 0, 72, 10, StretchAnchorDst='A', StretchAnchorArgs='true,0,false,0'))
+    result = convert(ini, capabilities())
+    objects = read_json(result.prefab_path)
+    _, a_widget = node_and_widget(objects, 'A')
+    _, b_widget = node_and_widget(objects, 'B')
+    assert objects[a_widget['sizeAnchorTarget']['__id__']]['_name'] == 'B'
+    assert a_widget['sizeAnchorWidth'] is False
+    assert a_widget['sizeAnchorHeight'] is True and a_widget['sizeAnchorHeightOffset'] == 3
+    assert 'sizeAnchorTarget' not in b_widget
+    _, downstream = node_and_widget(objects, 'C')
+    assert objects[downstream['sizeAnchorTarget']['__id__']]['_name'] == 'A'
+    assert downstream['sizeAnchorWidth'] is True
+    assert {w['node'] for w in result.report['warnings'] if w['code'] == 'hd_size_widget_static'} == {'A', 'B'}
+
+
+def test_following_handle_keeps_layout_and_turns_off_content_sizing(tmp_path):
+    ini = write_ini(tmp_path, Items={
+        '._WndType': 'Handle', '._Parent': 'Root', 'HandleType': 3, 'AutoSize': 1,
+        'StretchAnchorDst': '../', 'StretchAnchorArgs': 'true,-4,false,0',
+    })
+    result = convert(ini, capabilities())
+    objects = read_json(result.prefab_path)
+    items, widget = node_and_widget(objects, 'Items')
+    layout = next(objects[r['__id__']] for r in items['_components'] if objects[r['__id__']]['__type__'] == 'cc.Layout')
+    assert layout['_enabled'] and layout['_resize'] == 0
+    assert objects[widget['sizeAnchorTarget']['__id__']]['_name'] == 'Root'
+    assert widget['sizeAnchorWidthOffset'] == -4
+
+
+def test_out_of_range_offset_is_reported_only_for_the_affected_axis(tmp_path):
+    ini = write_ini(tmp_path, Follower=window(10, 12, 20, 42, StretchAnchorDst='root',
+                                              StretchAnchorArgs='true,1e80,true,-4'))
+    result = convert(ini, capabilities())
+    _, widget = node_and_widget(read_json(result.prefab_path), 'Follower')
+    assert widget['sizeAnchorWidth'] is False
+    assert widget['sizeAnchorHeight'] and widget['sizeAnchorHeightOffset'] == -4
+    warnings = [w for w in result.report['warnings'] if w['code'] == 'hd_size_widget_static']
+    assert [w['axes'] for w in warnings] == [['width']]
+
+
+def test_unresolved_size_target_preserves_the_valid_position_anchor(tmp_path):
+    ini = write_ini(tmp_path,
+        Follower=window(72, 45, 72, 16, AnchorDst='PositionTarget', AnchorArgs='TOPLEFT,TOPLEFT,4,5',
+                        StretchAnchorDst='Missing', StretchAnchorArgs='true,0,false,0'),
+        PositionTarget=window(68, 40, 80, 50))
+    result = convert(ini, capabilities())
+    objects = read_json(result.prefab_path)
+    _, widget = node_and_widget(objects, 'Follower')
+    assert objects[widget['_target']['__id__']]['_name'] == 'PositionTarget'
+    assert (widget['_alignFlags'], widget['_left'], widget['_top']) == (9, 4, 5)
+    assert 'sizeAnchorTarget' not in widget
+    warning = next(w for w in result.report['warnings']
+                   if w['code'] == 'hd_size_widget_static' and w['node'] == 'Follower')
+    assert warning['source'] == {'StretchAnchorDst': 'Missing', 'StretchAnchorArgs': 'true,0,false,0'}
+
+
+def test_centered_parent_size_anchor_keeps_center_constraints(tmp_path):
+    ini = write_ini(tmp_path,
+        Follower=window(20, 3, 370, 280, AnchorDst='../', AnchorArgs='CENTER,CENTER,5,-7',
+                        StretchAnchorDst='../', StretchAnchorArgs='true,-30,true,-20'))
+    result = convert(ini, capabilities())
+    objects = read_json(result.prefab_path)
+    _, widget = node_and_widget(objects, 'Follower')
+    assert widget['_target'] == widget['sizeAnchorTarget']
+    assert objects[widget['_target']['__id__']]['_name'] == 'Root'
+    assert (widget['_alignFlags'], widget['_horizontalCenter'], widget['_verticalCenter']) == (18, 5, 7)
+    assert (widget['sizeAnchorWidthOffset'], widget['sizeAnchorHeightOffset']) == (-30, -20)
+
+
+@pytest.mark.skipif(not DEFAULT_ASSETS_ROOT.is_dir() or not shutil.which('node'),
+                    reason='requires the installed HD Creator project and Node.js')
+def test_installed_hd_exporter_keeps_both_widget_targets(size_anchor_ini):
+    project = DEFAULT_ASSETS_ROOT.parent
+    assets = {'images': {}, 'fonts': {}, 'inputs': [], 'unknowns': []}
+    if not load_hd_project(project, assets) or not assets['hdCapabilities']['widgetSizeAnchor']:
+        pytest.skip('installed HD Creator does not support Widget size anchors')
+    result = convert(size_anchor_ini, assets)
+    script = Path(__file__).with_name('verify_hd_export.js')
+    decoded = subprocess.run(['node', str(script), str(result.prefab_path), str(project)],
+                             capture_output=True, check=True, encoding='utf-8', timeout=45)
+    nodes = {child['object']['name']: child['object'] for child in json.loads(decoded.stdout)['root']['children']}
+    widget = nodes['Follower']['widget']
+    assert widget['targetNodeId'] == nodes['PositionTarget']['widgetNodeId']
+    assert widget['sizeAnchor'] == {
+        'targetNodeId': nodes['SizeTarget']['widgetNodeId'], 'width': True, 'widthOffset': -8.0,
+    }
+    assert nodes['SizeOnly']['widget']['sizeAnchor'] == {
+        'targetNodeId': nodes['SizeTarget']['widgetNodeId'], 'width': True, 'height': True,
+    }

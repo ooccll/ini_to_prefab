@@ -99,6 +99,14 @@ class HdCreator:
                 self.engine / 'cocos2d/core/base-ui/CCWidgetManager.js': ('alignCross', 'captureDescendantBaseline'),
                 parser / 'Node.js': ('resolve_widget_references', 'targetNodeId', 'widget.descendantBaseline'),
             }),
+            'widgetSizeAnchor': self.supports({
+                components / 'CCWidget.js': ('sizeAnchorTarget:', 'sizeAnchorWidth:', 'sizeAnchorHeight:',
+                                             'sizeAnchorWidthOffset:', 'sizeAnchorHeightOffset:'),
+                self.engine / 'cocos2d/core/base-ui/CCWidgetManager.js': ('alignSizeAnchor', 'getSizeAnchorTarget'),
+                parser / 'Node.js': ('data.sizeAnchorTarget', 'data.sizeAnchorWidthOffset',
+                                     'data.sizeAnchorHeightOffset', 'widget.sizeAnchor.targetNodeId'),
+                exporter / 'CreatorReader.fbs': ('sizeAnchor:WidgetSizeAnchor;',),
+            }),
             'interactiveScrollbar': self.supports({
                 components / 'CCScrollBar.js': ('handleButton:', 'fixedHandleLength:', 'wheelScrollStep:',
                                                 'decrementButton:', 'incrementButton:', '_onHandleMove:'),

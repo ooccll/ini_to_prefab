@@ -82,12 +82,12 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 可运行 `python tests/verify_dynamic_centering.py` 在隔离 Creator 2.4.9 工程中验证同一实例的 Label 连续更新，检查原生生命周期自动重新排版、中心和兄弟位置以及节点身份；测试持续请求普通编辑器重绘帧，不调用 Label 或 Layout 的刷新方法，空文字按上述显隐约定测试。生成的验证工程、编辑器脚本和报告仅放在 `temp/dynamic-centering/`，不发布到目标工程。
 
-**节点定位：** 转换后的普通子节点使用已有 `cc.Widget`，`alignMode` 固定为 `ON_WINDOW_RESIZE`（序列化值 `1`）。普通非文字节点默认使用 Left/Top；文字节点按旧 INI 的 `HAlign/VAlign` 映射 Anchor 和 Widget：水平左/中/右对应 `LEFT`/`HORIZONTAL_CENTER`/`RIGHT`，垂直上/中/下对应 `TOP`/`VERTICAL_CENTER`/`BOTTOM`。直接父级 `AnchorArgs` 优先于测量结果，因此父级居中的文字会保留 HorizontalCenter/VerticalCenter。根节点由 Prefab 使用方定位；Layout、ScrollView 内容、滚动条滑块和 EditBox 内部节点继续由对应原生组件控制。运行期间脚本直接修改 Position 不会触发持续对齐，应调整 Widget 偏移或在需要时显式刷新布局。转换报告的 `positioning` 字段记录每个节点的定位方式、对齐值和跳过原因。
+**节点定位。** 转换后的普通子节点使用已有 `cc.Widget`，默认按 `ON_WINDOW_RESIZE`（序列化值 `1`）刷新。HD 尺寸跟随节点使用 `ALWAYS`（值 `2`），目标改尺寸时同一个 Widget 也会刷新位置。普通非文字节点默认使用 Left/Top。文字节点按旧 INI 的 `HAlign/VAlign` 映射 Anchor 和 Widget，水平左、中、右对应 `LEFT`、`HORIZONTAL_CENTER`、`RIGHT`，垂直上、中、下对应 `TOP`、`VERTICAL_CENTER`、`BOTTOM`。直接父级 `AnchorArgs` 优先于测量结果，因此父级居中的文字会保留 HorizontalCenter/VerticalCenter。根节点由 Prefab 使用方定位。Layout、ScrollView 内容、滚动条滑块和 EditBox 内部节点由对应原生组件控制。运行期间脚本可调整 Widget 偏移或显式刷新布局。转换报告的 `positioning` 字段记录每个节点的定位方式、对齐值和跳过原因。
 
 | 功能 | 当前转换方式 | 未等价部分 |
 | --- | --- | --- |
 | Handle / WndContainer | 使用已有 cc.Layout 映射排列方向、Grid、间距和尺寸模式；显式滚动 content 布局覆盖自动 Layout，避免重复组件；保留 Layout 直接子节点，避免折叠后改变排版单位 | 行高限制、复杂对齐、隐藏项占位、树行为等记录近似告警；混合装饰子节点的 WndContainer 保留静态布局 |
-| 锚点 / 拉伸 | 使用现有 Widget 表达直接父级挂靠。支持跨节点的 HD 工程还可绑定已核实的同树目标，父挂子孙时记录设计态基准 | 目标不唯一、测量证据不足、布局相互依赖或无法等价表达时保留静态位置并报告原因 |
+| 锚点 / 大小关联 | 使用现有 Widget 表达挂靠。HD 工程支持独立的尺寸目标、宽高开关及各轴增量，详见 [Widget 尺寸跟随](hd-native-mapping.md#widget-尺寸跟随) | 目标不唯一、同轴成环或无法等价表达时保留静态结果并报告原因 |
 | 按钮 / 复选框 | HD 支持普通按钮四态字体和特效、勾选框八态图和特效及五项字体。分页继续使用 ToggleObject/ToggleGroup | 多帧状态组、独立禁用悬停和无法唯一绑定的文字或特效保留源证据及告警 |
 | Animate | 复用现有 cc.Animation，生成原生 .anim 序列帧资源；按毫秒间隔生成离散 SpriteFrame 关键帧，支持无限循环、有限次数和从源起始帧反向播放；LoopCount=0 保持静止 | 缺帧、零间隔或展开超过 10000 帧时保留静态图并告警；原生连续时间/隐藏时暂停与旧引擎时钟不同，仍需运行验收 |
 | Text | 使用 Label；`ShowAll=1` 或缺省时设为 `Overflow.NONE`，`ShowAll=0` 时设为 `CLAMP`；有布局快照时保留序列化初始矩形，NONE 刷新后的自动尺寸变化记录在 layoutRefresh | 动态尺寸、省略号、AutoTip、竖排和富文本片段没有等价原生映射时告警，不添加行为组件 |

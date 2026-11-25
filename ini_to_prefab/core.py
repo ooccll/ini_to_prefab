@@ -31,8 +31,7 @@ ALIGN = {"TOP": 1, "TOPCENTER": 1, "TOPLEFT": 1 | 8, "TOPRIGHT": 1 | 32,
          "BOTTOM": 4, "BOTTOMCENTER": 4, "BOTTOMLEFT": 4 | 8, "BOTTOMRIGHT": 4 | 32,
          "LEFT": 2 | 8, "RIGHT": 2 | 32}
 
-# Cocos Creator's serialized enum value for cc.Widget.AlignMode.ON_WINDOW_RESIZE.
-# Keep this in one place so all generated Widget components use the same mode.
+# Default position refresh mode. HD size-following Widgets use ALWAYS.
 WIDGET_ALIGN_MODE = 1
 
 
@@ -417,6 +416,11 @@ class PrefabBuilder:
         self.layout_facts = layout_facts
         self.visual_facts = visual_facts
         self.visual_assets = visual_assets or {"fonts":{},"images":{}}
+        self.position_sections = sections
+        self.size_anchors = {}
+        if self.visual_assets.get('hdCapabilities', {}).get('widgetSizeAnchor'):
+            from .hd_size_anchor import separate_size_anchors
+            self.position_sections, self.size_anchors = separate_size_anchors(sections, report)
         self.image_records = {image_key(r['rawPath']): r for r in self.visual_assets.get('images', {}).values()
                               if r.get('rawPath')}
         self._reported_missing_images = {
@@ -619,7 +623,7 @@ class PrefabBuilder:
         auto_layout = self._auto_layout(name, node_id, cfg)
         if auto_layout is not None:
             component_ids.append(auto_layout)
-        widget = self._widget(name, node_id, parent_name, cfg)
+        widget = self._widget(name, node_id, parent_name, self.position_sections[name])
         if widget is not None:
             component_ids.append(widget)
         component_ids.extend(self.text_effect_ids.get(node_id,[]))
@@ -843,7 +847,7 @@ class PrefabBuilder:
                 limitations.append('Gray grayscale rendering')
             if _int(cfg.get('CommonAlpha')):
                 limitations.append('CommonAlpha global opacity')
-            if separate_blur_sprite and cfg.get('StretchAnchorDst'):
+            if separate_blur_sprite and cfg.get('StretchAnchorDst') and name not in self.size_anchors:
                 limitations.append('render child stretch after initial HD Widget alignment')
             if limitations:
                 self.report['warnings'].append({
@@ -1387,9 +1391,11 @@ class PrefabBuilder:
                          "_N$inverted": False, "_id": ""})
 
     def _widget(self, name: str, node_id: int, parent_name: str | None, cfg: dict[str, str]) -> int | None:
+        if name in self.size_anchors and not (cfg.get('AnchorDst') or cfg.get('AnchorArgs')):
+            return None  # Size-only relations are bound once the export tree is final.
         if self.visual_assets.get('hdCapabilities', {}).get('crossWidgets'):
             from .hd_anchor_geometry import has_cross_anchor
-            if has_cross_anchor(name, self.sections):
+            if has_cross_anchor(name, self.position_sections):
                 # Targets are resolved against the final export tree after simplification.
                 return None
         if parent_name:
@@ -1409,7 +1415,7 @@ class PrefabBuilder:
                 return None
         if self.layout_facts:
             from .responsive import parent_widget
-            attrs, reason = parent_widget(name, parent_name, self.sections, self.layout_facts)
+            attrs, reason = parent_widget(name, parent_name, self.position_sections, self.layout_facts)
             if reason:
                 code = "anchor_measurement_mismatch" if reason == "anchor_measurement_mismatch" else "anchor_mapping_partial"
                 self.report["warnings"].append({"code": code, "node": name, "reason": reason})
@@ -2088,10 +2094,15 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     specs = {}
     if visual_assets.get('hdCapabilities', {}).get('crossWidgets'):
         from .hd_anchor_geometry import has_cross_anchor, cross_widget_spec
-        specs = {name: cross_widget_spec(name, sections, layout) for name in sections if has_cross_anchor(name, sections)}
-        # A path can reach an unnamed ancestor via "..". Protect it even when
-        # the generic simplifier cannot find its section name in the raw INI.
-        audit = dict(audit, hdWidgetTargets={target for target, attrs, _ in specs.values() if attrs})
+        positions = builder.position_sections
+        specs = {name: cross_widget_spec(name, positions, layout, size_anchor=builder.size_anchors.get(name))
+                 for name in positions if has_cross_anchor(name, positions)}
+    # Resolved targets (including unnamed ancestors reached via "..") must
+    # survive automatic Handle folding and button background merging.
+    protected = {target for target, attrs, _ in specs.values() if attrs}
+    protected.update(anchor.target for anchor in builder.size_anchors.values())
+    if protected:
+        audit = dict(audit, hdWidgetTargets=protected)
     if automatic:
         selected, auto_review = automatic_decisions(objects, audit, preserve_hierarchy=preserve_hierarchy)
         decisions.update(selected)
@@ -2100,7 +2111,10 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     positioning = add_position_widgets(objects, sections, root, report)
     if specs:
         from .hd_widget_graph import bind_cross_widgets
-        bind_cross_widgets(objects, sections, layout, report, specs=specs)
+        bind_cross_widgets(objects, builder.position_sections, layout, report, specs=specs)
+    if builder.size_anchors:
+        from .hd_size_widget_graph import bind_size_widgets
+        bind_size_widgets(objects, sections, report, builder.size_anchors)
     report['warnings'].extend(lua_simplification_warnings(audit, changes))
     source_identity=logical_identity(options.identity_namespace,options.ini_path,options.client_root)
     graph_plan = symbolic_plan(objects, source_identity)

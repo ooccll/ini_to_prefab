@@ -51,9 +51,17 @@ HD 转换器为以下四种 `ImageType` 启用 `cc.SpriteExt` 的「实时背景
 
 ## 跨节点挂靠
 
-转换器按旧 INI 的路径查找 `AnchorDst` 和 `StretchAnchorDst`，使用同一个布局快照核对两个节点的位置，再在精简后的 Prefab 中设置 `cc.Widget._target`。支持明确的兄弟节点、跨分支目标和父挂子孙；对单边锚点只设置相应轴。父挂子孙时，Widget 保存源节点自身的局部设计坐标和尺寸作为 `_descendantBaseline`。
+转换器按旧 INI 的路径查找位置目标 `AnchorDst`，使用同一个布局快照核对两个节点的位置，再在精简后的 Prefab 中设置 `cc.Widget._target`。支持明确的兄弟节点、跨分支目标和父挂子孙。对单边锚点只设置相应轴。父挂子孙时，位置 Widget 保存源节点自身的局部设计坐标和尺寸作为 `_descendantBaseline`。
 
 `positioning.nodes` 中的 `widget_cross_node` 表示已经写入动态关系。未唯一导出、存在环、由其它布局控制、几何不一致或缺少足够证据的关系，在 `hd_cross_widget_static` 中附有源字段和原因。真实验收可用 `MacroSettingPanel.ini` 的 `Image_Bg_770x510_Ornament`，改变兄弟背景的尺寸后，装饰图应保持右下对齐。
+
+## Widget 尺寸跟随
+
+支持「尺寸跟随」的 HD 工程会把 `StretchAnchorDst` 写入同一个 Widget 的「尺寸目标」。`StretchAnchorArgs` 的四项依次对应「跟随宽度、宽度增量、跟随高度、高度增量」。例如 `true,-8,false,0` 表示宽度始终为目标宽度减 8，高度保留原值。结果最小为 0。只写尺寸目标时，宽高都跟随，增量均为 0。
+
+位置目标和尺寸目标可以指向不同节点，也可以单独配置尺寸跟随。成功绑定的 Widget 使用 `ALWAYS`，在 Creator 运行时目标尺寸变化后持续刷新。目标工程的引擎或导出器缺少此扩展时，沿用原有的挂靠和双边拉伸转换。
+
+可在转换报告的 `positioning.nodes[].sizeAnchor` 查看实际绑定。例如 `CoinShop/CoinShop_FaceSave.ini` 中，`Image_BgPopUp_Glassmorphism` 的尺寸目标是兄弟节点 `Image_Bg`，宽高都跟随。目标在 Prefab 外、同轴循环或其它尺寸控制无法等价转换时，`hd_size_widget_static` 会记录原因和源字段。
 
 ## 交互滚动条
 

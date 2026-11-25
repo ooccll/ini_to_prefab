@@ -1,0 +1,295 @@
+"""Bind Widget size following after Prefab nodes and positioning are finalized."""
+
+from collections import defaultdict, deque
+import math
+from typing import NamedTuple
+
+from .hd_size_anchor import MAX_FLOAT32, warn_size_anchor
+from .hd_widget_graph import _axis_mask, _children, _export_nodes, _parent, _path, _source_components, _stretch_mask
+
+
+X, Y, WIDTH, HEIGHT = 1, 2, 4, 8
+POSITION, SIZE = X | Y, WIDTH | HEIGHT
+LAYOUT = 0
+AXES = ((WIDTH, 'width'), (HEIGHT, 'height'))
+WIDGET_ALIGN_ALWAYS = 2
+
+
+class _LayoutFields(NamedTuple):
+    container_read: int
+    container_write: int
+    child_read: int
+    child_write: int
+
+
+def _enabled(components, node, component_type):
+    component = components.get(node, {}).get(component_type)
+    return component if component and component.get('_enabled', True) else None
+
+
+def _layout_fields(layout, *, disable_autosize=False):
+    # Field dependencies from the HD WidgetManager's getLayoutFields.
+    kind = layout.get('_N$layoutType', 0)
+    resize = 0 if disable_autosize else layout.get('_resize', 0)
+    if kind == 0:
+        return _LayoutFields(0, SIZE, POSITION | SIZE, 0) if resize == 1 else _LayoutFields(0, 0, 0, 0)
+    size = {1: WIDTH, 2: HEIGHT, 3: SIZE}[kind]
+    position = size >> 2
+    if resize == 1:
+        container_read = (HEIGHT if layout.get('_N$startAxis') else WIDTH) if kind == 3 else 0
+        return _LayoutFields(container_read, size & ~container_read, size, position)
+    if resize == 2:
+        return _LayoutFields(size, 0, 0, position | size)
+    return _LayoutFields(size, 0, size, position)
+
+
+def _layouts(components):
+    return {node: _layout_fields(layout) for node in components
+            if (layout := _enabled(components, node, 'cc.Layout'))}
+
+
+def _positions(objects, components):
+    links = {}
+    for node in components:
+        widget = _enabled(components, node, 'cc.Widget')
+        parent = _parent(objects, node)
+        if widget and parent is not None and (flags := widget.get('_alignFlags', 0)):
+            target = (widget.get('_target') or {}).get('__id__', parent)
+            if target in components and target != node:
+                links[node] = (target, _axis_mask(flags), _stretch_mask(flags) << 2)
+    return links
+
+
+def _size_dependencies(objects, layouts, positions, sizes):
+    def writers(node, fields):
+        if node in positions:
+            _, position, stretch = positions[node]
+            if fields & (position | stretch):
+                yield node, POSITION
+        for axis, _ in AXES:
+            if fields & axis and (node, axis) in sizes:
+                yield node, axis
+        if node in layouts and fields & layouts[node].container_write:
+            yield node, LAYOUT
+        if node is not None:
+            parent = _parent(objects, node)
+            if parent in layouts and fields & layouts[parent].child_write:
+                yield parent, LAYOUT
+
+    def dependencies(node, task):
+        if task in (WIDTH, HEIGHT):
+            yield from writers(sizes[node, task], task)
+        elif task == LAYOUT:
+            layout = layouts[node]
+            yield from writers(node, layout.container_read)
+            if not layout.child_read:
+                return
+            children = deque(_children(objects, node))
+            while children:
+                child = children.popleft()
+                if objects[child].get('_active', True):
+                    yield from writers(child, layout.child_read)
+                    # Layout.Type.NONE with CONTAINER measures all descendants.
+                    if layout.child_read & POSITION:
+                        children.extend(_children(objects, child))
+        else:
+            target, position, stretch = positions[node]
+            if target in positions and positions[target][0] == node:
+                yield target, POSITION
+            source_path, target_path = _path(objects, node, target)
+            yield from writers(node, (position << 2) & ~stretch)
+            yield from writers(target, position << 2)
+            # Cross-node alignment already checks for untransformed paths.
+            for part in source_path + target_path:
+                if part != node:
+                    yield from writers(part, position if target_path else POSITION)
+
+    graph = {}
+    pending = deque(sizes)
+    while pending:
+        task = pending.popleft()
+        if task not in graph:
+            graph[task] = set(dependencies(*task)) - {task}
+            pending.extend(graph[task] - graph.keys())
+    return graph
+
+
+def _dependency_finish_order(graph):
+    visited = set()
+    for start in graph:
+        pending = [(start, False)]
+        while pending:
+            task, finished = pending.pop()
+            if finished:
+                yield task
+            elif task not in visited:
+                visited.add(task)
+                pending.append((task, True))
+                pending.extend((other, False) for other in graph[task])
+
+
+def _cycle_blocked_axes(objects, layouts, positions, sizes):
+    graph = _size_dependencies(objects, layouts, positions, sizes)
+    followers = defaultdict(set)
+    for task, deps in graph.items():
+        for dep in deps:
+            followers[dep].add(task)
+
+    # Walk reverse dependencies in DFS finish order to identify strongly
+    # connected groups. A size following a blocked group can read the
+    # static size left there when the cyclic bindings are discarded.
+    assigned, blocked = set(), set()
+    for start in reversed(list(_dependency_finish_order(graph))):
+        group, pending = set(), [start]
+        while pending:
+            task = pending.pop()
+            if task not in assigned:
+                assigned.add(task)
+                group.add(task)
+                pending.extend(followers[task])
+        if len(group) > 1:
+            blocked.update(group.intersection(sizes))
+    return blocked
+
+
+def _axis_conflicts(objects, components, layouts, positions, handle_autosizes):
+    conflicts = defaultdict(dict)
+
+    def block(node, mask, reason):
+        for axis, _ in AXES:
+            if mask & axis:
+                conflicts[node][axis] = reason
+
+    for node in components:
+        if node in layouts and node not in handle_autosizes:
+            block(node, layouts[node].container_write, '节点尺寸由自身 Layout 的容器自适应控制')
+        parent = _parent(objects, node)
+        if parent in layouts:
+            block(node, layouts[parent].child_write, '节点尺寸由父 Layout 的子项缩放控制')
+        if node in positions:
+            block(node, positions[node][2], '同一轴已有 Widget 双边拉伸')
+        label = _enabled(components, node, 'cc.Label')
+        if label:
+            overflow = label.get('_N$overflow', label.get('_overflow', 0))
+            auto_size = SIZE if overflow == 0 else HEIGHT if overflow == 3 else 0
+            block(node, auto_size, '节点尺寸由 Label 自动测量')
+        scrollbar = _enabled(components, node, 'cc.Scrollbar')
+        if scrollbar and not scrollbar.get('fixedHandleLength'):
+            handle = scrollbar.get('handleButton') or scrollbar.get('_N$handle')
+            if handle:
+                thumb = objects[handle['__id__']]['node']['__id__']
+                mask = HEIGHT if scrollbar.get('_N$direction', 0) else WIDTH
+                block(thumb, mask, '滑块尺寸由 Scrollbar 按滚动比例控制')
+    return conflicts
+
+
+def _size_widget(objects, node, widget):
+    if widget:
+        if widget.get('_enabled', True) is False:
+            # The existing positioning pass deliberately let a component lay out
+            # this node, so reenabling the Widget must not revive old alignment.
+            widget.update(_alignFlags=0, _target=None, _descendantBaseline=None)
+        return widget
+    size = objects[node]['_contentSize']
+    widget = {
+        '__type__': 'cc.Widget', '_name': '', '_objFlags': 0, 'node': {'__id__': node}, '_id': '',
+        '_target': None, '_alignFlags': 0, '_left': 0, '_right': 0, '_top': 0, '_bottom': 0,
+        '_horizontalCenter': 0, '_verticalCenter': 0, '_isAbsLeft': True, '_isAbsRight': True,
+        '_isAbsTop': True, '_isAbsBottom': True, '_isAbsHorizontalCenter': True, '_isAbsVerticalCenter': True,
+        '_originalWidth': size['width'], '_originalHeight': size['height'],
+    }
+    objects[node]['_components'].append({'__id__': len(objects)})
+    objects.append(widget)
+    return widget
+
+
+def bind_size_widgets(objects, sections, report, specs):
+    if not specs:
+        return
+    root = objects[0]['data']['__id__']
+    names = {obj['_migrationOrigin']['section']: index for index, obj in enumerate(objects)
+             if obj.get('__type__') == 'cc.Node' and obj.get('_migrationOrigin', {}).get('kind') == 'source'}
+    rows = {row['node']: row for row in report.get('positioning', {}).get('nodes', ())}
+    components = _source_components(objects)
+    export_counts, _ = _export_nodes(objects, components, root)
+    scroll_contents = {(scroll.get('_N$content') or scroll.get('content') or {}).get('__id__')
+                       for refs in components.values()
+                       if (scroll := refs.get('cc.ScrollView') or refs.get('cc.PageView'))}
+    layouts = _layouts(components)
+    positions = _positions(objects, components)
+    handle_autosizes = {}
+    for name in specs:
+        owner = names.get(name)
+        if sections[name].get('._WndType') == 'Handle' and owner in layouts:
+            layout = components[owner]['cc.Layout']
+            if layout.get('_resize') == 1:
+                handle_autosizes[owner] = layout
+    conflicts = _axis_conflicts(objects, components, layouts, positions, handle_autosizes)
+    sizes = {}
+    for name, spec in specs.items():
+        owner, target = names.get(name), names.get(spec.target)
+        if owner is None or target is None:
+            reason = '尺寸关联的源节点或目标节点在结构精简后不可用'
+        elif owner == target:
+            reason = '尺寸目标不能是节点自身'
+        elif export_counts[owner] != 1 or export_counts[target] != 1:
+            reason = '尺寸关联的源节点或目标节点未唯一导出'
+        elif owner in scroll_contents:
+            reason = 'ScrollView 内容节点由导出器投影为内部容器，无法导出其 Widget'
+        else:
+            reason = None
+        if reason:
+            warn_size_anchor(report, name, sections[name], reason, target=spec.target)
+            continue
+        for (axis, field), offset in zip(AXES, spec.offsets):
+            if offset is None:
+                continue
+            reason = conflicts[owner].get(axis)
+            target_size = objects[target]['_contentSize'][field]
+            if reason is None and (not 0 <= target_size <= MAX_FLOAT32 or
+                                   not math.isfinite(target_size + offset) or target_size + offset > MAX_FLOAT32):
+                reason = '目标尺寸或关联结果超过可导出的范围'
+            if reason:
+                warn_size_anchor(report, name, sections[name], reason, target=spec.target, axes=[field])
+            else:
+                sizes[owner, axis] = target
+
+    # Legacy KItemHandle::SetSize disables AutoSize. Only model that change
+    # for Handles with a surviving binding. A rejected Handle restores the
+    # original container sizing and can expose another dependency cycle.
+    without_autosize = {node: _layout_fields(layout, disable_autosize=True)
+                        for node, layout in handle_autosizes.items()}
+    blocked = set()
+    while sizes:
+        active_layouts = layouts | {node: without_autosize[node] for node, _ in sizes if node in without_autosize}
+        cyclic = _cycle_blocked_axes(objects, active_layouts, positions, sizes)
+        if not cyclic:
+            break
+        blocked.update(cyclic)
+        for task in cyclic:
+            del sizes[task]
+    for name, spec in specs.items():
+        owner = names.get(name)
+        offsets = {}
+        for (axis, field), offset in zip(AXES, spec.offsets):
+            if (owner, axis) in blocked:
+                warn_size_anchor(report, name, sections[name], 'Widget 或 Layout 尺寸依赖形成循环',
+                                 target=spec.target, axes=[field])
+            elif (owner, axis) in sizes:
+                offsets[field] = offset
+        if not offsets:
+            continue
+        attrs = {'width': 'width' in offsets, 'height': 'height' in offsets,
+                 'widthOffset': offsets.get('width', 0), 'heightOffset': offsets.get('height', 0)}
+        widget = _size_widget(objects, owner, components[owner].get('cc.Widget'))
+        widget.update(_enabled=True, alignMode=WIDGET_ALIGN_ALWAYS, sizeAnchorTarget={'__id__': names[spec.target]},
+                      sizeAnchorWidth=attrs['width'], sizeAnchorHeight=attrs['height'],
+                      sizeAnchorWidthOffset=attrs['widthOffset'], sizeAnchorHeightOffset=attrs['heightOffset'])
+        if owner in handle_autosizes:
+            handle_autosizes[owner]['_resize'] = 0
+        for child in _children(objects, owner):
+            if (objects[child].get('_migrationOrigin', {}).get('kind') == 'internal' and
+                    positions.get(child, (None,))[0] == owner):
+                components[child]['cc.Widget']['alignMode'] = WIDGET_ALIGN_ALWAYS
+        if name in rows:
+            rows[name].update(alignMode=WIDGET_ALIGN_ALWAYS, sizeAnchor={'target': spec.target, **attrs})
