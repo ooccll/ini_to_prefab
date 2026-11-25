@@ -68,3 +68,11 @@ HD 转换器为以下四种 `ImageType` 启用 `cc.SpriteExt` 的「实时背景
 HD 导出器要求轨道是 ScrollView 的直接子节点，滑块及绑定的方向按钮属于这条轨道。源 `AutoResizeSlideButton=0` 可使用固定长度滑块。纵向的上、下按钮和横向的左、右按钮分别绑定到 `decrementButton`、`incrementButton`。名字唯一、同属一个 ScrollView 且能保留定位和显隐的同级按钮会移入轨道。报告 `visualBindings.<轨道>.nativeScrollbar.reparentedArrows` 记录父节点变化。
 
 旧 INI 的步数和目标引擎的滚动距离使用不同单位。目标轨道点击固定翻一屏，滑块拖动会连续移动。不同的翻页步长、离散拖动和惯性滚轮会记录在转换报告中。源隐藏、禁用、共享或路径受到已知 Lua 引用保护的按钮保留原结构和告警。零尺寸方向按钮保留尺寸，报告标明点击区域为空。
+
+### 由 Lua 联动的公告滚动框
+
+`LoginPassword.ini` 的公告页使用同级裁剪 Handle、纵向滚动条和两个方向按钮。转换器核对旧 Lua 中滚轮操作的轨道、轨道驱动的内容位移、按内容高度更新的步数，以及方向按钮操作的对象。关系唯一且 HD 工程支持交互滚动条时，工具在原裁剪 Handle 内生成四边贴合的 ScrollView。内容层和轨道是 ScrollView 的直接子节点，滑块和方向按钮归入轨道。仅声明 `PixelScroll=1` 的 Handle 保留源裁剪语义。
+
+登录公告采用人工面板 `Login/PanelLogin.prefab` 中 `Scroll_BulletinContent` 的参数，方向按钮每次移动 20 像素，滚轮每格移动 10 像素。生成的 ScrollView 将 `cancelInnerEvents` 设为 `false`，使 Creator 在拖动超过触摸阈值时继续向滑块发送移动事件。该字段只影响 Creator 的手势分发，HD 原生导出器按滑块和方向按钮的绑定导出轨道。
+
+正文和日期使用固定宽度、换行和自适应高度。业务层填充文字后需要更新内部容器高度、安排日期位置并回顶，参考目标客户端的 `Lua/UI/Login/UILoginView.lua` 中的 `SetBulletin`。一键转换报告目录中的 `simplification-review.json` 记录了轨道的匹配证据和实际绑定，`result.json` 记录源滑块名称冲突、空点击区域等限制。

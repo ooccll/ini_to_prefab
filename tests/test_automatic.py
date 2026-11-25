@@ -248,3 +248,36 @@ def test_scroll_does_not_claim_an_external_node_as_its_content():
     decisions, review = automatic_scrolls(audit)
     assert decisions == {}
     assert review[0]['status'] == 'retained'
+
+
+def test_script_scroll_survives_audit_planning_and_prefab_generation(tmp_path):
+    from test_script_scroll_evidence import SOURCE, sections
+    from ini_to_prefab.toolkit import call_json
+
+    client = tmp_path / 'client'
+    ini = client / 'ui/Config/Default/Panel.ini'
+    ini.parent.mkdir(parents=True)
+    source = sections()
+    source['StaticItems'] = {'._WndType': 'Handle', '._Parent': 'Body'}
+    for cfg in source.values():
+        cfg.update(Width='100', Height='100')
+    source['Body']['EventID'] = '2048'
+    source['Grip'].update(Width='10', Height='20')
+    source['Rail'].update(Left='80', Width='10')
+    ini.write_text(''.join(f'[{name}]\n' + ''.join(f'{key}={value}\n' for key, value in cfg.items())
+                           for name, cfg in source.items()), encoding='ascii')
+    ini.with_suffix('.lua').write_text(SOURCE, encoding='ascii')
+    audit = audit_ini(ini)
+    assert [m['track'] for m in audit['scriptScrolls']['matches']] == ['Rail']
+    options = ConversionOptions(ini, tmp_path / 'output', client, visual_assets={
+        'hdCapabilities': {'interactiveScrollbar': True}, 'fonts': {}, 'inputs': [], 'unknowns': []})
+    plan = create_migration_plan(options, audit, automatic=True)
+    row = next(r for r in plan['automaticReview']['scrolls'] if r['section'] == 'Rail')
+    assert row['status'] == 'selected' and row['binding']['wheelScrollStep'] == 12
+    assert row['binding']['targetPaths']['StaticItems'].endswith('/RailContent/StaticItems')
+    del audit['scriptScrolls']  # Replay an audit saved before this mapping existed.
+    assert create_migration_plan(options, audit)['graphPlan'] == plan['graphPlan']
+    prefab = tmp_path / 'Panel.prefab'
+    assert execute_plan(plan, prefab, tmp_path / 'report.json')['ok']
+    match, = call_json('prefab_tool', 'find', prefab, '--comp', 'cc.Scrollbar')['matches']
+    assert match['path'] == 'Panel/Page/Body/Scroll_RailContent/Rail'

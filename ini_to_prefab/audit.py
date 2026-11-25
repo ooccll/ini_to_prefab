@@ -110,12 +110,21 @@ def audit_ini(path: Path, lua_paths: list[Path] | None = None, *, probe_hidden_l
     return {'kind': 'ini-migration-audit', 'input': str(path), 'sha256': sha256(path),
             'sectionCount': len(sections), 'typeCounts': dict(Counter(c.get('._WndType', '') for c in sections.values())),
             'sections': sections, 'graph': graph, 'layout': layout, 'visual':visual, 'references': references, 'lua': lua, 'scrolls': scrolls,
+            'scriptScrolls': script_scroll_facts(sections, lua),
             'handleFacts': [{'section': n, 'parent': c.get('._Parent'), 'children': graph['children'][n],
                 'incomingReferences': [r for r in references if r['exactTarget'] == n],
                 'luaEvidence': [e for e in lua['evidence'] if n in e['sections']]}
                 for n, c in sections.items() if c.get('._WndType') == 'Handle'],
             'buttonFacts': [{'section': n, 'children': graph['children'][n], 'attributes': c}
                 for n, c in sections.items() if c.get('._WndType') == 'WndButton']}
+
+
+def script_scroll_facts(sections: dict, lua: dict) -> dict:
+    from .script_scroll_evidence import detect_script_scrolls
+    sources = ((entry['path'], Path(entry['path']).read_text(encoding=entry.get('encoding', 'gb18030')))
+               for entry in lua['files'])
+    matches, warnings = detect_script_scrolls(sections, sources)
+    return {'matches': matches, 'warnings': warnings}
 
 
 def discover_lua_facts(ini: Path, sections: dict, explicit: list[Path]) -> dict:

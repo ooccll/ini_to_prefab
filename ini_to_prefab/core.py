@@ -400,7 +400,8 @@ class PrefabBuilder:
                  colors: dict[str, tuple[int, int, int]] | None = None,
                  scroll_specs: dict[str, dict] | None = None, font_uuid: str | None = None, layout_facts: dict | None = None, visual_facts: dict | None = None, visual_assets: dict | None = None,
                  string_tables: dict[int, dict[str, str]] | None = None,
-                 lua_referenced_sections: set[str] | None = None):
+                 lua_referenced_sections: set[str] | None = None,
+                 script_scrolls: list[dict] | None = None):
         self.root_name = root_name
         self.sections = sections
         self.report = report
@@ -412,6 +413,7 @@ class PrefabBuilder:
         self.font_defs = font_defs or {}
         self.colors = colors or {}
         self.scroll_specs = scroll_specs or {}
+        self.script_scrolls = script_scrolls or []
         self.font_uuid = font_uuid
         self.layout_facts = layout_facts
         self.visual_facts = visual_facts
@@ -1537,6 +1539,9 @@ class PrefabBuilder:
         bind_toggle_images(self)
         from .frame_drag import add_frame_drag_areas
         add_frame_drag_areas(self)
+        if self.script_scrolls:
+            from .script_scroll_graph import apply_script_scrolls
+            apply_script_scrolls(self, self.script_scrolls)
         self._report_native_limits()
         return self.objects
 
@@ -1872,6 +1877,9 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
         if name == root_name or node.get("_parent") is None:
             record.update({"mode": "root_owned_by_instance", "reason": "Root position is controlled by the prefab instance"})
             continue
+        if node.get("_migrationOrigin", {}).get("scriptScrollPosition"):
+            record.update(mode="component_controlled", reason="Placement belongs to the native scrollbar or scripted scroll content")
+            continue
 
         parent_id = node["_parent"].get("__id__")
         if not isinstance(parent_id, int) or not (0 <= parent_id < len(objects)):
@@ -2058,10 +2066,16 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
                 prepare_localization(hd, visual_assets, options.client_root, [sections])
         resources.extend(visual_assets['inputs'])
     lua_referenced_sections = {name for evidence in audit['lua']['evidence'] for name in evidence['sections']}
+    script_scrolls = audit.get('scriptScrolls')
+    if script_scrolls is None:
+        # Older audit reports still contain the hashed Lua inputs.
+        from .audit import script_scroll_facts
+        script_scrolls = script_scroll_facts(sections, audit['lua'])
+    report['warnings'].extend(script_scrolls['warnings'])
     builder = PrefabBuilder(root, sections, report, resolver, _load_strings(options.client_root, sections[root]),
         _load_numeric_ini(elem / "Font.ini"), _load_numeric_ini(elem / "fontlist.ini"),
         _load_colors(elem / "Color.txt"), decisions.get("scrolls", {}), options.font_uuid, layout, visual, visual_assets,
-        lua_referenced_sections=lua_referenced_sections)
+        lua_referenced_sections=lua_referenced_sections, script_scrolls=script_scrolls['matches'])
     private_table = sections[root].get('StringTable', '')
     private_path = options.client_root / private_table.replace('\\','/') if private_table else None
     builder.string_tables = {0: _load_string_table(options.client_root / 'ui/Scheme/Case/string.txt'),
@@ -2106,6 +2120,16 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     if automatic:
         selected, auto_review = automatic_decisions(objects, audit, preserve_hierarchy=preserve_hierarchy)
         decisions.update(selected)
+        script_matches = {row['track']: row for row in script_scrolls['matches']}
+        for row in scroll_review:
+            match = script_matches.get(row['section'])
+            if match:
+                binding = builder.visual_bindings.get(row['section'], {}).get('nativeScrollbar')
+                if binding:
+                    row.update(status='selected', reason='lua_scroll_binding', binding=binding)
+                else:
+                    row['reason'] = 'script_scroll_unmapped'
+                row['source'] = match
         auto_review['scrolls'] = scroll_review
     objects, changes, bindings = simplify(objects, audit, decisions)
     positioning = add_position_widgets(objects, sections, root, report)

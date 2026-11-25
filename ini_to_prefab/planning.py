@@ -38,6 +38,8 @@ def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[di
     def protect(name, operation):
         if name not in audit['sections'] or name not in names or names[name] in removed:
             raise ValueError(f'unknown or previously removed section: {name}')
+        if objects[names[name]].get('_migrationOrigin', {}).get('scriptScrollPosition'):
+            raise ValueError(f'{name}: retained by the script-driven scroll binding')
         if name in audit.get('hdWidgetTargets', ()):
             raise ValueError(f'{name}: required by an HD Widget target')
         if not operation.get('reason'):
