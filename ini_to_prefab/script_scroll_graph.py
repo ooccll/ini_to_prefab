@@ -157,7 +157,7 @@ def _prepare(builder, match):
     exterior = [(l, b, r, t) for l, b, r, t in bounds if l < 0 or b < 0 or r > width or t > height]
     clip_node_name = None
     if exterior:
-        clip_node_name = 'view'
+        clip_node_name = 'MashView'
         while clip_node_name in existing:
             clip_node_name += '_'
     # The native reader also clips children to the ScrollView's world rectangle.

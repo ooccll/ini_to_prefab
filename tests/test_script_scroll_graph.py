@@ -80,23 +80,24 @@ def test_bulletin_scroll_hierarchy_positions_and_component_refs():
 
     assert children(builder.root_name) == [MATCH['handle']]
     assert children(MATCH['handle']) == ['Scroll_BulletinContent']
-    assert children('Scroll_BulletinContent') == ['view', MATCH['track']]
-    assert children('view') == ['BulletinContent']
+    assert children('Scroll_BulletinContent') == ['MashView', MATCH['track']]
+    assert children('MashView') == ['BulletinContent']
     assert children(MATCH['track']) == ['Btn_Split', 'Btn_Up', 'Btn_Down']
     assert set(components(MATCH['handle'])) == {'cc.Widget'}
     assert set(components('Scroll_BulletinContent')) == {'cc.ScrollView', 'cc.Widget'}
-    assert set(components('view')) == {'cc.Mask', 'cc.Widget'}
-    assert objects[components('view')['cc.Mask']['node']['__id__']] is nodes['view']
+    clip = nodes['MashView']
+    assert set(components('MashView')) == {'cc.Mask', 'cc.Widget'}
+    assert objects[components('MashView')['cc.Mask']['node']['__id__']] is clip
     assert sum(o['__type__'] == 'cc.Mask' for o in objects) == 1
-    clip_widget = components('view')['cc.Widget']
-    clip_widget_target = clip_widget['_target'] or nodes['view']['_parent']
+    clip_widget = components('MashView')['cc.Widget']
+    clip_widget_target = clip_widget['_target'] or clip['_parent']
     assert clip_widget['_alignFlags'] == 13 and objects[clip_widget_target['__id__']] is nodes['Scroll_BulletinContent']
     assert all(clip_widget[k] == 0 for k in ('_left', '_top', '_bottom'))
-    assert nodes['view']['_trs']['array'][:2] == [0, 0]
-    assert nodes['view']['_trs']['array'][7:9] == [1, 1]
-    assert nodes['view']['_contentSize']['width'] == pytest.approx(208 / physical_scale)
-    assert nodes['view']['_contentSize']['height'] == 153
-    assert nodes['view']['_anchorPoint'] == nodes['Scroll_BulletinContent']['_anchorPoint']
+    assert clip['_trs']['array'][:2] == [0, 0]
+    assert clip['_trs']['array'][7:9] == [1, 1]
+    assert clip['_contentSize']['width'] == pytest.approx(208 / physical_scale)
+    assert clip['_contentSize']['height'] == 153
+    assert clip['_anchorPoint'] == nodes['Scroll_BulletinContent']['_anchorPoint']
     assert world_rect(objects, nodes['BulletinContent']['_parent']['__id__']) == pytest.approx(before['handle'])
     assert not components('BulletinContent')
     assert nodes['Scroll_BulletinContent']['_trs']['array'][:2] == [-104, -76.5]
@@ -214,27 +215,31 @@ def test_content_mask_excludes_only_exterior_fixed_controls(control, left, insid
         assert mask_id == builder.node_ids[MATCH['handle']]
         assert content['_parent'] == scroll['node']
     else:
+        assert objects[mask_id]['_name'] == 'MashView'
         assert objects[mask_id]['_parent'] == scroll['node']
         assert content['_parent'] == mask['node']
 
 
-def test_external_track_uses_authored_viewport_anchor_and_preserves_existing_view_node():
+@pytest.mark.parametrize('panel_name', ['LoginPassword', 'OtherPanel'])
+def test_external_track_uses_authored_viewport_anchor_and_preserves_existing_view_node(panel_name):
     src = sections()
     src[MATCH['handle']].update(PivotX='0.25', PivotY='0.75')
-    src['view'] = {'._WndType': 'Handle', '._Parent': 'Root', 'Width': '8', 'Height': '8'}
-    builder, objects, _ = graph(src, name='OtherPanel')
+    src['MashView'] = {'._WndType': 'Handle', '._Parent': 'Root', 'Width': '8', 'Height': '8'}
+    builder, objects, _ = graph(src, name=panel_name)
     before = fixed_rects(builder)
-    existing_view_id = builder.node_ids['view']
+    existing_view_id = builder.node_ids['MashView']
     original_parent = objects[existing_view_id]['_parent']
     apply_script_scrolls(builder, [MATCH])
 
-    assert fixed_rects(builder) == before
+    for role, rect in fixed_rects(builder).items():
+        assert rect == pytest.approx(before[role])
+    assert objects[existing_view_id]['_name'] == 'MashView'
     assert objects[existing_view_id]['_parent'] == original_parent
     mask, = (o for o in objects if o['__type__'] == 'cc.Mask')
     clip_id = mask['node']['__id__']
-    assert clip_id != existing_view_id and objects[clip_id]['_name'] != 'view'
-    assert world_rect(objects, clip_id) == before['handle']
-    assert world_rect(objects, builder.node_ids[MATCH['track']])[0] == before['handle'][2] + 9
+    assert clip_id != existing_view_id and objects[clip_id]['_name'] == 'MashView_'
+    assert world_rect(objects, clip_id) == pytest.approx(before['handle'])
+    assert world_rect(objects, builder.node_ids[MATCH['track']])[0] == pytest.approx(before['handle'][2] + 9)
 
 
 def test_generic_content_height_and_top_edge_follow_source_items():
