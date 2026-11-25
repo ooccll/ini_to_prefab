@@ -38,8 +38,36 @@ def graph(source, hd=True, name='LoginPassword'):
     return builder, builder.build(), report
 
 
+def world_rect(objects, node_id):
+    """Accumulate the unrotated, positive scales and translations in these fixtures."""
+    node = objects[node_id]
+    size, anchor = node['_contentSize'], node['_anchorPoint']
+    left, bottom = -size['width'] * anchor['x'], -size['height'] * anchor['y']
+    right, top = left + size['width'], bottom + size['height']
+    while node is not None:
+        trs = node['_trs']['array']
+        x, y, sx, sy = trs[0], trs[1], trs[7], trs[8]
+        left, right = x + sx * left, x + sx * right
+        bottom, top = y + sy * bottom, y + sy * top
+        node = objects[node['_parent']['__id__']] if node['_parent'] else None
+    return left, bottom, right, top
+
+
+def fixed_rects(builder):
+    return {role: world_rect(builder.objects, builder.node_ids[MATCH[role]])
+            for role in ('handle', 'track', 'thumb', 'decrement', 'increment')}
+
+
 def test_bulletin_scroll_hierarchy_positions_and_component_refs():
     builder, objects, report = graph(sections())
+    before = fixed_rects(builder)
+    original_labels = {name: world_rect(objects, builder.node_ids[name])
+                       for name in ('Text_Bulletin_Content', 'Text_Bulletin_Data')}
+    physical_scale = 232 / 208
+    # A source layout probe can already have installed the rectangle mask.
+    handle_id = builder.node_ids[MATCH['handle']]
+    mask_id = builder._mask(MATCH['handle'], handle_id, {})
+    objects[handle_id]['_components'].append({'__id__': mask_id})
     apply_script_scrolls(builder, [MATCH])
     add_position_widgets(objects, builder.sections, builder.root_name, report)
     nodes = {obj['_name']: obj for obj in objects if obj['__type__'] == 'cc.Node'}
@@ -52,19 +80,44 @@ def test_bulletin_scroll_hierarchy_positions_and_component_refs():
 
     assert children(builder.root_name) == [MATCH['handle']]
     assert children(MATCH['handle']) == ['Scroll_BulletinContent']
-    assert children('Scroll_BulletinContent') == ['BulletinContent', MATCH['track']]
+    assert children('Scroll_BulletinContent') == ['view', MATCH['track']]
+    assert children('view') == ['BulletinContent']
     assert children(MATCH['track']) == ['Btn_Split', 'Btn_Up', 'Btn_Down']
-    assert set(components(MATCH['handle'])) == {'cc.Mask', 'cc.Widget'}
+    assert set(components(MATCH['handle'])) == {'cc.Widget'}
     assert set(components('Scroll_BulletinContent')) == {'cc.ScrollView', 'cc.Widget'}
+    assert set(components('view')) == {'cc.Mask', 'cc.Widget'}
+    assert objects[components('view')['cc.Mask']['node']['__id__']] is nodes['view']
+    assert sum(o['__type__'] == 'cc.Mask' for o in objects) == 1
+    clip_widget = components('view')['cc.Widget']
+    clip_widget_target = clip_widget['_target'] or nodes['view']['_parent']
+    assert clip_widget['_alignFlags'] == 13 and objects[clip_widget_target['__id__']] is nodes['Scroll_BulletinContent']
+    assert all(clip_widget[k] == 0 for k in ('_left', '_top', '_bottom'))
+    assert nodes['view']['_trs']['array'][:2] == [0, 0]
+    assert nodes['view']['_trs']['array'][7:9] == [1, 1]
+    assert nodes['view']['_contentSize']['width'] == pytest.approx(208 / physical_scale)
+    assert nodes['view']['_contentSize']['height'] == 153
+    assert nodes['view']['_anchorPoint'] == nodes['Scroll_BulletinContent']['_anchorPoint']
+    assert world_rect(objects, nodes['BulletinContent']['_parent']['__id__']) == pytest.approx(before['handle'])
     assert not components('BulletinContent')
     assert nodes['Scroll_BulletinContent']['_trs']['array'][:2] == [-104, -76.5]
     assert nodes['BulletinContent']['_trs']['array'][:2] == [0, 0]
-    assert nodes[MATCH['track']]['_trs']['array'][:2] == [120.5, 4.5]
+    scroll_node = nodes['Scroll_BulletinContent']
+    assert scroll_node['_contentSize'] == nodes[MATCH['handle']]['_contentSize']
+    assert scroll_node['_trs']['array'][7:9] == pytest.approx([physical_scale, 1])
+    outer = world_rect(objects, nodes[MATCH['track']]['_parent']['__id__'])
+    assert outer == pytest.approx((before['handle'][0], before['handle'][1], before['track'][2], before['handle'][3]))
+    assert nodes[MATCH['track']]['_trs']['array'][:2] == pytest.approx([224.5 / physical_scale, 81])
+    assert nodes[MATCH['track']]['_trs']['array'][7:9] == pytest.approx([1 / physical_scale, 1])
+    for role, rect in fixed_rects(builder).items():
+        assert rect == pytest.approx(before[role])
+    assert before['track'][0] - before['handle'][2] == 9
     assert nodes['Btn_Up']['_trs']['array'][:2] == [-10.5, 79]
     assert nodes['Btn_Down']['_trs']['array'][:2] == [-10.5, -61]
     for name, xy, align in (('Text_Bulletin_Content', [0, 153], 0), ('Text_Bulletin_Data', [0, 63], 2)):
         assert nodes[name]['_trs']['array'][:2] == xy
         assert nodes[name]['_anchorPoint']['x'] == 0 and nodes[name]['_anchorPoint']['y'] == 1
+        assert nodes[name]['_trs']['array'][7:9] == pytest.approx([1 / physical_scale, 1])
+        assert world_rect(objects, builder.node_ids[name]) == pytest.approx(original_labels[name])
         label = components(name)['cc.Label']
         assert 'cc.Widget' not in components(name)
         assert label['_N$horizontalAlign'] == align and label['_N$verticalAlign'] == 0
@@ -82,7 +135,8 @@ def test_bulletin_scroll_hierarchy_positions_and_component_refs():
     for field, match_key in [('handleButton', 'thumb'), ('decrementButton', 'decrement'), ('incrementButton', 'increment')]:
         assert objects[bar[field]['__id__']] is components(MATCH[match_key])['cc.Button']
     widget = components('Scroll_BulletinContent')['cc.Widget']
-    assert widget['_alignFlags'] == 45 and objects[widget['_target']['__id__']] is nodes[MATCH['handle']]
+    assert widget['_alignFlags'] == 13 and objects[widget['_target']['__id__']] is nodes[MATCH['handle']]
+    assert all(widget[k] == 0 for k in ('_left', '_top', '_bottom'))
     plan = symbolic_plan(objects, 'bulletin')
     assert sum(c['type'] == 'cc.Button' for c in plan['components']) == 3
     assert all(c['node'] != 'n/source/Handle_BulletinMessage' for c in plan['components'] if c['type'] == 'cc.Button')
@@ -91,6 +145,96 @@ def test_bulletin_scroll_hierarchy_positions_and_component_refs():
     assert binding['sourcePaths']['Btn_Up'] == 'LoginPassword/Btn_Up'
     assert binding['targetPaths']['Btn_Up'].endswith('/Scroll_BulletinContent/Scroll_Bulletin/Btn_Up')
     assert not any(w['code'] == 'item_events_partial' for w in report['warnings'])
+
+
+def test_bulletin_compensates_nonzero_label_x_without_changing_its_source_width():
+    src = sections()
+    src['Text_Bulletin_Data'].update(Left='11', Width='190')
+    builder, objects, _ = graph(src)
+    date_id = builder.node_ids['Text_Bulletin_Data']
+    before = world_rect(objects, date_id)
+    apply_script_scrolls(builder, [MATCH])
+    date = objects[date_id]
+    assert date['_trs']['array'][0] == pytest.approx(11 * 208 / 232)
+    assert date['_contentSize']['width'] == 190
+    assert world_rect(objects, date_id) == pytest.approx(before)
+
+
+@pytest.mark.parametrize('case', ['auto_width', 'third_item', 'non_label', 'left_track', 'above_viewport'])
+def test_horizontal_compensation_requires_two_labels_fixed_width_and_right_side_overflow(case):
+    src = sections()
+    if case == 'auto_width':
+        src[MATCH['handle']]['AutoSize'] = '1'
+    elif case == 'third_item':
+        src['Extra'] = {'._Parent': MATCH['handle'], '._WndType': 'Text'}
+    elif case == 'non_label':
+        src['Text_Bulletin_Data']['._WndType'] = 'Handle'
+    elif case == 'left_track':
+        src[MATCH['track']]['Left'] = '-25'
+    elif case == 'above_viewport':
+        src[MATCH['track']]['Top'] = '-10'
+    builder, objects, _ = graph(src)
+    before = fixed_rects(builder)
+    apply_script_scrolls(builder, [MATCH])
+    scroll, = (o for o in objects if o['__type__'] == 'cc.ScrollView')
+    owner = objects[scroll['node']['__id__']]
+    assert owner['_contentSize']['width'] == 208 and owner['_trs']['array'][7] == 1
+    assert fixed_rects(builder) == before
+
+
+@pytest.mark.parametrize(('control', 'left', 'inside'), [
+    ('track', 194, True),       # Flush with the right edge, still entirely inside.
+    ('track', 195, False),      # A single pixel outside the mask.
+    ('track', 400, False),      # Detached track at source coordinates.
+    ('track', -20, False),      # Track to the left of the text.
+    ('decrement', 206, False),  # Only an arrow crosses the edge.
+    ('thumb', 22, False),       # The track fits; its local thumb extends beyond the view.
+])
+def test_content_mask_excludes_only_exterior_fixed_controls(control, left, inside):
+    src = sections()
+    src[MATCH['track']]['Left'] = '185'
+    src[MATCH['decrement']].update(Left='183', Top='1', Width='8', Height='8')
+    src[MATCH['increment']].update(Left='183', Top='142', Width='8', Height='8')
+    src[MATCH[control]]['Left'] = str(left)
+    builder, objects, _ = graph(src, name='OtherScreen')
+    before = fixed_rects(builder)
+    apply_script_scrolls(builder, [MATCH])
+
+    scroll, = (o for o in objects if o['__type__'] == 'cc.ScrollView')
+    mask, = (o for o in objects if o['__type__'] == 'cc.Mask')
+    bar, = (o for o in objects if o['__type__'] == 'cc.Scrollbar')
+    assert fixed_rects(builder) == before
+    assert objects[scroll['node']['__id__']]['_trs']['array'][7] == 1
+    assert objects[builder.node_ids[MATCH['track']]]['_parent'] == scroll['node']
+    assert objects[scroll['_N$verticalScrollBar']['__id__']] is bar
+    content = objects[scroll['_N$content']['__id__']]
+    mask_id = mask['node']['__id__']
+    assert world_rect(objects, mask_id) == before['handle']
+    if inside:
+        assert mask_id == builder.node_ids[MATCH['handle']]
+        assert content['_parent'] == scroll['node']
+    else:
+        assert objects[mask_id]['_parent'] == scroll['node']
+        assert content['_parent'] == mask['node']
+
+
+def test_external_track_uses_authored_viewport_anchor_and_preserves_existing_view_node():
+    src = sections()
+    src[MATCH['handle']].update(PivotX='0.25', PivotY='0.75')
+    src['view'] = {'._WndType': 'Handle', '._Parent': 'Root', 'Width': '8', 'Height': '8'}
+    builder, objects, _ = graph(src, name='OtherPanel')
+    before = fixed_rects(builder)
+    existing_view_id = builder.node_ids['view']
+    original_parent = objects[existing_view_id]['_parent']
+    apply_script_scrolls(builder, [MATCH])
+
+    assert fixed_rects(builder) == before
+    assert objects[existing_view_id]['_parent'] == original_parent
+    mask, = (o for o in objects if o['__type__'] == 'cc.Mask')
+    clip_id = mask['node']['__id__']
+    assert clip_id != existing_view_id and objects[clip_id]['_name'] != 'view'
+    assert world_rect(objects, clip_id) == before['handle']
+    assert world_rect(objects, builder.node_ids[MATCH['track']])[0] == before['handle'][2] + 9
 
 
 def test_generic_content_height_and_top_edge_follow_source_items():
@@ -135,16 +279,14 @@ def test_unrepresentable_scroll_keeps_the_complete_original_graph(hd, change, re
 
 
 @pytest.mark.parametrize(('change', 'reason'), [
-    ('clip', '裁剪区域之外'), ('hidden_handle', '显隐独立'), ('hidden_track', '显隐独立'),
+    ('hidden_handle', '显隐独立'), ('hidden_track', '显隐独立'),
     ('scale', '旋转、缩放'), ('anchor', 'Widget'), ('stretch', 'Widget'), ('locked', '显隐约束'),
     ('parent_layout', 'Layout'), ('interposed', '原绘制顺序'), ('zero_thumb', '点击区域'), ('no_travel', '行程'),
 ])
 def test_graph_conflicts_are_reported_before_reparenting(change, reason):
     src = sections()
     src[MATCH['track']]['Left'] = '185'
-    if change == 'clip':
-        src[MATCH['track']]['Left'] = '400'
-    elif change == 'anchor':
+    if change == 'anchor':
         src['Text_Bulletin_Data']['AnchorDst'] = 'OtherNode'
     elif change == 'stretch':
         src[MATCH['increment']]['StretchAnchorDst'] = 'OtherNode'

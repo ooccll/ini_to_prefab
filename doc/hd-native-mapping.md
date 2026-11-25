@@ -73,7 +73,9 @@ HD 导出器要求轨道是 ScrollView 的直接子节点，滑块及绑定的�
 
 ### 由 Lua 联动的公告滚动框
 
-`LoginPassword.ini` 的公告页使用同级裁剪 Handle、纵向滚动条和两个方向按钮。转换器核对旧 Lua 中滚轮操作的轨道、轨道驱动的内容位移、按内容高度更新的步数，以及方向按钮操作的对象。关系唯一且 HD 工程支持交互滚动条时，工具在原裁剪 Handle 内生成四边贴合的 ScrollView。内容层和轨道是 ScrollView 的直接子节点，滑块和方向按钮归入轨道。仅声明 `PixelScroll=1` 的 Handle 保留源裁剪语义。
+`LoginPassword.ini` 的公告页使用同级裁剪 Handle、纵向滚动条和两个方向按钮。转换器核对旧 Lua 中滚轮操作的轨道、轨道驱动的内容位移、按内容高度更新的步数，以及方向按钮操作的对象。关系唯一且 HD 工程支持交互滚动条时，工具在原 Handle 内生成 ScrollView，轨道挂在 ScrollView 下，滑块和方向按钮归入轨道。工具从共同父节点换算各控件位置。轨道或按钮越出正文区域时，工具把矩形 Mask 放在固定的 `view` 节点上，只裁剪滚动内容。仅声明 `PixelScroll=1` 的 Handle 保留源裁剪语义。
+
+以 `Page_Bulletin` 左上角为原点，公告正文从 `(34, 20)` 开始，尺寸为 208×153。轨道从 `(251, 25)` 开始，尺寸为 15×134。HD 原生端按 ScrollView 自身的屏幕矩形裁剪轨道。对这个固定宽度的登录公告，工具让 ScrollView 的屏幕宽度覆盖正文、9 像素间距和轨道，共 232 像素。脚本读取的逻辑宽度仍是 208。文字和轨道使用逆向横向缩放，保留各自在源公告页中的显示尺寸。
 
 登录公告采用人工面板 `Login/PanelLogin.prefab` 中 `Scroll_BulletinContent` 的参数，方向按钮每次移动 20 像素，滚轮每格移动 10 像素。生成的 ScrollView 将 `cancelInnerEvents` 设为 `false`，使 Creator 在拖动超过触摸阈值时继续向滑块发送移动事件。该字段只影响 Creator 的手势分发，HD 原生导出器按滑块和方向按钮的绑定导出轨道。
 

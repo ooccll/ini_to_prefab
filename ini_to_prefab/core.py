@@ -858,8 +858,7 @@ class PrefabBuilder:
                     'limitations': limitations,
                 })
         if separate_blur_sprite:
-            component_ids.append(self._content_widget(
-                name, owner_id, name, {'Width': paint['w'], 'Height': paint['h']}))
+            component_ids.append(self._content_widget(owner_id))
         if owner_id!=node_id:
             self.objects[owner_id]["_components"].extend({"__id__": cid} for cid in component_ids)
             return []
@@ -1357,15 +1356,17 @@ class PrefabBuilder:
                             vertical_direction=vertical_direction,
                             horizontal_direction=horizontal_direction)
 
-    def _content_widget(self, name: str, node_id: int, parent_name: str, cfg: dict[str, str]) -> int:
-        target_id = self.node_ids.get(parent_name)
+    def _content_widget(self, node_id: int, *, stretch_width: bool = True) -> int:
+        node = self.objects[node_id]
+        size = node['_contentSize']
         return self.add({"__type__": "cc.Widget", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
-                         "_enabled": True, "alignMode": WIDGET_ALIGN_MODE, "_target": {"__id__": target_id} if target_id else None,
-                         "_alignFlags": 45, "_left": 0, "_right": 0, "_top": 0, "_bottom": 0,
+                         "_enabled": True, "alignMode": WIDGET_ALIGN_MODE, "_target": node["_parent"],
+                         "_alignFlags": 45 if stretch_width else 13,  # TOP | BOTTOM | LEFT, optionally RIGHT
+                         "_left": 0, "_right": 0, "_top": 0, "_bottom": 0,
                          "_verticalCenter": 0, "_horizontalCenter": 0, "_isAbsLeft": True,
                          "_isAbsRight": True, "_isAbsTop": True, "_isAbsBottom": True,
                          "_isAbsHorizontalCenter": True, "_isAbsVerticalCenter": True,
-                         "_originalWidth": _num(cfg.get("Width")), "_originalHeight": _num(cfg.get("Height")), "_id": ""})
+                         "_originalWidth": size["width"], "_originalHeight": size["height"], "_id": ""})
 
     def _sfx(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
         return self.add({"__type__": "cc.SFX", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
