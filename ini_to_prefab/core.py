@@ -1395,11 +1395,11 @@ class PrefabBuilder:
     def _widget(self, name: str, node_id: int, parent_name: str | None, cfg: dict[str, str]) -> int | None:
         if name in self.size_anchors and not (cfg.get('AnchorDst') or cfg.get('AnchorArgs')):
             return None  # Size-only relations are bound once the export tree is final.
-        if self.visual_assets.get('hdCapabilities', {}).get('crossWidgets'):
-            from .hd_anchor_geometry import has_cross_anchor
-            if has_cross_anchor(name, self.position_sections):
-                # Targets are resolved against the final export tree after simplification.
-                return None
+        from .hd_anchor_geometry import has_cross_anchor
+        if has_cross_anchor(name, self.position_sections,
+                            cross_widgets=self.visual_assets.get('hdCapabilities', {}).get('crossWidgets', False)):
+            # Targets are resolved against the final export tree after simplification.
+            return None
         if parent_name:
             parent_cfg = self.sections.get(parent_name, {})
             parent_type = parent_cfg.get("._WndType", "")
@@ -2105,15 +2105,13 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
             for path in (Path(entry["path"]),Path(entry["path"]+".meta")):
                 resources.append({"path":str(path),"sha256":sha256(path)})
         report["warnings"].extend(options.visual_assets["unknowns"])
-    specs = {}
-    if visual_assets.get('hdCapabilities', {}).get('crossWidgets'):
-        from .hd_anchor_geometry import has_cross_anchor, cross_widget_spec
-        positions = builder.position_sections
-        specs = {name: cross_widget_spec(name, positions, layout, size_anchor=builder.size_anchors.get(name))
-                 for name in positions if has_cross_anchor(name, positions)}
+    from .hd_anchor_geometry import cross_widget_specs, is_client_position
+    specs = cross_widget_specs(objects, builder.position_sections, layout, size_anchors=builder.size_anchors,
+                               cross_widgets=visual_assets.get('hdCapabilities', {}).get('crossWidgets', False))
     # Resolved targets (including unnamed ancestors reached via "..") must
     # survive automatic Handle folding and button background merging.
     protected = {target for target, attrs, _ in specs.values() if attrs}
+    protected.update(name for name in specs if is_client_position(sections[name]))
     protected.update(anchor.target for anchor in builder.size_anchors.values())
     if protected:
         audit = dict(audit, hdWidgetTargets=protected)

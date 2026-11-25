@@ -55,6 +55,22 @@ def node_and_widget(objects, name):
     return node, widgets[0]
 
 
+@pytest.mark.parametrize('cross_widgets', [False, True])
+def test_client_position_uses_root_with_or_without_hd_cross_widgets(tmp_path, cross_widgets):
+    path = write_ini(tmp_path, Group=window(20, 30, 100, 75),
+                     Logo=window(25, 62, 40, 15, **{'._Parent': 'Group'},
+                                 AnchorDst='client', AnchorArgs='BOTTOMLEFT,BOTTOMLEFT,30,-20'))
+    assets = capabilities()
+    assets['hdCapabilities']['crossWidgets'] = cross_widgets
+    result = convert(path, assets)
+    objects = read_json(result.prefab_path)
+    logo, widget = node_and_widget(objects, 'Logo')
+    assert widget['_target'] == objects[0]['data']
+    assert (widget['_alignFlags'], widget['_left'], widget['_bottom']) == (12, 30, 20)
+    assert logo['_trs']['array'][:2] == [-20, -205]
+    assert any(w['code'] == 'client_anchor_as_root' and w['node'] == 'Logo' for w in result.report['warnings'])
+
+
 @pytest.mark.parametrize('size_anchor_supported', [True, False])
 def test_prefab_preserves_separate_size_anchor_and_source_geometry(size_anchor_ini, size_anchor_supported):
     result = convert(size_anchor_ini, capabilities(size_anchor_supported))

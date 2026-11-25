@@ -55,7 +55,8 @@ def _geometry(node):
     return x, y, w, h, ax, ay
 
 
-def _assert_design_geometry(objects, source, target, source_path, target_path, attrs):
+def _design_translation(objects, source, target, source_path, target_path, attrs, *, client=False):
+    """Local displacement needed to satisfy the Widget in the current design geometry."""
     x, y, w, h, ax, ay = _geometry(objects[source])
     tx, ty, tw, th, tax, tay = _geometry(objects[target])
     if target_path:
@@ -73,15 +74,24 @@ def _assert_design_geometry(objects, source, target, source_path, target_path, a
     actual = x - w * ax, y - h * ay, x + w * (1 - ax), y + h * (1 - ay)
     left, bottom, right, top = actual
     dst_left, dst_bottom, dst_right, dst_top = bounds
-    offsets = (
-        (8, left - dst_left, '_left'), (32, dst_right - right, '_right'),
-        (1, dst_top - top, '_top'), (4, bottom - dst_bottom, '_bottom'),
-        (16, (left + right - dst_left - dst_right) / 2, '_horizontalCenter'),
-        (2, (bottom + top - dst_bottom - dst_top) / 2, '_verticalCenter'),
-    )
-    for bit, offset, field in offsets:
-        if attrs['_alignFlags'] & bit and not math.isclose(offset, attrs[field], rel_tol=0, abs_tol=1e-5):
+
+    def axis_delta(fields):
+        deltas = [sign * (attrs[field] - actual) for bit, field, actual, sign in fields
+                  if attrs['_alignFlags'] & bit]
+        if not all(math.isfinite(d) and abs(d) < 3.4e38 for d in deltas):
+            raise ValueError('挂靠位移超出导出范围')
+        if not client and any(abs(d) > 1e-5 for d in deltas):
             raise ValueError('精简后的节点几何与源挂靠边距不一致')
+        if client and len(deltas) > 1 and max(deltas) - min(deltas) > 1e-5:
+            raise ValueError('精简后的节点尺寸与源挂靠边距不一致')
+        return deltas[0] if deltas else 0
+
+    return (
+        axis_delta(((8, '_left', left - dst_left, 1), (32, '_right', dst_right - right, -1),
+                    (16, '_horizontalCenter', (left + right - dst_left - dst_right) / 2, 1))),
+        axis_delta(((4, '_bottom', bottom - dst_bottom, 1), (1, '_top', dst_top - top, -1),
+                    (2, '_verticalCenter', (bottom + top - dst_bottom - dst_top) / 2, 1))),
+    )
 
 
 def _source_components(objects):
@@ -208,12 +218,11 @@ def _remove_components(objects, removed):
 
 
 def bind_cross_widgets(objects, sections, layout, report, *, specs=None):
-    from .hd_anchor_geometry import cross_widget_spec, has_cross_anchor
+    from .hd_anchor_geometry import cross_widget_specs, is_client_position
     from .planning import _walk_refs
 
     if specs is None:
-        specs = {name: cross_widget_spec(name, sections, layout) for name in sections
-                 if has_cross_anchor(name, sections)}
+        specs = cross_widget_specs(objects, sections, layout)
     if not specs:
         return
     root = objects[0]['data']['__id__']
@@ -238,6 +247,7 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None):
     explicit_cycles = _declared_cycles(declared)
 
     candidates = {}
+    client_paths = {}
     failed = {}
     for name, (target, attrs, error) in specs.items():
         try:
@@ -274,7 +284,10 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None):
                     raise ValueError('挂靠路径包含缩放、旋转或斜切')
             if projected.get(target_id) != projected.get(owner_id):
                 raise ValueError('坐标关系跨越滚动内容或轨道的运行时投影')
-            _assert_design_geometry(objects, owner_id, target_id, source_path, target_path, attrs)
+            client = is_client_position(sections[name])
+            _design_translation(objects, owner_id, target_id, source_path, target_path, attrs, client=client)
+            if client:
+                client_paths[owner_id] = source_path
             remove = []
             if owner_id in target_path:
                 # The direct child positioning Widget points back to the
@@ -304,12 +317,27 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None):
             name, *_ = candidates.pop(owner)
             failed[name] = 'Widget 的位置或尺寸依赖形成循环'
 
+    # Move accepted client anchors parent first. A nested client's local position
+    # must be computed after its ancestor has moved into the root coordinate frame.
+    for owner in sorted(client_paths.keys() & candidates.keys(), key=lambda n: len(client_paths[n])):
+        attrs = candidates[owner][3]
+        dx, dy = _design_translation(objects, owner, root, client_paths[owner], [], attrs, client=True)
+        position = objects[owner]['_trs']['array']
+        position[0] += dx
+        position[1] += dy
+
     removed = set()
     for owner, (name, target, target_id, attrs, remove, descendant) in candidates.items():
         widget = objects[widget_refs[owner]]
         widget.update(attrs, _enabled=True, _target={'__id__': target_id})
         record = records[name]
         record.update(mode='widget_cross_node', alignFlags=attrs['_alignFlags'], target=target)
+        if owner in client_paths:
+            source = {key: sections[name][key] for key in ('AnchorDst', 'AnchorArgs', 'AnchorDefault')
+                      if key in sections[name]}
+            record.update(mode='widget_client_as_root', source=source)
+            report['warnings'].append({'code': 'client_anchor_as_root', 'node': name, 'target': target,
+                                       'source': source, 'reason': '客户区位置锚点暂时相对 Prefab 根节点对齐'})
         for field in ('left', 'top', 'reason'):
             record.pop(field, None)
         if descendant:

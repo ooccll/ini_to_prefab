@@ -22,8 +22,16 @@ def _parent_alias(path, parent):
     return path in (parent, 'parent', '..', '../', '..\\')
 
 
-def has_cross_anchor(name, sections):
+def is_client_position(cfg):
+    return cfg.get('AnchorDst', '').strip() == 'client'
+
+
+def has_cross_anchor(name, sections, *, cross_widgets=True):
     cfg = sections[name]
+    if is_client_position(cfg):
+        return True  # An ancestor Widget can target the root even without the HD extension.
+    if not cross_widgets:
+        return False
     parent = cfg.get('._Parent')
     paths = [cfg.get('AnchorDst'), cfg.get('StretchAnchorDst')]
     if not any(paths):
@@ -162,7 +170,7 @@ def _number(text):
     return value
 
 
-def _map_axis(attrs, cfg, source, dest, i, side, relative, offset, stretch, size_follows):
+def _map_axis(attrs, cfg, source, dest, i, side, relative, offset, stretch, size_follows, *, check_position):
     coord, extent, key, fields = AXES[i]
     if (side is None) != (relative is None):
         raise ValueError('Bare source and target sides must constrain the same axes')
@@ -171,9 +179,10 @@ def _map_axis(attrs, cfg, source, dest, i, side, relative, offset, stretch, size
             raise ValueError('Size binding without a position binding cannot track a separate node')
         return
     size = source[extent]
-    expected = dest[coord] + relative * dest[extent] + offset - side * size
-    if abs(source[coord] - expected) > 1e-6:
-        raise ValueError('Declared anchor differs from the final source geometry')
+    if check_position:
+        expected = dest[coord] + relative * dest[extent] + offset - side * size
+        if abs(source[coord] - expected) > 1e-6:
+            raise ValueError('Declared anchor differs from the final source geometry')
     if stretch is not None:
         if (side != relative or dest[extent] + stretch <= 0 or
                 abs(size - dest[extent] - stretch) > 1e-6):
@@ -192,7 +201,21 @@ def _map_axis(attrs, cfg, source, dest, i, side, relative, offset, stretch, size
         attrs['_alignFlags'] |= flag
 
 
-def cross_widget_spec(name, sections, layout, *, size_anchor=None):
+def cross_widget_specs(objects, sections, layout, *, cross_widgets=True, size_anchors=None):
+    names = [name for name in sections if has_cross_anchor(name, sections, cross_widgets=cross_widgets)]
+    sizes = {}
+    if any(is_client_position(sections[name]) for name in names):
+        for obj in objects:
+            origin = obj.get('_migrationOrigin', {})
+            if obj.get('__type__') == 'cc.Node' and origin.get('kind') == 'source':
+                size = obj['_contentSize']
+                sizes[origin['section']] = {'w': size['width'], 'h': size['height']}
+    size_anchors = size_anchors or {}
+    return {name: cross_widget_spec(name, sections, layout, design_sizes=sizes,
+                                    size_anchor=size_anchors.get(name)) for name in names}
+
+
+def cross_widget_spec(name, sections, layout, *, size_anchor=None, design_sizes=None):
     if not has_cross_anchor(name, sections):
         return None, None, None
     cfg = sections[name]
@@ -209,7 +232,8 @@ def cross_widget_spec(name, sections, layout, *, size_anchor=None):
             raise ValueError('AnchorDefault disables the initial window position binding')
         if not cfg.get('AnchorDst') or not cfg.get('AnchorArgs'):
             raise ValueError('Cross-node Widget requires a source position relation')
-        target = resolve_anchor_target(name, cfg['AnchorDst'], sections)
+        client = is_client_position(cfg)
+        target = _root(name, sections) if client else resolve_anchor_target(name, cfg['AnchorDst'], sections)
         if name == target:
             raise ValueError('Widget cannot target itself')
         s, r, dx, dy = _args(cfg['AnchorArgs'])
@@ -226,14 +250,22 @@ def cross_widget_spec(name, sections, layout, *, size_anchor=None):
                     deltas[i] = _number(value)
             if deltas != [None, None] and resolve_anchor_target(name, cfg['StretchAnchorDst'], sections) != target:
                 raise ValueError('Position and size constraints use different targets')
-        source, dest = _final_rects(name, target, layout)
+        if client:
+            # The client's measured coordinates belong to a different rectangle.
+            # Use the generated node sizes and the declared margins in the root frame.
+            if not design_sizes or name not in design_sizes or target not in design_sizes:
+                raise ValueError('Client anchor requires the generated source and root sizes')
+            source, dest = design_sizes[name], design_sizes[target]
+        else:
+            source, dest = _final_rects(name, target, layout)
         attrs = {'_alignFlags': 0, '_originalWidth': source['w'], '_originalHeight': source['h']}
         for field, _, _ in (*H_FIELDS, *V_FIELDS):
             attrs[field] = 0
             attrs['_isAbs' + field[1].upper() + field[2:]] = True
         for i, delta in enumerate((dx, dy)):
             size_follows = size_anchor is not None and size_anchor.offsets[i] is not None
-            _map_axis(attrs, cfg, source, dest, i, sides[0][i], sides[1][i], _number(delta), deltas[i], size_follows)
+            _map_axis(attrs, cfg, source, dest, i, sides[0][i], sides[1][i], _number(delta),
+                      deltas[i], size_follows, check_position=not client)
     except ValueError as exc:
         return target, None, str(exc)
     return target, attrs, None

@@ -60,6 +60,40 @@ def test_sibling_widget_preserves_design_geometry_and_keeps_single_axis():
     assert not any(w['code'] == 'hd_cross_widget_static' for w in report['warnings'])
 
 
+def test_client_anchors_use_root_margins_with_unresolved_source_layout_and_nested_owners():
+    g, sections, layout, report = _graph({
+        'Group': _cfg('Root', (4, 3, 50, 40), AnchorDst='client', AnchorArgs='BOTTOMLEFT,BOTTOMLEFT,8,-10'),
+        'Logo': _cfg('Group', (5, 7, 30, 10), AnchorDst='client', AnchorArgs='BOTTOMLEFT,BOTTOMLEFT,30,-20'),
+        'Bottom': _cfg('Group', (7, 2, 10, 8), AnchorDst='client', AnchorArgs='BOTTOM,BOTTOM,999,-12'),
+    }, finalize=False)
+    for fact in layout['nodes'].values():
+        fact['status'] = 'parent-not-final'
+    # Bind the child before its parent in the input to exercise coordinate conversion order.
+    reordered = {name: sections[name] for name in ('Logo', 'Bottom', 'Group', 'Root')}
+    bind_cross_widgets(g, reordered, layout, report)
+    assert all(_target(g, name) == 'Root' for name in ('Logo', 'Bottom', 'Group'))
+    logo = _widget(g, 'Logo')
+    assert (logo['_alignFlags'], logo['_left'], logo['_bottom']) == (12, 30, 20)
+    assert _node(g, 'Group')['_trs']['array'][:2] == [-17, -20]
+    assert _node(g, 'Logo')['_trs']['array'][:2] == [12, -5]
+    assert _widget(g, 'Bottom')['_alignFlags'] == 4
+    assert _node(g, 'Bottom')['_trs']['array'][:2] == [-13, -14]
+    row = next(r for r in report['positioning']['nodes'] if r['node'] == 'Logo')
+    assert (row['mode'], row['target'], row['source']['AnchorDst']) == ('widget_client_as_root', 'Root', 'client')
+    assert {r['node'] for r in report['warnings'] if r['code'] == 'client_anchor_as_root'} == {'Logo', 'Bottom', 'Group'}
+
+
+def test_disabled_window_client_anchor_keeps_static_position_and_warning():
+    g, _, _, report = _graph({
+        'Logo': _cfg('Root', (5, 7, 30, 10), AnchorDst='client', AnchorArgs='BOTTOMLEFT,BOTTOMLEFT,30,-20',
+                     AnchorDefault='1'),
+    })
+    assert _widget(g, 'Logo')['_alignFlags'] == 9
+    assert _node(g, 'Logo')['_trs']['array'][:2] == [-30, 38]
+    assert any(w['code'] == 'hd_cross_widget_static' and 'AnchorDefault' in w['reason']
+               for w in report['warnings'])
+
+
 def test_parent_to_grandchild_records_baseline_and_preserves_independent_child_widgets():
     g, _, _, report = _graph({
         'P': _cfg('Root', (12, 14, 40, 40), AnchorDst='Mid/Child', AnchorArgs='TOPLEFT,TOPLEFT,-10,-10'),

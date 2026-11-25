@@ -55,6 +55,8 @@ HD 转换器为以下四种 `ImageType` 启用 `cc.SpriteExt` 的「实时背景
 
 `positioning.nodes` 中的 `widget_cross_node` 表示已经写入动态关系。未唯一导出、存在环、由其它布局控制、几何不一致或缺少足够证据的关系，在 `hd_cross_widget_static` 中附有源字段和原因。真实验收可用 `MacroSettingPanel.ini` 的 `Image_Bg_770x510_Ornament`，改变兄弟背景的尺寸后，装饰图应保持右下对齐。
 
+当子节点声明 `AnchorDst=client` 时，转换器暂用 Prefab 根节点代替游戏客户区，按 `AnchorArgs` 设置 Widget 并计算初始位置。多层子节点也直接挂根，单边锚点仅调整对应轴。例如 `LoginPassword/WndLogo` 的 `BOTTOMLEFT,BOTTOMLEFT,30,-20` 对应 Left=30、Bottom=20。根节点与客户区大小或位置不同时，控件跟随根节点。报告中的 `widget_client_as_root` 和发布告警 `client_anchor_as_root` 记录原始声明与实际目标，供后续接入客户区挂靠时核对。根节点自身的位置由实例控制，尺寸关联继续按下节处理。
+
 ## Widget 尺寸跟随
 
 支持「尺寸跟随」的 HD 工程会把 `StretchAnchorDst` 写入同一个 Widget 的「尺寸目标」。`StretchAnchorArgs` 的四项依次对应「跟随宽度、宽度增量、跟随高度、高度增量」。例如 `true,-8,false,0` 表示宽度始终为目标宽度减 8，高度保留原值。结果最小为 0。只写尺寸目标时，宽高都跟随，增量均为 0。

@@ -69,7 +69,7 @@ def test_fallback_to_frame_looks_up_window_then_item_path_without_name_guessing(
     facts = layout(rect(15, 13, 30, 16), name='FX')
     assert cross_widget_spec('Source', cfg, facts)[0] == 'FX'
     for invalid in ('group/Other,Inner/FX', 'group/tArGeT,missing/FX', 'group/tArGeT,Inner/fx',
-                    '../../Bad/FX', 'client', 'Normal/OtherFrame/Target'):
+                    '../../Bad/FX', 'Normal/OtherFrame/Target'):
         cfg['Source']['AnchorDst'] = invalid
         target, attrs, reason = cross_widget_spec('Source', cfg, facts)
         assert attrs is None and reason
@@ -81,6 +81,18 @@ def test_case_collisions_on_windows_do_not_bind_an_arbitrary_sibling():
     cfg = sections(AnchorDst='../tArGeT')
     cfg['targET'] = {**cfg['Target']}
     assert 'Ambiguous' in cross_widget_spec('Source', cfg, layout(rect(15, 13, 30, 16)))[2]
+
+
+def test_client_position_uses_generated_extents_for_different_sides_and_keeps_size_binding_separate():
+    from ini_to_prefab.hd_size_anchor import separate_size_anchors
+
+    cfg = sections(AnchorDst='client', AnchorArgs='BOTTOMLEFT,TOPRIGHT,-40,20', StretchAnchorDst='client')
+    report = {'warnings': []}
+    positions, size_anchors = separate_size_anchors(cfg, report)
+    target, attrs, reason = cross_widget_spec('Source', positions, {}, design_sizes={
+        'Source': {'w': 30, 'h': 16}, 'Panel': {'w': 100, 'h': 100}})
+    assert (target, reason, attrs['_alignFlags'], attrs['_right'], attrs['_top']) == ('Panel', None, 33, 10, 4)
+    assert not size_anchors and report['warnings'][0]['source']['StretchAnchorDst'] == 'client'
 
 
 def test_cross_item_sibling_and_window_only_anchordefault():
