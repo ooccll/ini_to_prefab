@@ -62,6 +62,23 @@ def image_key(raw: str) -> str:
     return raw.replace('\\', '/').casefold()
 
 
+def icon_reference(cfg: dict, fact: dict) -> tuple[str | None, int, int] | None:
+    raw = cfg.get('Image', '')
+    alias = raw.casefold() == 'fromiconid'
+    if not alias and (raw or cfg.get('._WndType') != 'Box'):
+        return None
+    try:
+        icon_id = int(cfg.get('Frame' if alias else 'IconID', '0'))
+    except (ValueError, TypeError):
+        icon_id = 0
+    resource = fact.get('resource', {})
+    path = resource.get('resolvedPath') if resource.get('kind') == 'icon' else None
+    frame = resource.get('selectedFrame')
+    if frame is None:
+        frame = resource.get('frame')
+    return path, int(frame) if frame is not None else -1, icon_id
+
+
 def animation_groups(path: Path) -> dict[int,list[dict]]:
     p=subprocess.run([str(tool('MergeTgaCli')),'--json','list-animations',str(path)],capture_output=True,timeout=30)
     d=json.loads(p.stdout.decode('utf-8'))
@@ -125,6 +142,61 @@ def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]], *, chec
     return states
 
 
+def _missing_source(manifest, publication, source, uses, direct, details):
+    reason = details['missingReason']
+    textures = details.get('sourceTextures', {})
+    expected = {str(source): details['source'], **textures}
+    for path, digest in expected.items():
+        if publication and publication.watch(Path(path)) != digest:
+            raise RuntimeError(f'Image source changed during preparation: {path}')
+        manifest['inputs'].append({'path': str(path), 'sha256': digest} if digest is not None
+                                  else {'path': str(path), 'absent': True})
+    manifest['images'][path_key(source)] = {
+        'rawPath': uses[0][1]['Image'], 'source': str(source), 'directImage': direct,
+        'groups': {}, 'emptyFrames': [], 'packingStatus': 'missing',
+        'missingSource': True, 'missingReason': reason,
+    }
+    for name, cfg, fact in uses:
+        warning = {'code': 'missing_image_reference', 'node': name, 'image': cfg['Image'], 'reason': reason}
+        resource = fact.get('resource', {})
+        if not direct:
+            frame = resource.get('selectedFrame')
+            if frame is None and cfg.get('Frame'):
+                frame = int(cfg['Frame'])
+            if frame is not None and frame != -1:
+                warning['frame'] = frame
+        if textures:
+            warning['texture'] = next(iter(textures))
+        manifest['warnings'].append(warning)
+
+
+def _referenced_atlas_frames(uses, groups, catalog, warnings, *, checkbox_defaults):
+    used_frames, missing_frames = set(), set()
+    for name, cfg, fact in uses:
+        states = resource_frames(cfg, fact, groups, checkbox_defaults=checkbox_defaults)
+        by_frame = {}
+        for state, frames in states.items():
+            for frame in frames:
+                by_frame.setdefault(int(frame['frame_index']), set()).add(state)
+        if cfg.get('._WndType') == 'Image' and 'normal' not in states and cfg.get('Frame'):
+            declared = int(cfg['Frame'])
+            if declared < -1:
+                by_frame[declared] = {'normal'}
+        for index, state_names in by_frame.items():
+            if 0 <= index < len(catalog):
+                used_frames.add(index)
+                continue
+            missing_frames.add(index)
+            warning = {'code': 'missing_image_reference', 'node': name, 'image': cfg['Image'],
+                       'frame': index, 'reason': 'frame_out_of_range'}
+            if len(state_names) == 1:
+                warning['state'] = next(iter(state_names))
+            else:
+                warning['states'] = sorted(state_names)
+            warnings.append(warning)
+    return used_frames, sorted(missing_frames)
+
+
 def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, assets_root: Path,
                           imported_font_root: Path | None=None, *, work_root: Path | None=None,
                           atlas_destination: Path | None=None, state_root: Path | None=None, publication=None,
@@ -145,8 +217,8 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     from .toolkit import read_ini
     elem=client/'ui/Scheme/Elem'
     schemes=read_ini(elem/'Font.ini');definitions=read_ini(elem/'fontlist.ini')
-    from .resource_identity import (cache_file, packing_fingerprint, reusable, preserve_atlas,
-                                    atlas_cache_record, prepare_cached_atlas, metadata_reusable, source_frames, source_fingerprint)
+    from .resource_identity import (inspect_image_source, cache_file, packing_fingerprint, reusable, preserve_atlas,
+                                    atlas_cache_record, prepare_cached_atlas, metadata_reusable, source_frames)
     fingerprint_options = None
     if imported_font_root and publication:
         for existing in imported_font_root.glob('*'):
@@ -164,12 +236,18 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                     if raw_font: font_paths.add(source_asset(client,raw_font))
             raw=cfg.get('Image')
             effective=cfg
-            resource=fact.get('resource',{})
-            if not raw and cfg.get('._WndType')=='Box' and resource.get('kind')=='icon' and resource.get('status')=='resolved':
-                resolved=Path(resource['resolvedPath']).resolve()
-                if not resolved.is_relative_to(client.resolve()):raise ValueError('resolved icon is outside source client')
-                raw=resolved.relative_to(client.resolve()).as_posix()
-                effective=dict(cfg,Image=raw,Frame=str(resource['selectedFrame']))
+            if (icon := icon_reference(cfg, fact)) is not None:
+                resolved_path, frame, icon_id = icon
+                raw = None
+                if resolved_path:
+                    resolved = Path(resolved_path).resolve()
+                    if not resolved.is_relative_to(client.resolve()):
+                        raise ValueError('resolved icon is outside source client')
+                    raw = resolved.relative_to(client.resolve()).as_posix()
+                    effective = dict(cfg, Image=raw, Frame=str(frame))
+                elif icon_id > 0:
+                    manifest['warnings'].append({'code': 'missing_image_reference', 'node': name,
+                        'image': cfg.get('Image') or 'IconID', 'reason': 'icon_unresolved', 'iconId': icon_id})
             if raw:
                 images.setdefault(image_key(raw),[]).append((name,effective,fact))
     from .fonts import ExistingFonts
@@ -183,6 +261,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     from .atlas import frame_catalog
     from .single_image import IMAGE_EXTENSIONS, prepare as prepare_image
     from .official_resources import convert_atlas, report_warnings
+    from .resource_slices import slice_requirements, apply_atlas_slices
     state_root = state_root or PROJECT_ROOT / 'state/atlases'
     target_project = project_root or client.parent / 'tools/CocosCreator/project'
     destinations = resource_directories(atlas_asset_subdir, atlas_destination or atlas_stage_root)
@@ -192,14 +271,34 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         for _ in subdir.parts[1:]:
             root = root.parent
         output_roots[subdir.parts[0]] = root
+    sources = []
+    has_atlas_source = False
+    for uses in images.values():
+        raw = uses[0][1]['Image']
+        source = source_asset(client, raw)
+        relative = Path(re.sub(r'^ui[/\\]image[/\\]', '', raw, flags=re.I).replace('\\', '/')).with_suffix('')
+        if relative.anchor or '..' in relative.parts:
+            raise ValueError(f'Image path escapes its output directory: {raw}')
+        single = source.suffix.lower() in IMAGE_EXTENSIONS
+        subdir = texture_subdir if single else atlas_asset_subdir
+        existing = destinations[subdir] / relative if atlas_destination else None
+        cache = cache_file(state_root, existing) if existing else None
+        source_details = inspect_image_source(source, cache)
+        if source_details.get('missingReason'):
+            _missing_source(manifest, publication, source, uses, single, source_details)
+            continue
+        sources.append((uses, source, relative, existing, cache, source_details))
+        if source.suffix.casefold() == '.uitex':
+            has_atlas_source = True
+
     game_publication = None
-    if publication and any(Path(raw).suffix.lower() == '.uitex' for raw in images) and project_root is not None:
+    if publication and project_root is not None and has_atlas_source:
         from .atlas_publication import AtlasPublication
         game_atlas_root = output_roots[atlas_asset_subdir.parts[0]] if texture_subdir != atlas_asset_subdir else None
         game_publication = AtlasPublication(client, target_project, work_root or assets_root.parent,
                                             publication, game_atlas_root=game_atlas_root)
-    identities = IdentityStore(state_root.parent, target_project)
-    if publication:
+    identities = IdentityStore(state_root.parent, target_project) if sources else None
+    if publication and identities:
         if publication.watch(identities.path) != identities.snapshot:
             raise RuntimeError(f'Atlas identity database changed during preparation: {identities.path}')
         publication.add_lock(identities.path)
@@ -225,18 +324,11 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                 manifest['outputs'].append({'path': str(folder_output), 'sha256': sha256(folder_output)})
             folder = folder.parent
     checkbox_defaults = manifest.get('hdCapabilities', {}).get('toggleImages', False)
-    for uses in images.values():
+    for uses, source, relative, existing, cache, source_details in sources:
         raw = uses[0][1]['Image']
-        from .resource_slices import slice_requirements, apply_atlas_slices
-        source = source_asset(client, raw)
-        relative = Path(re.sub(r'^ui[/\\]image[/\\]', '', raw, flags=re.I).replace('\\', '/')).with_suffix('')
-        if relative.anchor or '..' in relative.parts:
-            raise ValueError(f'Image path escapes its output directory: {raw}')
-        single = source.suffix.lower() in IMAGE_EXTENSIONS
+        single = source.suffix.casefold() in IMAGE_EXTENSIONS
         subdir = texture_subdir if single else atlas_asset_subdir
         dest = assets_root / subdir / relative
-        existing = destinations[subdir] / relative if atlas_destination else None
-        cache = cache_file(state_root, existing) if existing else None
         if single:
             record = prepare_image(source, dest, client, work_root or assets_root.parent,
                                    existing=existing, cache=cache, identities=identities, publication=publication,
@@ -255,7 +347,6 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         final_cuts = target_project / atlas_asset_subdir / relative
         if publication:
             publication.add_destination(final_cuts)
-        source_details = source_fingerprint(source, cache) if source.is_file() else {}
         if source_details.get('sourceFrameTable'):
             table = Path(source_details['sourceFrameTable'])
             table_hash = source_details['sourceFrameTableHash']
@@ -271,24 +362,19 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             if publication:
                 if publication.watch(Path(path)) != digest:
                     raise RuntimeError(f'Atlas source texture changed during preparation: {path}')
-        direct = False
-        catalog = frame_catalog(source) if source.is_file() and not direct else None
-        empty_frames = [f['index'] for f in catalog or [] if f['width'] == 0 or f['height'] == 0]
-        groups = animation_groups(source) if source.is_file() and not direct else {}
-        used_frames = set()
-        for name, cfg, fact in uses:
-            for frames in resource_frames(cfg, fact, groups, checkbox_defaults=checkbox_defaults).values():
-                for frame in frames:
-                    index = int(frame['frame_index'])
-                    used_frames.add(index)
-                    if index < 0 or index >= (len(catalog) if catalog is not None else 1):
-                        manifest['unknowns'].append({'code': 'atlas_frame_out_of_range', 'node': name,
-                                                    'image': raw, 'frame': index})
+        catalog = frame_catalog(source)
+        empty_frames = [f['index'] for f in catalog if f['width'] == 0 or f['height'] == 0]
+        groups = animation_groups(source)
+        used_frames, missing_frames = _referenced_atlas_frames(uses, groups, catalog, manifest['warnings'],
+                                                               checkbox_defaults=checkbox_defaults)
+        # Use the source groups for Prefab binding. The official JSON drops out-of-range
+        # entries, which must remain as null frames with their original timing in Prefab clips.
         record = {'rawPath': raw, 'groups': groups, 'target': str(dest), 'source': str(source),
-                  'directImage': direct, 'emptyFrames': empty_frames,
+                  'directImage': False, 'emptyFrames': empty_frames, 'missingFrames': missing_frames,
+                  'sourceFrameCount': len(catalog),
                   'finalTarget': str(existing or dest), 'sourceDirectory': str(final_cuts),
                   'sourceTextures': source_details.get('sourceTextures', {})}
-        if catalog is not None and len(empty_frames) == len(catalog):
+        if len(empty_frames) == len(catalog):
             record['packingStatus'] = 'empty'
             manifest['images'][path_key(source)] = record
             manifest['inputs'].append({'path': str(source), 'sha256': source_details['source']})
@@ -324,7 +410,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                           if prepared_entries and any('frame' in e for e in prepared_entries) else None)
         cuts = source_frames(cache, final_cuts, expected_names=official_names) if can_reuse else None
         cut_digests = read_json(cache).get('sourceFrames', {}) if cuts is not None else {}
-        if source.is_file() and not all(path.is_file() for path in paths):
+        if not all(path.is_file() for path in paths):
             from .core import ConversionOptions, prepare_atlases
             build_root = (work_root or assets_root.parent) / 'atlas-build'
             resource_report = {'warnings': [], 'errors': [], 'resources': []}
@@ -340,8 +426,8 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                 cuts = [Path(p) for entry in resource_report['resources'] for p in entry.get('sourceFrames', [])] or None
             else:
                 manifest['unknowns'].extend(resource_report['warnings'])
-        if not source.is_file() or not all(path.is_file() for path in paths):
-            manifest['unknowns'].append({'code': 'atlas_source_or_target_missing', 'image': raw, 'sourceExists': source.is_file()})
+        if not all(path.is_file() for path in paths):
+            manifest['unknowns'].append({'code': 'atlas_source_or_target_missing', 'image': raw, 'sourceExists': True})
             continue
         # Only the official converter owns UITex slicing, including cache repair.
         if cuts is None:
@@ -399,11 +485,6 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                                 work_root=work_root, asset_metas=auxiliary,
                                 existing_json=asset_file(existing, '.json') if existing else None,
                                 prepared_entries=prepared_entries if prepared_entries and any(e.get('name') == 'animates' for e in prepared_entries) else None)
-        if prepared_entries:
-            animated = next((e['animates'] for e in prepared_entries if e.get('name') == 'animates'), None)
-            if animated is not None:
-                record['groups'] = {int(k): [{'frame_index': f['frame'], 'interval_ms': f['interval']} for f in frames]
-                                    for k, frames in animated.items()}
         identity_base = existing or dest
         for suffix in ('.png', '.plist', '.json', '.ktx'):
             identities.remember(asset_file(identity_base, suffix), read_json(asset_file(dest, suffix + '.meta')))
@@ -412,8 +493,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             cache_stage = assets_root.parent / 'cache' / cache.name
             cache_record = atlas_cache_record(dest, fingerprint)
             cache_record['sourceFrames'] = {cut.name: sha256(cut) for cut in staged_cuts}
-            if catalog is not None:
-                cache_record['emptyFrames'] = empty_frames
+            cache_record['emptyFrames'] = empty_frames
             write_json(cache_stage, cache_record)
             if publication:
                 publication.add(cache_stage, cache)
@@ -426,12 +506,12 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         if refresh_metadata:
             manifest['cacheSummary']['metadataRefreshed'] += 1
         manifest['inputs'].append({'path': str(source), 'sha256': source_details['source']})
-    if images:
+    if identities:
         identities.stage(work_root or assets_root.parent, publication)
     if game_publication:
         game_publication.stage_index()
         manifest['gameIndex'] = {'target': str(game_publication.index_output), 'status': 'prepared',
-                                 'atlases': sum(not r['directImage'] and r['packingStatus'] != 'empty' for r in manifest['images'].values())}
+                                 'atlases': len(game_publication.atlases)}
     # Preserve per-scheme styles for explicit runtime font-state bindings.
     from .toolkit import read_ini
     from .core import _load_colors

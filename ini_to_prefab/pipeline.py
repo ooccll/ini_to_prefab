@@ -17,6 +17,26 @@ from .validation import validate_renders
 from .visual import DEFAULT_ATLAS_ASSET_SUBDIR, normalize_atlas_asset_subdir, prepare_visual_assets, resource_directories
 
 
+def _missing_image_message(warning: dict) -> str:
+    reason = {
+        'source_missing': '源图片不存在',
+        'source_texture_missing': '图集的源贴图不存在',
+        'frame_out_of_range': '图集帧不存在',
+        'icon_unresolved': '找不到该图标编号对应的图片',
+    }.get(warning['reason'], '源图片引用不存在')
+    details = [warning['image']]
+    if 'iconId' in warning:
+        details.append(f"图标编号 {warning['iconId']}")
+    if warning.get('texture'):
+        details.append(f"源贴图 {warning['texture']}")
+    if 'frame' in warning:
+        details.append(f"帧 {warning['frame']}")
+    states = warning.get('states') or ([warning['state']] if warning.get('state') else [])
+    if states:
+        details.append('状态 ' + '/'.join(states))
+    return f"警告 节点 {warning['node']} 的图片引用已留空，因为{reason}（{'，'.join(details)}）。"
+
+
 def infer_client(ini: Path) -> Path:
     for parent in ini.resolve().parents:
         if parent.name.lower() == 'default' and parent.parent.name.lower() == 'config' and parent.parent.parent.name.lower() == 'ui':
@@ -112,7 +132,16 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             project_root=next((p.parent for p in existing_prefab.parents if p.name.lower() == 'assets'), None) if existing_prefab else None)
         save('visual-assets', visual)
         report['resourceCache'] = visual.get('cacheSummary', {})
-        report['resourceWarnings'] = visual.get('warnings', [])
+        image_warnings = []
+        report['resourceWarnings'] = []
+        for warning in visual.get('warnings', []):
+            if warning['code'] == 'missing_image_reference':
+                image_warnings.append(warning)
+                if progress:
+                    progress(_missing_image_message(warning))
+            else:
+                report['resourceWarnings'].append(warning)
+        report['warnings'] = image_warnings
         report['fontMappings'] = [
             {k: v for k, v in record.items() if k != 'stagedPath'}
             for record in visual.get('fonts', {}).values()
@@ -135,6 +164,10 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         options = ConversionOptions(ini, prefab.parent, client, atlas_stage_root,
                                     visual_assets=visual, identity_namespace=identity_namespace)
         plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=preserve_hierarchy)
+        if progress:
+            for warning in plan['warnings']:
+                if warning['code'] == 'missing_image_reference' and warning not in image_warnings:
+                    progress(_missing_image_message(warning))
         save('decisions', plan['decisions'])
         save('simplification-review', plan['automaticReview'])
         if existing_prefab and Path(str(existing_prefab) + '.meta').is_file():
@@ -152,7 +185,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         execute_plan(plan, prefab, generation_path, dry_run=True, report_store=report_store)
         generated = execute_plan(plan, prefab, generation_path, report_store=report_store)
         report['layoutRefresh'] = generated.get('layoutRefresh', {'status': 'not_computed'})
-        report['warnings'] = generated['warnings'] + visual.get('warnings', [])
+        report['warnings'] = generated['warnings'] + report['resourceWarnings']
         artifacts['generation'] = str(generation_path)
         if not generated['ok']:
             raise RuntimeError(generated.get('error', 'prefab structural validation failed; see generation.json'))

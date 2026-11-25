@@ -75,7 +75,10 @@ def _unavailable_state(builder, image, state, groups):
     frames = state['frames']
     if not frames:
         return 'source_group_has_no_frames'
-    if builder._is_empty_frame(image, frames[0]['frame_index']):
+    index = frames[0]['frame_index']
+    if reason := builder._missing_image_reason(image, index):
+        return reason
+    if builder._is_empty_frame(image, index):
         return 'source_frame_empty'
     return 'sprite_frame_unresolved'
 
@@ -247,8 +250,7 @@ def bind_toggle_images(builder):
                     sprite['_spriteFrame'] = builder._frame_reference(data)
                     sprite['_atlas'] = {'__uuid__': data['atlas_uuid']} if data.get('atlas_uuid') else None
                     binding['initialFrame'] = index
-                elif builder._is_empty_frame(image, index):
-                    # A known empty frame intentionally clears the initial Sprite.
+                elif builder._is_empty_frame(image, index) or builder._missing_image_reason(image, index):
                     sprite.update(_spriteFrame=None, _atlas=None)
                     binding['initialFrame'] = index
         if animated:
@@ -293,6 +295,11 @@ def bind_toggle_images(builder):
                            for key in missing}
             builder.report['warnings'].append({'code': 'hd_toggle_images_static', 'node': name,
                 'missingStates': missing, 'unavailableStates': unavailable, 'targetHasSprite': has_sprite})
+            if 'frame_out_of_range' in unavailable.values():
+                # Keep the available references for editing. The HD runtime's
+                # checked sprite transition requires all eight fields.
+                for field in SLOTS.values():
+                    toggle[field] = toggle['_N$' + field] = fields.get(field)
             continue
         toggle.update(transition=2, enableCheckedSprites=True)
         toggle['_N$transition'] = 2

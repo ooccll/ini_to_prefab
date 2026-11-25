@@ -46,7 +46,9 @@ def add_animations(b):
         for i in order:
             index = group[i]['frame_index']
             data=b._resolve_frame(name,cfg['Image'],index,int(fact.get('imageType',cfg.get('ImageType',0))))
-            if (not data or not data.get('uuid')) and not b._is_empty_frame(cfg['Image'],index):
+            if (not data or not data.get('uuid')) and not (
+                b._is_empty_frame(cfg['Image'], index) or b._missing_image_reason(cfg['Image'], index)
+            ):
                 missing=True;break
             frames.append({'frame':t,'value':b._frame_reference(data)})
             t=round(t+float(group[i]['interval_ms'])/1000,9)

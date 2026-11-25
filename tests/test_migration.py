@@ -134,7 +134,8 @@ def test_frame_resolver_does_not_guess_by_submeta_order(tmp_path):
     (root/'test.plist').write_bytes(plistlib.dumps(packed))
     _write_atlas_meta(root/'test', packed, 'test')
     report={'warnings':[]}
-    resolver=AtlasResolver(ConversionOptions(tmp_path/'x.ini',tmp_path,tmp_path,root),report)
+    resolver = AtlasResolver(ConversionOptions(tmp_path/'x.ini', tmp_path, tmp_path, root,
+        visual_assets={'images': {'test': {'rawPath': 'test.UITex', 'emptyFrames': []}}}), report)
     assert resolver.resolve('test.UITex',0) is None
     assert any(w['code']=='atlas_meta_invalid' for w in report['warnings'])
 

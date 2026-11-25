@@ -87,8 +87,11 @@ def test_uitex_missing_header_texture_falls_back_and_detects_new_dependency_path
     assert next_fingerprint != first and calls == [source]
     header_texture.unlink()
     fallback.unlink()
-    with pytest.raises(FileNotFoundError, match='source texture'):
+    with pytest.raises(resource_identity.MissingAtlasTexture, match='source texture') as missing:
         resource_identity.source_fingerprint(source, cache)
+    assert missing.value.texture_paths[0] == header_texture
+    assert fallback in missing.value.texture_paths
+    assert missing.value.source_hash == sha256(source)
 
 
 def test_valid_candidate_can_replace_broken_meta_without_bypassing_uuid_conflicts(tmp_path):

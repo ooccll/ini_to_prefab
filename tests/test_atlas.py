@@ -70,8 +70,11 @@ def test_resolver_rejects_static_preview_fallback_for_broken_plist(tmp_path):
     document["metadata"]["textureFileName"] = "atlas.png"
     asset_file(dest, ".plist").write_bytes(plistlib.dumps(document))
     report = {"warnings":[]}
-    options = ConversionOptions(tmp_path/'Test.ini',tmp_path/'Prefab',tmp_path,atlas_root=dest.parent)
-    assert AtlasResolver(options, report).resolve('ui/Image/Test.UITex',0) is None
+    # This test isolates target metadata validation from source discovery.
+    raw = 'ui/Image/Test.UITex'
+    options = ConversionOptions(tmp_path/'Test.ini', tmp_path/'Prefab', tmp_path, atlas_root=dest.parent,
+        visual_assets={'images': {'test': {'rawPath': raw, 'emptyFrames': []}}})
+    assert AtlasResolver(options, report).resolve(raw, 0) is None
     assert report['warnings'][0]['code'] == 'atlas_meta_invalid'
 
 

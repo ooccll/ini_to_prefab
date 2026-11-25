@@ -10,6 +10,8 @@
 
 双击 `start_gui.cmd`，运行 `python -m ini_to_prefab`，或直接运行完整项目中的 `ini_to_prefab/gui.py` 打开图形界面。选择 INI 后点击“一键转换”。
 
+如果 INI 引用的图片文件不存在，或帧号超出源图集的范围，工具会将对应的图片引用留空，继续转换。界面日志逐项列出节点名、图片路径、相关帧号和缺失原因。转换后可在 `result.json` 中搜索 `missing_image_reference` 查看明细。
+
 客户端根目录根据源 INI 所在的 `ui/Config/Default` 路径自动识别，界面不提供手动选择，也不使用旧 GUI 配置中保存的客户端路径。无法识别时提示重新选择该目录下的 INI。
 
 默认目录

@@ -98,8 +98,8 @@ def test_empty_state_and_animation_keep_sequence_and_timing():
     assert [f['frame_index'] for f in b.visual_bindings['B']['spriteStates']['normal']] == [0, 1, 2]
 
 
-@pytest.mark.parametrize('frame', [0, 3])
-def test_all_empty_atlas_is_recorded_without_packing(tmp_path, monkeypatch, frame):
+@pytest.mark.parametrize('frame,missing', [(0, False), (-1, False), (-2, True), (3, True)])
+def test_all_empty_atlas_is_recorded_without_packing(tmp_path, monkeypatch, frame, missing):
     client = tmp_path/'client'
     raw = 'ui/Image/Empty.UITex'
     uitex(client/raw, [(0, 0), (0, 4)])
@@ -115,9 +115,11 @@ def test_all_empty_atlas_is_recorded_without_packing(tmp_path, monkeypatch, fram
     assert record['emptyFrames'] == [0, 1] and record['packingStatus'] == 'empty'
     assert not manifest['outputs'] and not manifest['sourceFrames']
     assert not Path(record['target'] + '.png').exists()
-    assert bool(manifest['unknowns']) == (frame == 3)
-    if frame == 3:
-        assert manifest['unknowns'][0]['code'] == 'atlas_frame_out_of_range'
+    assert not manifest['unknowns']
+    assert record['missingFrames'] == ([frame] if missing else [])
+    warnings = [warning for warning in manifest['warnings'] if warning['code'] == 'missing_image_reference']
+    assert warnings == ([{'code': 'missing_image_reference', 'node': 'Empty', 'image': raw, 'frame': frame,
+                          'reason': 'frame_out_of_range', 'state': 'normal'}] if missing else [])
     options = ConversionOptions(tmp_path/'A.ini', tmp_path/'Prefab', client, tmp_path/'old',
                                 visual_assets=manifest, work_root=tmp_path/'work').resolve()
     report = {'warnings': [], 'errors': [], 'resources': []}
@@ -125,6 +127,94 @@ def test_all_empty_atlas_is_recorded_without_packing(tmp_path, monkeypatch, fram
     assert report['resources'][0]['status'] == 'empty' and not report['warnings']
     resolver = AtlasResolver(options, report)
     assert resolver.resolve(raw, 0, 10) is None and not report['warnings']
+    if missing:
+        assert resolver.resolve(raw, frame, 10) is None and not report['warnings']
+
+
+@pytest.mark.parametrize('ext', ['.UITex', '.png', '.tga'])
+def test_missing_source_warns_for_each_node_without_creating_resources(tmp_path, monkeypatch, ext):
+    from ini_to_prefab.planning import check_snapshot
+    from ini_to_prefab.publication import Publication
+
+    monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
+    client = tmp_path / 'client'
+    raw = 'ui/Image/Absent' + ext
+    audit = {'sections': {name: {'._WndType': 'Image', 'Image': raw, 'Frame': '4'}
+                          for name in ('First', 'Second')}, 'visual': {'nodes': {}}}
+    stage = tmp_path / 'stage'
+    destination = tmp_path / 'target/assets/UIAtlas'
+    publication = Publication(stage, tmp_path / 'journals', [destination])
+    manifest = visual.prepare_visual_assets([audit], client, destination, stage / 'assets', work_root=stage,
+        atlas_destination=destination, publication=publication, project_root=destination.parents[1],
+        state_root=tmp_path / 'state/atlases')
+
+    source = client / raw
+    record = manifest['images'][visual.path_key(source)]
+    assert record['missingSource'] and record['missingReason'] == 'source_missing'
+    assert not manifest['unknowns'] and not manifest['outputs'] and 'gameIndex' not in manifest
+    assert not publication.files and not publication.generated and not publication.locks
+    assert [(w['node'], w['image'], w['reason'], w.get('frame')) for w in manifest['warnings']] == [
+        (name, raw, 'source_missing', 4 if ext == '.UITex' else None) for name in ('First', 'Second')]
+    assert manifest['inputs'] == [{'path': str(source), 'absent': True}]
+    assert publication.expected[source.resolve()] is None
+    check_snapshot(manifest['inputs'])
+    source.parent.mkdir(parents=True)
+    source.touch()
+    with pytest.raises(ValueError, match='appeared'):
+        check_snapshot(manifest['inputs'])
+
+
+def test_missing_atlas_texture_warns_with_input_snapshot(tmp_path, monkeypatch):
+    client = tmp_path / 'client'
+    raw = 'ui/Image/MissingTexture.UITex'
+    source = uitex(client / raw, [(4, 4)])
+    source.with_suffix('.Tga').unlink()
+    monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
+    audit = {'sections': {'Picture': {'._WndType': 'Image', 'Image': raw, 'Frame': '0'}},
+             'visual': {'nodes': {}}}
+    manifest = visual.prepare_visual_assets([audit], client, tmp_path / 'old', tmp_path / 'assets')
+    record = manifest['images'][visual.path_key(source)]
+    assert record['missingSource'] and record['missingReason'] == 'source_texture_missing'
+    assert manifest['warnings'] == [{'code': 'missing_image_reference', 'node': 'Picture', 'image': raw,
+        'reason': 'source_texture_missing', 'frame': 0, 'texture': str(source.with_suffix('.Tga'))}]
+    assert {'path': str(source), 'sha256': toolkit.sha256(source)} in manifest['inputs']
+    assert {'path': str(source.with_suffix('.Tga')), 'absent': True} in manifest['inputs']
+    assert not manifest['unknowns'] and not manifest['outputs']
+
+
+def test_missing_icon_picture_uses_real_atlas_path_and_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
+    client = tmp_path / 'client'
+    raw = 'ui/Image/AbsentIcon.UITex'
+    audit = {'sections': {
+        'MissingAtlas': {'._WndType': 'Box', 'IconID': '23'},
+        'MissingIcon': {'._WndType': 'Image', 'Image': 'fromiconid', 'Frame': '24'},
+        'EmptyBox': {'._WndType': 'Box', 'IconID': '0'},
+    }, 'visual': {'nodes': {'MissingAtlas': {'resource': {
+        'kind': 'icon', 'status': 'missing', 'resolvedPath': str(client / raw), 'frame': 5,
+        'selectedFrame': None,
+    }}}}}
+    manifest = visual.prepare_visual_assets([audit], client, tmp_path / 'old', tmp_path / 'assets')
+    assert manifest['warnings'] == [{
+        'code': 'missing_image_reference', 'node': 'MissingIcon', 'image': 'fromiconid',
+        'reason': 'icon_unresolved', 'iconId': 24,
+    }, {
+        'code': 'missing_image_reference', 'node': 'MissingAtlas', 'image': raw,
+        'reason': 'source_missing', 'frame': 5,
+    }]
+    assert not manifest['unknowns'] and not manifest['outputs']
+
+
+def test_corrupt_existing_uitex_is_not_a_missing_source(tmp_path, monkeypatch):
+    monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
+    client = tmp_path / 'client'
+    raw = 'ui/Image/Corrupt.UITex'
+    source = uitex(client / raw, [(-1, 4)])
+    source.with_suffix('.Tga').unlink()
+    audit = {'sections': {'Picture': {'._WndType': 'Image', 'Image': raw, 'Frame': '0'}},
+             'visual': {'nodes': {}}}
+    with pytest.raises((ValueError, subprocess.CalledProcessError)):
+        visual.prepare_visual_assets([audit], client, tmp_path / 'old', tmp_path / 'assets')
 
 
 def test_cached_uitex_repeats_preserving_empty_information(live_atlas, monkeypatch):

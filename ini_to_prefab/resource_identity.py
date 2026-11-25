@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import plistlib
+import stat
 import subprocess
 import uuid
 from pathlib import Path
@@ -10,11 +11,19 @@ from pathlib import Path
 from .atlas import SUFFIXES, asset_file
 from .toolkit import read_json, sha256, tool
 from .frame_mapping import frame_mapping, read_frame_mapping, legacy_key, text_dependency
+from .workspace import filesystem_path
 
 
 CACHE_VERSION = 2
 PACKED_SUFFIXES = ('.png', '.plist', '.json', '.ktx')
 METADATA_SUFFIXES = tuple(suffix for suffix in SUFFIXES if suffix.endswith('.meta'))
+
+
+class MissingAtlasTexture(FileNotFoundError):
+    def __init__(self, source: Path, texture_paths: tuple[Path, ...], source_hash: str):
+        super().__init__(f'UITex source texture is missing: {source}')
+        self.texture_paths = texture_paths
+        self.source_hash = source_hash
 
 
 def cache_file(state_root: Path, target: Path) -> Path:
@@ -50,11 +59,46 @@ def source_fingerprint(source: Path, cache: Path | None = None) -> dict:
     if texture_name:
         candidates.append(source.parent / str(Path(texture_name).with_suffix('.tga')))
     candidates.extend(source.with_suffix(ext) for ext in ('.Tga', '.TGA', '.tga'))
-    texture = next((path for path in candidates if path.is_file()), None)
-    if texture is None:
-        raise FileNotFoundError(f'UITex source texture is missing: {source}')
+    texture_paths = tuple(dict.fromkeys(candidates))
+    for texture in texture_paths:
+        try:
+            mode = texture.stat().st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(mode):
+            raise ValueError(f'Expected a UITex source texture file: {texture}')
+        break
+    else:
+        raise MissingAtlasTexture(source, texture_paths, result['source'])
     result.update(sourceTextureName=texture_name, sourceTextures={str(texture.resolve()): sha256(texture)})
     return result
+
+
+def inspect_image_source(source: Path, cache: Path | None = None, *, merge_tga: Path | None = None) -> dict:
+    """Identify absent source pixels before consulting any prepared Creator assets."""
+    from .single_image import IMAGE_EXTENSIONS
+    path = filesystem_path(source)
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise ValueError(f'Broken image source link: {source}')
+        return {'missingReason': 'source_missing', 'source': None}
+    if not stat.S_ISREG(mode):
+        raise ValueError(f'Expected a source image file: {source}')
+    if source.suffix.casefold() in IMAGE_EXTENSIONS:
+        return {}  # Single-image preparation tracks its own file and CFG.
+    try:
+        return source_fingerprint(source, cache)
+    except MissingAtlasTexture as exc:
+        from .atlas import frame_catalog
+        from .visual import animation_groups
+        frame_catalog(source, merge_tga=merge_tga)
+        animation_groups(source)
+        if sha256(source) != exc.source_hash:
+            raise RuntimeError(f'Atlas source changed during preparation: {source}')
+        return {'missingReason': 'source_texture_missing', 'source': exc.source_hash,
+                'sourceTextures': {str(texture): None for texture in exc.texture_paths}}
 
 
 def reusable(base: Path, cache: Path, fingerprint: dict) -> bool:

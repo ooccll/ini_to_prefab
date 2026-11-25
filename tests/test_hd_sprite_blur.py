@@ -24,6 +24,10 @@ class Resolver(AtlasResolver):
     def is_empty_frame(self, image, frame):
         return frame == 2
 
+    def missing_image_reason(self, image, frame):
+        # These tests substitute sprite resources to isolate blur mapping.
+        return None
+
     def resolve(self, image, frame, image_type=0):
         self.requests.append((image, frame, image_type))
         if frame in (0, 3):

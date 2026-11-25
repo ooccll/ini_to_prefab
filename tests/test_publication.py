@@ -265,6 +265,50 @@ def test_final_pipeline_cleans_scratch_and_keeps_only_final_paths(tmp_path, monk
     assert before=={p:(sha256(p),p.stat().st_mtime_ns) for p in assets.rglob('*') if p.is_file()}
 
 
+@pytest.mark.parametrize('publish', [False, True])
+def test_conversion_logs_missing_image_once_and_keeps_diagnostic(tmp_path, monkeypatch, publish):
+    from ini_to_prefab import pipeline
+    from test_report_cli import client_fixture
+
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    _, ini = client_fixture(tmp_path)
+    with ini.open('ab') as stream:
+        stream.write(b'[Pictures]\r\n._WndType=Handle\r\n._Parent=Screen\r\n'
+                     b'[Missing]\r\n._WndType=Image\r\n._Parent=Pictures\r\n'
+                     b'Width=30\r\nHeight=20\r\nImage=ui/Image/Missing.png\r\n')
+    assets = tmp_path / 'project/assets'
+    if publish:
+        output = {'prefab_root': assets / 'Prefab', 'atlas_output_root': assets / 'UIAtlas'}
+    else:
+        output = {'out_root': tmp_path / 'package', 'imported_font_root': assets / 'Fonts'}
+    log = []
+    result = pipeline.automatic_convert(ini, progress=log.append, **output)
+
+    assert result.ok, result.report
+    assert result.prefab_path.is_file()
+    assert result.report['stages']['resources'] == 'success'
+    logged_warnings = [line for line in log if '图片引用已留空' in line]
+    assert len(logged_warnings) == 1
+    assert '节点 Missing' in logged_warnings[0]
+    assert '源图片不存在' in logged_warnings[0]
+    assert 'ui/Image/Missing.png' in logged_warnings[0]
+    report = read_json(result.report_path)
+    warnings = [warning for warning in report['warnings'] if warning['code'] == 'missing_image_reference']
+    assert len(warnings) == 1
+    assert warnings[0]['node'] == 'Missing' and warnings[0]['image'] == 'ui/Image/Missing.png'
+    assert all(warning['code'] != 'missing_image_reference' for warning in report.get('resourceWarnings', []))
+
+
+def test_unresolved_icon_log_identifies_icon_without_claiming_a_missing_file():
+    from ini_to_prefab.pipeline import _missing_image_message
+
+    message = _missing_image_message({'node': 'Icon', 'image': 'fromiconid',
+                                      'reason': 'icon_unresolved', 'iconId': 6512})
+    assert '节点 Icon 的图片引用已留空' in message
+    assert '找不到该图标编号对应的图片' in message
+    assert '图标编号 6512' in message
+
+
 def test_final_pipeline_preserves_failed_scene(tmp_path,monkeypatch):
     import ini_to_prefab.pipeline as pipeline
     monkeypatch.setattr(pipeline,'PROJECT_ROOT',tmp_path/'tool')

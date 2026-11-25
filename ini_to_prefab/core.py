@@ -22,6 +22,7 @@ from .visual import BACKGROUND_BLUR_TYPES, image_key
 from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, validate_ktx, png_size
 from .default_paths import (DEFAULT_ASSETS_ROOT, DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_ATLAS_ROOT,
                             LEGACY_ATLAS_ASSET_SUBDIR, texture_root_for_atlas)
+from .resource_identity import inspect_image_source
 
 
 SPRITE_MATERIAL_UUID = "eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432"
@@ -147,16 +148,61 @@ def _file_id() -> str:
     return (out or "0")[:22]
 
 
+def _missing_image_reason(record: dict, frame: int | None) -> str | None:
+    if record.get('missingSource'):
+        return record.get('missingReason', 'source_missing')
+    if frame is not None:
+        frame_count = record.get('sourceFrameCount')
+        if frame in record.get('missingFrames', ()) or frame_count is not None and not 0 <= frame < frame_count:
+            return 'frame_out_of_range'
+    return None
+
+
 class AtlasResolver:
     def __init__(self, options: ConversionOptions, report: dict[str, Any]):
         self.options = options
         self.report = report
-        self.frames: dict[tuple[str, int], dict[str, Any]] = {}
+        self.frames: dict[tuple[str, int, int], dict[str, Any]] = {}
+        self.source_missing_reasons: dict[str, str | None] = {}
+        self.source_catalogs: dict[str, list[dict] | None] = {}
         self.empty_frames: dict[str, set[int]] = {}
         self.diced_sources: dict[str, bool | None] = {}
         self.image_records = {image_key(record['rawPath']): record
                               for record in (options.visual_assets or {}).get('images', {}).values()
                               if record.get('rawPath')}
+
+    def _source_catalog(self, image: str) -> list[dict] | None:
+        key = image_key(image)
+        if key not in self.source_catalogs:
+            from .atlas import frame_catalog
+            source = _source_uitex(self.options.client_root, image)
+            catalog = None
+            if source.suffix.casefold() == '.uitex' and source.is_file():
+                catalog = frame_catalog(source, merge_tga=self.options.merge_tga)
+            self.source_catalogs[key] = catalog
+        return self.source_catalogs[key]
+
+    def missing_image_reason(self, image: str, frame: int | None) -> str | None:
+        if image.casefold() == 'fromiconid':
+            return None  # KGUI uses Frame as an icon ID for this Image value.
+        key = image_key(image)
+        record = self.image_records.get(key)
+        if record is not None:
+            return _missing_image_reason(record, frame)
+        if key not in self.source_missing_reasons:
+            source = _source_uitex(self.options.client_root, image)
+            details = inspect_image_source(source, merge_tga=self.options.merge_tga)
+            self.source_missing_reasons[key] = details.get('missingReason')
+            if 'source' in details:
+                inputs = self.report.setdefault('resourceInputs', {})
+                inputs[str(source)] = details['source']
+                inputs.update(details.get('sourceTextures', {}))
+        if self.source_missing_reasons[key]:
+            return self.source_missing_reasons[key]
+        if frame is not None and (catalog := self._source_catalog(image)) is not None:
+            if not 0 <= frame < len(catalog):
+                return 'frame_out_of_range'
+        return None
 
     def is_empty_frame(self, image: str, frame: int) -> bool:
         key = image_key(image)
@@ -165,10 +211,8 @@ class AtlasResolver:
             if 'emptyFrames' in record:
                 empty = record['emptyFrames']
             else:
-                from .atlas import frame_catalog
-                source = _source_uitex(self.options.client_root, image)
-                empty = [f['index'] for f in frame_catalog(source, merge_tga=self.options.merge_tga)
-                         if f['width'] == 0 or f['height'] == 0] if source.is_file() and source.suffix.lower() == '.uitex' else []
+                empty = [f['index'] for f in self._source_catalog(image) or []
+                         if f['width'] == 0 or f['height'] == 0]
             self.empty_frames[key] = set(empty)
         return frame in self.empty_frames[key]
 
@@ -194,7 +238,8 @@ class AtlasResolver:
         return diced
 
     def resolve(self, image: str, frame: int, image_type: int = 0) -> dict[str, Any] | None:
-        if self.is_empty_frame(image, frame):
+        if (image.casefold() == 'fromiconid' or self.missing_image_reason(image, frame)
+                or self.is_empty_frame(image, frame)):
             return None
         key = (image_key(image), frame, image_type)
         if key in self.frames:
@@ -252,16 +297,21 @@ class AtlasResolver:
 
 
 def _image_relative_path(image: str) -> Path:
-    normalized = image.replace('\\', '/')
-    match = re.search(r'ui/Image/(.*)', normalized, re.I)
-    relative = Path(match.group(1) if match else Path(normalized).name)
-    if relative.anchor or '..' in relative.parts:
+    raw = Path(image.replace('\\', '/').lstrip('/'))
+    if raw.anchor or '..' in raw.parts:
         raise ValueError(f'Image path escapes its output directory: {image}')
-    return relative
+    parts = [part.casefold() for part in raw.parts]
+    if parts[:2] == ['ui', 'image']:
+        return Path(*raw.parts[2:])
+    return raw if parts[:1] == ['ui'] else Path(raw.name)
 
 
 def _source_uitex(client_root: Path, image: str) -> Path:
-    return client_root / 'ui/Image' / _image_relative_path(image)
+    fallback = _image_relative_path(image)
+    relative = Path(image.replace('\\', '/').lstrip('/'))
+    if len(relative.parts) > 1 and relative.parts[0].casefold() == 'ui':
+        return client_root / relative
+    return client_root / 'ui/Image' / fallback
 
 
 def _atlas_base(options: ConversionOptions, image: str) -> Path:
@@ -288,10 +338,15 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
     from .official_resources import convert_atlas, report_warnings
     from .single_image import IMAGE_EXTENSIONS, prepare as prepare_image, validate as validate_image
     from .resource_slices import prepare_bundle_slices, slice_requirements
-    images = sorted({cfg.get("Image", "") for cfg in sections.values() if cfg.get("Image", "")})
+    images = sorted({cfg['Image'] for cfg in sections.values()
+                     if cfg.get('Image') and cfg['Image'].casefold() != 'fromiconid'})
     for image in images:
         uses = [(name, cfg, {}) for name, cfg in sections.items() if cfg.get('Image') == image]
         base = _atlas_base(options, image)
+        source = _source_uitex(options.client_root, image)
+        if inspect_image_source(source, merge_tga=options.merge_tga).get('missingReason'):
+            report['resources'].append({'image': image, 'source': str(source), 'status': 'missing'})
+            continue
         direct = Path(image).suffix.lower() in IMAGE_EXTENSIONS
         files = [asset_file(base, suffix) for suffix in (('.png', '.png.meta') if direct else SUFFIXES)]
         if all(path.is_file() for path in files):
@@ -309,10 +364,6 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
             continue
         if any(path.exists() for path in files):
             report["warnings"].append({"code": "atlas_conflict", "image": image, "target": str(base)})
-            continue
-        source = _source_uitex(options.client_root, image)
-        if not source.is_file():
-            report["warnings"].append({"code": "atlas_source_missing", "image": image, "source": str(source)})
             continue
         try:
             if direct:
@@ -368,6 +419,10 @@ class PrefabBuilder:
         self.visual_assets = visual_assets or {"fonts":{},"images":{}}
         self.image_records = {image_key(r['rawPath']): r for r in self.visual_assets.get('images', {}).values()
                               if r.get('rawPath')}
+        self._reported_missing_images = {
+            (w['node'], image_key(w['image']), w.get('frame') if w['reason'] == 'frame_out_of_range' else None)
+            for w in report['warnings'] if w['code'] == 'missing_image_reference'
+        }
         self.sprite_targets: dict[str,int] = {}
         self.visual_bindings: dict[str,dict] = {}
         self.text_effect_ids: dict[int,list[int]] = {}
@@ -486,7 +541,7 @@ class PrefabBuilder:
         width, height = self._node_size(name)
         if (width <= 0 or height <= 0) and not (self.layout_facts and self.layout_facts["nodes"][name]["status"] == "final"):
             image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
-            if image and frame >= 0:
+            if image and image.casefold() != 'fromiconid' and frame >= 0 and not self._missing_image_reason(image, frame):
                 frame_data = self._resolve_frame(name, image, frame)
                 if frame_data:
                     if width <= 0:
@@ -533,13 +588,7 @@ class PrefabBuilder:
         self.node_ids[name] = node_id
         component_ids: list[int] = []
         typ = cfg.get("._WndType", "")
-        sprite_cfg=cfg
-        if typ=="Box" and self.visual_facts:
-            from .visual import path_key
-            resource=self.visual_facts["nodes"].get(name,{}).get("resource",{})
-            record=self.visual_assets["images"].get(path_key(resource["resolvedPath"])) if resource.get("resolvedPath") else None
-            if record and resource.get("kind")=="icon" and resource.get("status")=="resolved":
-                sprite_cfg=dict(cfg,Image=record["rawPath"],Frame=str(resource["selectedFrame"]))
+        sprite_cfg = self._icon_sprite_cfg(name, cfg)
         if typ in {"Image", "Animate", "WndButton", "WndCheckBox"} or (typ=="Box" and sprite_cfg is not cfg):
             component_ids.extend(self._sprite(name, node_id, sprite_cfg))
         if typ == "WndButton":
@@ -588,13 +637,58 @@ class PrefabBuilder:
         node["_prefab"] = {"__id__": prefab_id}
         return node_id
 
+    def _icon_sprite_cfg(self, name: str, cfg: dict[str, str]) -> dict[str, str]:
+        from .visual import icon_reference, path_key
+        fact = (self.visual_facts or {}).get('nodes', {}).get(name, {})
+        icon = icon_reference(cfg, fact)
+        if icon is None:
+            return cfg
+        resolved_path, frame, icon_id = icon
+        if resolved_path:
+            record = self.visual_assets.get('images', {}).get(path_key(resolved_path))
+            if record:
+                return dict(cfg, Image=record['rawPath'], Frame=str(frame))
+            options = getattr(self.resolver, 'options', None)
+            if options is not None:
+                resolved = Path(resolved_path).resolve()
+                if not resolved.is_relative_to(options.client_root.resolve()):
+                    raise ValueError('resolved icon is outside source client')
+                raw = resolved.relative_to(options.client_root.resolve()).as_posix()
+                return dict(cfg, Image=raw, Frame=str(frame))
+        if icon_id > 0 and not resolved_path:
+            alias = cfg.get('Image') or 'IconID'
+            self._warn_missing_image(name, alias, None, 'icon_unresolved', icon_id=icon_id)
+        return cfg
+
     def _is_empty_frame(self, image: str, frame: int) -> bool:
         record = self.image_records.get(image_key(image), {})
         if 'emptyFrames' in record:
             return frame in record['emptyFrames']
         return getattr(self.resolver, 'is_empty_frame', lambda *_: False)(image, frame)
 
+    def _missing_image_reason(self, image: str, frame: int | None) -> str | None:
+        record = self.image_records.get(image_key(image))
+        if record is not None:
+            return _missing_image_reason(record, frame)
+        return getattr(self.resolver, 'missing_image_reason', lambda *_: None)(image, frame)
+
+    def _warn_missing_image(self, name: str, image: str, frame: int | None, reason: str,
+                            *, icon_id: int | None = None) -> None:
+        key = (name, image_key(image), frame if reason == 'frame_out_of_range' else None)
+        if key not in self._reported_missing_images:
+            self._reported_missing_images.add(key)
+            warning = {'code': 'missing_image_reference', 'node': name, 'image': image, 'reason': reason}
+            if frame is not None:
+                warning['frame'] = frame
+            if icon_id is not None:
+                warning['iconId'] = icon_id
+            self.report['warnings'].append(warning)
+
     def _resolve_frame(self, name: str, image: str, frame: int, image_type: int = 0):
+        reason = self._missing_image_reason(image, frame)
+        if reason:
+            self._warn_missing_image(name, image, frame, reason)
+            return None
         if self._is_empty_frame(image, frame):
             warning = {'code': 'atlas_empty_frame', 'node': name, 'image': image, 'frame': frame,
                        'reason': 'Source frame has zero dimensions; SpriteFrame is null'}
@@ -628,7 +722,12 @@ class PrefabBuilder:
                 "reason": "Default frame is rendered; animation timing and playback require runtime adaptation"})
             if resource.get('frameKnown') and resource.get('selectedFrame') is not None:
                 frame = int(resource['selectedFrame'])
-        data = self._resolve_frame(name,image,frame,image_type) if image and frame>=0 else None
+        data = None
+        if image and image.casefold() != 'fromiconid':
+            if frame >= 0 or frame < -1 and self._missing_image_reason(image, frame) == 'frame_out_of_range':
+                data = self._resolve_frame(name, image, frame, image_type)
+            elif (reason := self._missing_image_reason(image, None)):
+                self._warn_missing_image(name, image, None, reason)
         native_blur = False
         separate_blur_sprite = False
         blur_note = None
@@ -1914,7 +2013,9 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     layout = audit["layout"]
     visual = audit["visual"]
     root = graph["roots"][0]
-    report = {"warnings": [], "errors": [], "resources": []}
+    resource_warnings = (options.visual_assets or {}).get('warnings', [])
+    report = {"warnings": [w for w in resource_warnings if w['code'] == 'missing_image_reference'],
+              "errors": [], "resources": []}
     for name, spec in decisions.get("scrolls", {}).items():
         if name not in sections or sections[name].get("._WndType") not in {"WndScroll", "WndList", "WndTreeList", "WndFlexContainer"}:
             raise ValueError(f"unknown scroll decision: {name}")
@@ -2003,7 +2104,8 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     report['warnings'].extend(lua_simplification_warnings(audit, changes))
     source_identity=logical_identity(options.identity_namespace,options.ini_path,options.client_root)
     graph_plan = symbolic_plan(objects, source_identity)
-    resources.extend({"path": path, "sha256": digest} for path,digest in report.get("resourceInputs", {}).items())
+    resources.extend({"path": path, **({"absent": True} if digest is None else {"sha256": digest})}
+                     for path, digest in report.get("resourceInputs", {}).items())
     check_snapshot(inputs); check_snapshot(resources)
     tools = verify_tools()
     if not tools["ok"]: raise ValueError("bundled tool hash mismatch")

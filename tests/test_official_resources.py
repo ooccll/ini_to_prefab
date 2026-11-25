@@ -136,6 +136,44 @@ def test_official_atlas_sparse_frames_animations_and_slices(installed, tmp_path)
     assert rendered.get('missingSpriteFrames', 0) == 0
 
 
+def test_out_of_range_animation_frame_is_null_at_its_source_timestamp(installed, tmp_path, monkeypatch):
+    source = make_uitex(installed, sizes=((4, 4), (6, 3)))
+    raw = source.relative_to(installed).as_posix()
+    frame_table_end = 88 + 20 * 2
+    source.write_bytes(source.read_bytes()[:frame_table_end] + struct.pack('<8i', 3, 0, 100, 99, 250, 1, 150, 0))
+    monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
+    sections = {'Root': {'._WndType': 'WndFrame'}, 'Animation': {
+        '._WndType': 'Animate', '._Parent': 'Root', 'Image': raw, 'Group': '0'}}
+    facts = {'nodes': {}}
+    assets = tmp_path / 'assets'
+    manifest = visual.prepare_visual_assets([{'sections': sections, 'visual': facts}], installed,
+        tmp_path / 'old', assets, work_root=tmp_path / 'work')
+
+    assert not manifest['unknowns']
+    assert [w for w in manifest['warnings'] if w['code'] == 'missing_image_reference'] == [{
+        'code': 'missing_image_reference', 'node': 'Animation', 'image': raw, 'reason': 'frame_out_of_range',
+        'frame': 99, 'state': 'normal',
+    }]
+    record = manifest['images'][visual.path_key(source)]
+    assert record['groups'][0] == [{'frame_index': i, 'interval_ms': ms} for i, ms in [(0, 100), (99, 250), (1, 150)]]
+    target = Path(record['target'])
+    assert read_json(asset_file(target, '.json'))[-1] == {'name': 'animates', 'animates': {
+        '0': [{'frame': 0, 'interval': 100}, {'frame': 1, 'interval': 150}], '1': [],
+    }}
+
+    options = ConversionOptions(source, assets / 'Prefab', installed, Path(manifest['atlasAssetRoot']),
+                                visual_assets=manifest)
+    report = {'warnings': list(manifest['warnings']), 'errors': []}
+    builder = PrefabBuilder('Root', sections, report, AtlasResolver(options, report), visual_assets=manifest,
+                            visual_facts=facts)
+    builder.build()
+    frame0 = builder.resolver.resolve(raw, 0)['uuid']
+    frame1 = builder.resolver.resolve(raw, 1)['uuid']
+    keys = builder.animation_assets[0]['data']['curveData']['comps']['cc.Sprite']['spriteFrame']
+    assert [key['frame'] for key in keys] == [0, .1, .35, .5]
+    assert [key['value'] for key in keys] == [{'__uuid__': frame0}, None, {'__uuid__': frame1}, {'__uuid__': frame0}]
+
+
 def test_single_cache_cfg_changes_and_rollback(installed, tmp_path, monkeypatch):
     source = make_tga(installed)
     existing = tmp_path / 'live/Panel/Background'
