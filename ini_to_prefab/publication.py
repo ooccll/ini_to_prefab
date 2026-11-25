@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Callable
 
 from .toolkit import read_json, sha256, write_json
+from .workspace import filesystem_path
 
 
 def digest(path: Path):
+    path = filesystem_path(path)
     if path.exists() and not path.is_file():
         raise ValueError(f'Expected a file: {path}')
     return sha256(path) if path.is_file() else None
@@ -86,7 +88,8 @@ class Publication:
     def _replace(source: Path, target: Path):
         # A same-directory sidecar makes each replacement atomic, including across drives.
         # It is owned by this operation and is removed even when replacement fails.
-        pending = target.with_name('.' + target.name + '.ini-publish-' + uuid.uuid4().hex)
+        pending = filesystem_path(target.with_name('.ini-publish-' + uuid.uuid4().hex))
+        source, target = filesystem_path(source), filesystem_path(target)
         try:
             with pending.open('xb') as output, source.open('rb') as input_file:
                 shutil.copyfileobj(input_file, output)
@@ -142,7 +145,7 @@ class Publication:
         prefabs = [item for item in regular if order(item)[0] == 2]
         planned = resources + [(target, None) for target in self.generated] + prefabs
         for i, (target, source) in enumerate(planned):
-            after = sha256(source) if source is not None else None
+            after = sha256(filesystem_path(source)) if source is not None else None
             before = self.expected[target]
             entries.append({'target': str(target), 'source': str(source) if source is not None else None, 'before': before,
                             'after': after, 'changed': source is None or before != after, 'written': False,
@@ -151,7 +154,7 @@ class Publication:
             if entry['changed'] and entry['backup']:
                 backup = Path(entry['backup'])
                 backup.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(entry['target'], backup)
+                shutil.copy2(filesystem_path(Path(entry['target'])), backup)
                 if sha256(backup) != entry['before']:
                     raise RuntimeError(f'Target changed while backing up: {entry["target"]}')
         self._record('publishing', entries)
@@ -180,9 +183,9 @@ class Publication:
                     continue
                 if digest(target) != entry['before']:
                     raise RuntimeError(f'Target changed before replacement: {target}')
-                if sha256(Path(entry['source'])) != entry['after']:
+                if sha256(filesystem_path(Path(entry['source']))) != entry['after']:
                     raise RuntimeError(f'Staged source changed before replacement: {entry["source"]}')
-                target.parent.mkdir(parents=True, exist_ok=True)
+                filesystem_path(target.parent).mkdir(parents=True, exist_ok=True)
                 written.append(entry)
                 self._replace(Path(entry['source']), target)
                 entry['written'] = True
@@ -204,7 +207,7 @@ class Publication:
                     if entry['backup']:
                         self._replace(Path(entry['backup']), target)
                     else:
-                        target.unlink()
+                        filesystem_path(target).unlink()
                 except Exception as exc:
                     failures.append(str(target) + ': ' + str(exc))
             self._record('rollback_failed' if failures else 'rolled_back', entries)

@@ -8,6 +8,7 @@ import subprocess
 
 from .atlas import asset_file, validate_ktx
 from .toolkit import RUNTIME_ROOT, tool
+from .workspace import filesystem_path
 
 
 PAGE_SIZE = 2048
@@ -82,7 +83,11 @@ def _frame_names(source: Path, frame_count: int, prefix: str, warn) -> dict[int,
         except ValueError:
             continue
         stem = Path(columns[5].strip().replace('\\', '/')).stem
-        hints[index] = ''.join(lazy_pinyin(stem))
+        hint = ''.join(lazy_pinyin(stem))
+        safe_hint = ''.join('_' if char in '<>:"/\\|?*' or ord(char) < 32 else char for char in hint)
+        if safe_hint != hint:
+            warn(f'第 {index} 帧的图素名含文件名非法字符，改用 {safe_hint}')
+        hints[index] = safe_hint
 
     names = {}
     used = set()
@@ -204,11 +209,17 @@ def pack_uitex(source: Path, source_root: Path, work: Path, *, warn) -> dict:
     sheet = Image.new('RGBA', size)
     for (x, y, w, h), (left, top) in positions.items():
         sheet.paste(original.crop((x, y, x + w, y + h)), (left, top))
+    cut_directory = work / 'slices'
+    filesystem_path(cut_directory).mkdir(parents=True)
+    cuts = []
     packed_frames = {}
     entries = []
     for index, frame in frames.items():
         name = names[index]
-        _, _, w, h = frame
+        x, y, w, h = frame
+        cut = cut_directory / name
+        original.crop((x, y, x + w, y + h)).save(filesystem_path(cut))
+        cuts.append(cut)
         left, top = positions[frame]
         packed_frames[name] = {
             'frame': f'{{{{{left},{top}}},{{{w},{h}}}}}', 'offset': '{0,0}', 'rotated': False,
@@ -226,8 +237,8 @@ def pack_uitex(source: Path, source_root: Path, work: Path, *, warn) -> dict:
         'format': 2, 'realTextureFileName': texture_file,
         'size': f'{{{size[0]},{size[1]}}}', 'textureFileName': texture_file,
     }}
-    work.mkdir(parents=True, exist_ok=True)
     base = work / 'atlas'
     sheet.save(asset_file(base, '.png'))
     _encode_texture(base, size)
-    return {'empty': False, 'empty_frames': empty_frames, 'packed': packed, 'entries': entries, 'base': base}
+    return {'empty': False, 'empty_frames': empty_frames, 'packed': packed, 'entries': entries, 'base': base,
+            'cuts': cuts}

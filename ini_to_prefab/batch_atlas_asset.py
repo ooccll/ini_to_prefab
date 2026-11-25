@@ -13,8 +13,8 @@ from .workspace import scratch_directory
 
 
 def build_atlas(source: Path, source_root: Path, work: Path, existing: Path, *,
-                warn: Callable[[str], None] = print) -> Path | None:
-    """Prepare the eight files under work without changing the chosen output directory."""
+                warn: Callable[[str], None] = print) -> tuple[Path, list[Path]] | None:
+    """Stage the packed atlas and its frame PNGs under work."""
     result = pack_uitex(source, source_root, work, warn=warn)
     if result['empty']:
         return None
@@ -35,4 +35,4 @@ def build_atlas(source: Path, source_root: Path, work: Path, existing: Path, *,
                   asset_metas={kind: identities.read(asset_file(existing, '.' + kind))
                                for kind in ('json', 'ktx')},
                   existing_json=asset_file(existing, '.json'), prepared_entries=entries)
-    return candidate
+    return candidate, result['cuts']

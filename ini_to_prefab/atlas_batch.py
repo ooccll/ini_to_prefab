@@ -18,7 +18,7 @@ from .batch_single_image import build_image
 from .default_paths import DEFAULT_ATLAS_ROOT, texture_root_for_atlas
 from .publication import Publication, digest
 from .toolkit import read_json
-from .workspace import safe_remove_task
+from .workspace import filesystem_path, safe_remove_task
 
 
 @dataclass
@@ -40,6 +40,20 @@ def texture_destination_for(atlas_destination: Path) -> Path:
         return atlas / 'Texture'
     relative = atlas.relative_to(directory.parent)
     return directory.parent / texture_root_for_atlas(relative)
+
+
+def slice_destination_for(atlas_destination: Path) -> Path:
+    atlas = Path(atlas_destination).expanduser().absolute()
+    directory = _atlas_directory(atlas)
+    if directory is not None:
+        parent = directory.parent
+        if parent.name.casefold() == 'assets':
+            return parent.parent / directory.name / atlas.relative_to(directory)
+        if (directory.name.casefold() == 'uiatlas' and parent.name.casefold() == 'ui'
+                and parent.parent.name.casefold() == 'jx3native'):
+            project = parent.parent.parent / 'Tools/CocosCreator/project_hd'
+            return project / 'UIAtlas' / atlas.relative_to(directory)
+    return atlas / 'Slices'
 
 
 def _scan(source: Path, destinations: set[Path]) -> tuple[list[Path], set[Path]]:
@@ -69,7 +83,7 @@ def _scan(source: Path, destinations: set[Path]) -> tuple[list[Path], set[Path]]
     return sorted(atlases + images, key=lambda p: p.as_posix().casefold()), companions
 
 
-def _recover(work: Path, targets: list[Path]) -> None:
+def _recover(work: Path, targets: list[Path], slice_directory: Path | None = None) -> None:
     """Undo replacements left by an interrupted process before starting another build."""
     journal = work / 'publication.json'
     if not journal.is_file():
@@ -77,20 +91,23 @@ def _recover(work: Path, targets: list[Path]) -> None:
     state = read_json(journal)
     if state['status'] not in {'publishing', 'rollback_failed'}:
         return
+    files = [(Path(entry['target']), entry) for entry in state['files']]
     with ExitStack() as locks:
-        for target in targets:
-            locks.enter_context(AtlasMutex(target))
-        for entry in reversed(state['files']):
-            target = Path(entry['target'])
-            if target not in targets:
+        for target, _ in files:
+            is_slice = (target.parent == slice_directory and target.suffix == '.png'
+                        and ':' not in target.name)
+            file = filesystem_path(target)
+            if (target not in targets and not is_slice) or file.is_symlink() or file.resolve() != file:
                 raise ValueError(f'恢复记录中的输出路径无效：{target}')
+            locks.enter_context(AtlasMutex(target))
+        for target, entry in reversed(files):
             current = digest(target)
             if current == entry['before']:
                 continue
             if current != entry['after']:
                 raise RuntimeError(f'中断后文件已被其他程序修改，请检查备份：{work}')
             if entry['before'] is None:
-                target.unlink()
+                filesystem_path(target).unlink()
             else:
                 backup = Path(entry['backup']).resolve()
                 if backup.parent != work / 'backups' or digest(backup) != entry['before']:
@@ -98,26 +115,46 @@ def _recover(work: Path, targets: list[Path]) -> None:
                 Publication._replace(backup, target)
 
 
-def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[str], None]) -> bool:
-    atlas = source.suffix.casefold() == '.uitex'
-    suffixes = SUFFIXES if atlas else single_image.SUFFIXES
+def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[str], None], *,
+                 slice_directory: Path | None, protected_pngs: set[Path]) -> bool:
+    suffixes = SUFFIXES if slice_directory is not None else single_image.SUFFIXES
     targets = [asset_file(existing, suffix) for suffix in suffixes]
     work_root = Path(tempfile.gettempdir()).resolve() / 'uitex-atlas-batch'
     key = hashlib.sha256(os.path.normcase(str(existing)).encode('utf-8')).hexdigest()
     work = work_root / key
     with AtlasMutex(existing):
         if work.exists():
-            _recover(work, [asset_file(existing, suffix) for suffix in SUFFIXES])
+            _recover(work, [asset_file(existing, suffix) for suffix in SUFFIXES], slice_directory)
             safe_remove_task(work, work_root)
         work.mkdir(parents=True)
         try:
-            publication = Publication(work, work / 'journal', [existing.parent])
+            destinations = [existing.parent]
+            if slice_directory is not None:
+                destinations.append(slice_directory)
+            publication = Publication(work, work / 'journal', destinations)
             publication.watch(source)
             for path in targets:
                 publication.watch(path)
                 publication.add_lock(path)
-            if atlas:
-                staged = build_atlas(source, root, work, existing, warn=progress)
+            if slice_directory is not None:
+                baseline = {os.path.normcase(cut.name): digest(cut)
+                            for cut in filesystem_path(slice_directory, descendants=True).glob('*.png')
+                            if cut.is_file() and not cut.is_symlink()}
+                bundle = build_atlas(source, root, work, existing, warn=progress)
+                if bundle is None:
+                    return False
+                staged, cuts = bundle
+                for cut in cuts:
+                    target = slice_directory / cut.name
+                    file = filesystem_path(target)
+                    if file.is_symlink() or file.resolve() != file:
+                        raise ValueError(f'散图文件指向链接：{target}')
+                    if target in protected_pngs:
+                        raise ValueError(f'散图会覆盖源图片或其他转换产物：{target}')
+                    if publication.watch(target) != baseline.get(os.path.normcase(cut.name)):
+                        raise RuntimeError(f'散图在转换期间发生变化：{target}')
+                    publication.add_lock(target)
+                    publication.add(cut, target)
             else:
                 for suffix in ('.plist', '.plist.meta'):
                     if publication.watch(asset_file(existing, suffix)) is not None:
@@ -125,11 +162,9 @@ def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[s
                 if source.suffix.casefold() == '.tga':
                     publication.watch(source.with_suffix('.cfg'))
                 staged = build_image(source, work, existing, warn=progress)
-            if staged is None:
-                return False
             for path, suffix in zip(targets, suffixes):
                 publication.add(asset_file(staged, suffix), path)
-            validate = check_texture_links if atlas else single_image.validate
+            validate = check_texture_links if slice_directory is not None else single_image.validate
             publication.commit(lambda: validate(existing))
             return True
         finally:
@@ -145,9 +180,10 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
     selected = Path(destination).expanduser().absolute()
     destination = selected.resolve()
     texture = texture_destination_for(selected).resolve()
+    slices = slice_destination_for(selected).resolve()
     if not source.is_dir():
         raise ValueError(f'找不到源目录：{source}')
-    for directory in {destination, texture}:
+    for directory in {destination, texture, slices}:
         if directory.exists() and not directory.is_dir():
             raise ValueError(f'输出路径不是目录：{directory}')
     root = source
@@ -155,7 +191,7 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
     if atlas_directory and atlas_directory.name.casefold() == 'uiatlas':
         root = next((p for p in (source, *source.parents)
                      if p.name.casefold() == 'image' and p.parent.name.casefold() == 'ui'), source)
-    inputs, companions = _scan(source, {destination, texture})
+    inputs, companions = _scan(source, {destination, texture, slices})
     # An in-place atlas from an earlier batch can appear in the source scan as a PNG.
     sheets = {destination / path.relative_to(root).with_suffix('.png') for path in inputs
               if path.suffix.casefold() == '.uitex'}
@@ -173,6 +209,7 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
         planned.append((path, parent, target))
         by_target.setdefault(target, []).append(path)
     protected = {p.resolve() for p in inputs} | companions
+    protected_pngs = protected | {asset_file(target, '.png').resolve() for target in by_target}
     atlas_count = len(sheets)
     progress(f'找到 {atlas_count} 个 UITex 图集、{len(inputs) - atlas_count} 张独立图片。')
     for index, (path, parent, existing) in enumerate(planned, 1):
@@ -185,13 +222,20 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
                 raise ValueError(f'输出文件名冲突：{names} → {existing}.png')
             if not existing.is_relative_to(parent):
                 raise ValueError(f'输出目录链接指向所选目录之外：{existing}')
-            suffixes = SUFFIXES if path.suffix.casefold() == '.uitex' else single_image.SUFFIXES
+            atlas = path.suffix.casefold() == '.uitex'
+            suffixes = SUFFIXES if atlas else single_image.SUFFIXES
             if any(asset_file(existing, s).is_symlink() for s in suffixes):
                 raise ValueError(f'输出文件指向符号链接：{existing}')
             png = asset_file(existing, '.png').resolve()
             if png in protected and png != path.resolve():
                 raise ValueError(f'输出会覆盖源图片：{png}')
-            converted = _convert_one(path, root, existing, progress)
+            slice_directory = slices / relative.with_suffix('') if atlas else None
+            if slice_directory is not None:
+                folder = filesystem_path(slice_directory, descendants=True)
+                if folder.resolve() != folder:
+                    raise ValueError(f'散图目录指向链接：{slice_directory}')
+            converted = _convert_one(path, root, existing, progress, slice_directory=slice_directory,
+                                     protected_pngs=protected_pngs)
         except Exception as exc:
             result.failed += 1
             progress(f'{label}  失败：{exc}')

@@ -1,22 +1,22 @@
 # 批量转换 UITex 图集和独立图片
 
-双击 [UITexAtlasConverter.exe](../atlas_converter/UITexAtlasConverter.exe)，选择 **素材源目录**，确认窗口显示的图集和独立图片输出位置，再点击 **开始转换**。工具递归扫描子目录，按资源逐项显示结果。Windows x64 版 EXE 可以单独复制运行。
+双击 [UITexAtlasConverter.exe](../atlas_converter/UITexAtlasConverter.exe)，选择 **素材源目录**，确认窗口显示的图集、图集散图和独立图片输出位置，再点击 **开始转换**。工具递归扫描子目录，按资源逐项显示结果。Windows x64 版 EXE 可以单独复制运行。
 
-默认将图集写入 `M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas`，独立图片写入同级 `Texture`。HD 工程通过 `project_hd/assets/UIAtlas` 和 `project_hd/assets/Texture` 导入这些资源。使用这套目录布局时，若源目录在客户端的 `ui/Image` 下，工具按 `ui/Image` 保留源层级和图素名前缀。例如只选择 `ui/Image/Login`，输出仍包含 `Login/`。其他素材以及旧工程和普通导出目录按所选源目录保留层级。
+默认将图集写入 `M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas`，图集散图写入 `M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/UIAtlas`，独立图片写入 `JX3Native/ui/Texture`。HD 工程通过 `project_hd/assets/UIAtlas` 和 `project_hd/assets/Texture` 导入打包图集和独立图片。若源目录在客户端的 `ui/Image` 下，工具按 `ui/Image` 保留源层级和图素名前缀。例如只选择 `ui/Image/Login`，输出仍包含 `Login/`。其他素材以及旧工程和普通导出目录按所选源目录保留层级。
 
 以 `client/ui/Image` 为素材源目录时，默认输出如下。
 
 | 源文件 | 输出位置和内容 |
 | --- | --- |
-| `ChatPanel/EditBox.UITex` 和配套 TGA | `UIAtlas/ChatPanel/` 中以 `EditBox` 命名的 PNG、PLIST、JSON、KTX 和四份配套 META，例如 `UIAtlas/ChatPanel/EditBox.plist`。 |
+| `ChatPanel/EditBox.UITex` 和配套 TGA | 打包图集写入 `JX3Native/ui/UIAtlas/ChatPanel/EditBox.*`，包括 PNG、PLIST、JSON、KTX 和四份配套 META。每个有效帧写入 `project_hd/UIAtlas/ChatPanel/EditBox/`，PNG 文件名与 PLIST 中的帧名一致。 |
 | `Login/Logo.tga` | `Texture/Login/Logo.png` 和 `Texture/Login/Logo.png.meta`。有同名 CFG 时读取 `[PreSize]` 尺寸。 |
 | 独立 PNG、JPG、JPEG、BMP | 同一 `Texture` 目录规则，输出 PNG 和 PNG META。 |
 
-**图集输出目录** 可以自定义，窗口会同步显示独立图片的目标目录。
+**图集输出目录** 可以自定义，窗口会同步显示散图和独立图片的目标目录。
 
-- 选择 `UIAtlas/Event` 时，图集写入 `UIAtlas/Event`，独立图片写入 `Texture/Event`。自建的 `D:/导出/UIAtlas/Event` 也使用这套布局。
-- 选择旧工程的 `UIAtlas2/dx` 时，两类资源都沿用该目录。
-- 选择自定义导出目录，如 `D:/导出/结果` 时，图集写在该目录内，独立图片写入其下的 `Texture` 子目录。
+- 选择 HD 的 `JX3Native/ui/UIAtlas/Event` 或 `project_hd/assets/UIAtlas/Event` 时，散图写入 `project_hd/UIAtlas/Event`，独立图片写入对应的 `Texture/Event`。
+- 选择 Creator 工程的 `assets/UIAtlas2` 时，散图写入该工程根目录下的 `UIAtlas2`。
+- 选择普通导出目录，如 `D:/导出/结果` 时，图集写在该目录内，散图写入 `Slices` 子目录，独立图片写入 `Texture` 子目录。自建的 `D:/导出/UIAtlas/Event` 仍将独立图片写入同级布局的 `D:/导出/Texture/Event`；直接选择旧客户端的 `UIAtlas2/dx` 时，独立图片沿用选定目录。
 
 命令行支持仅指定源目录使用 HD 默认位置，也支持显式指定图集输出目录。
 
@@ -29,6 +29,7 @@
 
 - 只有一帧的 UITex 也按图集输出。工具识别同名 TGA 以及 UITex 文件头实际指定的底图，避免把配套图片重复输出到 `Texture`。同名 GBK TXT 可提供图素名。
 - 每份 UITex 导出单页，最大 2048 × 2048。独立版用 MaxRects 排图，PNG 中帧的位置可能与原 INI 工具的 TexturePacker 结果不同。PLIST 和 JSON 记录新位置，JSON 的 `frame` 和 `animates` 保留原帧号和动画。KTX 使用线性 ASTC 6×6。
+- 散图从配套 TGA 裁出，保留每帧的尺寸和 RGBA 像素，跳过空帧。散图和打包文件一起发布，单个图集发布失败会回滚。重复转换会更新当前帧名对应的 PNG，保留目录中的其他文件。
 - 再次输出到同一目录时，按原帧号保留可以匹配的 SpriteFrame UUID 以及已有九宫格设置。单个图集失败会显示文件名和原因，并继续转换其他图集。全部为空帧的图集会跳过，保留此前输出。
 - 同一源目录中的独立图片如果会写到同一个 PNG（例如 `cursor/normal.tga` 和 `cursor/normal.png`），日志会列出冲突文件，保留该位置原有资源并继续转换其余文件。
 - 供游戏使用时，全局图素索引由游戏发布流程更新。

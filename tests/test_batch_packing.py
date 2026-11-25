@@ -66,4 +66,9 @@ def test_pack_preserves_frame_ids_and_rgba_pixels_with_reused_rectangles(tmp_pat
     with Image.open(result['base'].with_suffix('.png')) as sheet:
         assert sheet.crop((x, y, x + 2, y + 2)).tobytes() == expected_pixels
         packing.validate_ktx(result['base'].with_suffix('.ktx'), *sheet.size)
+    assert [cut.name for cut in result['cuts']] == [first['name'], second['name']]
+    for cut in result['cuts']:
+        with Image.open(cut) as frame:
+            assert frame.size == (2, 2)
+            assert frame.tobytes() == expected_pixels
     assert warnings == ['第 2 帧的图素名重复，改为 面板_图集_beijing_2.png']

@@ -16,7 +16,7 @@ def test_batch_continues_and_mirrors_only_selected_tree(tmp_path, monkeypatch):
         file.touch()
 
     seen = []
-    def convert(path, root, target, progress):
+    def convert(path, root, target, progress, **_):
         seen.append((path.relative_to(root).as_posix(), target.relative_to(output).as_posix()))
         if path.stem == 'bad':
             raise ValueError('bad frame')
@@ -44,6 +44,9 @@ def test_failed_replacement_rolls_back_and_batch_retries(tmp_path, monkeypatch):
     output = tmp_path / 'out'
     output.mkdir()
     base = output / 'frames'
+    cut = output / 'Slices/frames/frames_0.png'
+    cut.parent.mkdir(parents=True)
+    cut.write_bytes(b'old cut')
     for suffix in SUFFIXES:
         asset_file(base, suffix).write_bytes(b'old')
 
@@ -51,37 +54,47 @@ def test_failed_replacement_rolls_back_and_batch_retries(tmp_path, monkeypatch):
         staged = work / 'stage'
         for suffix in SUFFIXES:
             asset_file(staged, suffix).write_bytes(b'new')
-        return staged
+        frame = work / cut.name
+        frame.write_bytes(b'new cut')
+        return staged, [frame]
 
     real_replace = Publication._replace
-    def fail_at_json(source, target):
-        if target.suffix == '.json' and source.read_bytes() == b'new':
+    def fail_at_cut(source, target):
+        if target == cut and source.read_bytes() == b'new cut':
+            real_replace(source, target)
             raise OSError('locked')
         real_replace(source, target)
 
     monkeypatch.setattr(batch, 'build_atlas', stage)
     monkeypatch.setattr(batch, 'check_texture_links', lambda base: None)
     with monkeypatch.context() as patch:
-        patch.setattr(Publication, '_replace', staticmethod(fail_at_json))
+        patch.setattr(Publication, '_replace', staticmethod(fail_at_cut))
         assert batch.convert_directory(source, output).failed == 1
     assert all(asset_file(base, suffix).read_bytes() == b'old' for suffix in SUFFIXES)
+    assert cut.read_bytes() == b'old cut'
     assert batch.convert_directory(source, output).succeeded == 1
     assert all(asset_file(base, suffix).read_bytes() == b'new' for suffix in SUFFIXES)
+    assert cut.read_bytes() == b'new cut'
 
 
 def test_recover_handles_interruption_between_replace_and_journal_update(tmp_path):
     base = tmp_path / 'test'
     target = asset_file(base, '.png')
     work = tmp_path / 'work'
+    cut = tmp_path / 'cuts/test/test_0.png'
+    cut.parent.mkdir(parents=True)
+    cut.write_bytes(b'new cut')
     backup = work / 'backups/0'
     backup.parent.mkdir(parents=True)
     backup.write_bytes(b'old')
     target.write_bytes(b'new')
     write_json(work / 'publication.json', {'status': 'publishing', 'files': [
+        {'target': str(cut), 'backup': None, 'before': None, 'after': digest(cut), 'written': False},
         {'target': str(target), 'backup': str(backup), 'before': digest(backup), 'after': digest(target),
          'written': False}]})
-    batch._recover(work, [target])
+    batch._recover(work, [target], cut.parent)
     assert target.read_bytes() == b'old'
+    assert not cut.exists()
 
 
 @pytest.mark.parametrize('atlas,texture,keep_image_root', [
@@ -111,7 +124,7 @@ def test_companions_are_excluded_before_routing_same_named_atlas_and_image(tmp_p
     for name in ('pixels.TGA', 'Panel.Tga', 'Panel.jpg'):
         (source / name).touch()
     seen = {}
-    def record(path, root, target, progress):
+    def record(path, root, target, progress, **_):
         seen[path.name] = target.relative_to(tmp_path).as_posix()
         return True
     monkeypatch.setattr(batch, '_convert_one', record)
@@ -136,11 +149,47 @@ def test_output_collisions_preserve_all_conflicting_resources_and_continue(tmp_p
     assert batch.single_image.validate(target / 'valid')['height'] == 2
 
 
-def test_rescan_excludes_both_nested_output_directories(tmp_path):
+def test_rescan_excludes_output_directories(tmp_path):
     Image.new('RGBA', (2, 2)).save(tmp_path / 'icon.png')
     target = tmp_path / 'UIAtlas'
-    for output in (target, tmp_path / 'Texture'):
-        output.mkdir()
+    for output in (target, tmp_path / 'Texture', batch.slice_destination_for(target)):
+        output.mkdir(exist_ok=True)
         (output / 'ignore.png').write_bytes(b'previous')
     for _ in range(2):
         assert batch.convert_directory(tmp_path, target) == batch.BatchResult(1, 0, 0)
+
+
+@pytest.mark.parametrize('atlas_directory', [
+    'JX3Native/ui/UIAtlas', 'Tools/CocosCreator/project_hd/assets/UIAtlas',
+])
+def test_hd_atlas_publishes_frames_alongside_creator_assets(tmp_path, atlas_directory):
+    import plistlib
+    import struct
+
+    client = tmp_path / 'JX3Client'
+    source = tmp_path / 'client/ui/Image/Panel'
+    source.mkdir(parents=True)
+    atlas = source / 'Frames.UITex'
+    header = struct.pack('<6I32s32s', 0x14955, 4, 4, 2, 0, 0, b'Frames.Tga', b'')
+    atlas.write_bytes(header + struct.pack('<10i', 0, 0, 0, 3, 2, 0, 0, 0, 0, 0))
+    Image.new('RGBA', (4, 4), (50, 100, 150, 190)).save(source / 'Frames.Tga')
+    Image.new('RGB', (2, 2), 'red').save(source / 'Standalone.jpg')
+    target = client / atlas_directory / 'Event'
+    cut_directory = client / 'Tools/CocosCreator/project_hd/UIAtlas/Event/Panel/Frames'
+    cut_directory.mkdir(parents=True)
+    unrelated_png = cut_directory / 'manual.png'
+    Image.new('RGBA', (1, 1), 'blue').save(unrelated_png)
+    manual_cut = unrelated_png.read_bytes()
+
+    for _ in range(2):
+        assert batch.convert_directory(source, target) == batch.BatchResult(2, 0, 0)
+        base = target / 'Panel/Frames'
+        assert all(asset_file(base, suffix).is_file() for suffix in SUFFIXES)
+        frames = plistlib.loads(asset_file(base, '.plist').read_bytes())['frames']
+        assert set(frames) == {'Panel_Frames_0.png'}
+        assert {p.name for p in cut_directory.iterdir()} == set(frames) | {'manual.png'}
+        with Image.open(cut_directory / 'Panel_Frames_0.png') as frame:
+            assert frame.size == (3, 2)
+            assert frame.getpixel((0, 0)) == (50, 100, 150, 190)
+        assert unrelated_png.read_bytes() == manual_cut
+        assert (target.parent.with_name('Texture') / 'Event/Panel/Standalone.png').is_file()

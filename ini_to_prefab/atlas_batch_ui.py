@@ -19,7 +19,7 @@ def run_gui() -> None:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
-    from ini_to_prefab.atlas_batch import convert_directory, texture_destination_for
+    from ini_to_prefab.atlas_batch import convert_directory, slice_destination_for, texture_destination_for
 
     class App(tk.Tk):
         def __init__(self):
@@ -29,21 +29,22 @@ def run_gui() -> None:
             self.minsize(580, 380)
             self.source = tk.StringVar()
             self.destination = tk.StringVar(value=DEFAULT_ATLAS_ROOT.as_posix())
+            self.slices = tk.StringVar()
             self.texture = tk.StringVar()
             self.status = tk.StringVar(value='选择素材源目录，工具会递归查找 UITex 和独立图片。')
             self.events = Queue()
             self.running = False
             self.inputs = []
             self.build()
-            self.destination.trace_add('write', self.update_texture_destination)
-            self.update_texture_destination()
+            self.destination.trace_add('write', self.update_output_destinations)
+            self.update_output_destinations()
             self.protocol('WM_DELETE_WINDOW', self.close)
 
         def build(self):
             main = ttk.Frame(self, padding=14)
             main.pack(fill='both', expand=True)
             main.columnconfigure(1, weight=1)
-            main.rowconfigure(5, weight=1)
+            main.rowconfigure(6, weight=1)
 
             fields = [
                 ('素材源目录', self.source),
@@ -58,40 +59,44 @@ def run_gui() -> None:
                 self.inputs.extend((entry, browse))
             self.inputs[0].focus_set()
 
-            ttk.Label(main, text='独立图片输出目录').grid(row=2, column=0, sticky='w', padx=(0, 10), pady=4)
-            ttk.Entry(main, textvariable=self.texture, state='readonly').grid(row=2, column=1, sticky='ew', pady=4)
+            for row, (label, variable) in enumerate([('图集散图目录', self.slices),
+                                                    ('独立图片输出目录', self.texture)], start=2):
+                ttk.Label(main, text=label).grid(row=row, column=0, sticky='w', padx=(0, 10), pady=4)
+                ttk.Entry(main, textvariable=variable, state='readonly').grid(row=row, column=1, sticky='ew', pady=4)
 
             actions = ttk.Frame(main)
-            actions.grid(row=3, column=0, columnspan=3, sticky='e', pady=10)
-            self.open_texture_button = ttk.Button(actions, text='打开图片目录', state='disabled',
-                                                  command=lambda: self.open_output(self.texture.get()))
-            self.open_texture_button.pack(side='left', padx=(0, 8))
-            self.open_atlas_button = ttk.Button(actions, text='打开图集目录', state='disabled',
-                                                command=lambda: self.open_output(self.destination.get()))
-            self.open_atlas_button.pack(side='left', padx=(0, 8))
+            actions.grid(row=4, column=0, columnspan=3, sticky='e', pady=10)
+            self.output_buttons = []
+            for label, variable in [('打开图集目录', self.destination), ('打开散图目录', self.slices),
+                                    ('打开图片目录', self.texture)]:
+                button = ttk.Button(actions, text=label, state='disabled', command=lambda v=variable: self.open_output(v.get()))
+                button.pack(side='left', padx=(0, 8))
+                self.output_buttons.append((button, variable))
             self.run_button = ttk.Button(actions, text='开始转换', command=self.start)
             self.run_button.pack(side='left')
             self.progress = ttk.Progressbar(main, mode='indeterminate')
-            self.progress.grid(row=4, column=0, columnspan=3, sticky='ew')
+            self.progress.grid(row=5, column=0, columnspan=3, sticky='ew')
 
             log_frame = ttk.Frame(main)
-            log_frame.grid(row=5, column=0, columnspan=3, sticky='nsew', pady=10)
+            log_frame.grid(row=6, column=0, columnspan=3, sticky='nsew', pady=10)
             self.log = tk.Text(log_frame, wrap='word', state='disabled')
             scrollbar = ttk.Scrollbar(log_frame, command=self.log.yview)
             self.log.configure(yscrollcommand=scrollbar.set)
             scrollbar.pack(side='right', fill='y')
             self.log.pack(side='left', fill='both', expand=True)
-            ttk.Label(main, textvariable=self.status).grid(row=6, column=0, columnspan=3, sticky='w')
+            ttk.Label(main, textvariable=self.status).grid(row=7, column=0, columnspan=3, sticky='w')
 
-        def update_texture_destination(self, *_):
+        def update_output_destinations(self, *_):
             value = self.destination.get().strip()
             try:
                 texture = texture_destination_for(Path(value)).as_posix() if value else ''
+                slices = slice_destination_for(Path(value)).as_posix() if value else ''
             except (OSError, RuntimeError, ValueError):
-                texture = ''
+                texture = slices = ''
             self.texture.set(texture)
-            self.open_atlas_button.configure(state='disabled')
-            self.open_texture_button.configure(state='disabled')
+            self.slices.set(slices)
+            for button, _ in self.output_buttons:
+                button.configure(state='disabled')
 
         def browse(self, variable):
             value = filedialog.askdirectory(parent=self, mustexist=variable is self.source)
@@ -112,11 +117,12 @@ def run_gui() -> None:
                 messagebox.showerror('缺少目录', '请选择素材源目录和图集输出目录。', parent=self)
                 return
             self.running = True
-            self.update_texture_destination()
+            self.update_output_destinations()
             for widget in self.inputs + [self.run_button]:
                 widget.configure(state='disabled')
             self.status.set('正在转换…')
-            self.write_log(f'源目录 {source}\n图集输出 {destination}\n独立图片输出 {self.texture.get()}', clear=True)
+            self.write_log(f'源目录 {source}\n图集输出 {destination}\n图集散图 {self.slices.get()}\n'
+                           f'独立图片输出 {self.texture.get()}', clear=True)
             self.progress.start()
 
             def worker():
@@ -147,8 +153,8 @@ def run_gui() -> None:
                     message = summary(payload)
                     self.write_log(message)
                     self.status.set(message)
-                    for button, path in ((self.open_atlas_button, self.destination.get().strip()),
-                                         (self.open_texture_button, self.texture.get())):
+                    for button, variable in self.output_buttons:
+                        path = variable.get().strip()
                         if path and Path(path).expanduser().is_dir():
                             button.configure(state='normal')
                 self.running = False
