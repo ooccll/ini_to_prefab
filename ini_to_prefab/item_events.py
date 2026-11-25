@@ -26,7 +26,7 @@ def add_item_button(builder, name, node_id, component_ids):
     if added:
         if types & {'cc.Label', 'cc.RichText'}:
             _move_text(builder, name, node_id, component_ids)
-        cid = builder._button(name, node_id, cfg, hit_only=True)
+        cid = builder._button(node_id, cfg, hit_only=True)
         component_ids.append(cid)
     binding = {'sourceEventID': mask, 'mouseMask': mask & MOUSE_EVENTS,
                'buttonAdded': added, 'businessCallbacksMigrated': False,
@@ -43,9 +43,7 @@ def _move_text(builder, name, node_id, component_ids):
     from .core import _trs, _vec3, _vec2, _color, _file_id, _int, WIDGET_ALIGN_MODE
     owner = builder.objects[node_id]
     child = copy.deepcopy(owner)
-    child_name = name + '__text'
-    while child_name in builder.sections:
-        child_name += '_'
+    child_name = builder.internal_child_name(node_id, name + '__text')
     child.update(_name=child_name, _parent={'__id__': node_id}, _children=[], _components=[],
                  _active=True, _opacity=255, _trs=_trs(0, 0), _eulerAngles=_vec3(0, 0, 0),
                  _migrationOrigin={'kind': 'internal', 'owner': name, 'role': 'event-text'})

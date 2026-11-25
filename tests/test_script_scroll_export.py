@@ -26,6 +26,8 @@ def test_script_scroll_survives_the_hd_exporter_and_flatbuffers(tmp_path):
             cfg['._Parent'] = 'LoginPassword'
     source[MATCH['handle']]['PixelScroll'] = '1'
     source[MATCH['track']]['SlideBtn'] = MATCH['thumb']
+    source['Scroll_BulletinContent'] = {'._WndType': 'WndWindow', '._Parent': 'LoginPassword'}
+    source['MashView'] = {'._WndType': 'WndWindow', '._Parent': 'Scroll_BulletinContent'}
     client = tmp_path / 'client'
     ini = client / 'ui/Config/Default/LoginPassword.ini'
     ini.parent.mkdir(parents=True)
@@ -41,7 +43,9 @@ def test_script_scroll_survives_the_hd_exporter_and_flatbuffers(tmp_path):
                               str(result.prefab_path), str(project)], check=True, capture_output=True,
                              encoding='utf-8', timeout=60)
     root = json.loads(decoded.stdout)['root']
-    handle, = root['children']
+    handle, other = root['children']
+    assert other['object']['name'] == 'Scroll_BulletinContent'
+    assert other['children'][0]['object']['name'] == 'MashView'
     scroll, = handle['children']
     assert handle['object_type'] == 'Node' and handle['object']['name'] == MATCH['handle']
     assert scroll['object_type'] == 'ScrollView'

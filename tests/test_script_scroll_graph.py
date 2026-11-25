@@ -237,9 +237,38 @@ def test_external_track_uses_authored_viewport_anchor_and_preserves_existing_vie
     assert objects[existing_view_id]['_parent'] == original_parent
     mask, = (o for o in objects if o['__type__'] == 'cc.Mask')
     clip_id = mask['node']['__id__']
-    assert clip_id != existing_view_id and objects[clip_id]['_name'] == 'MashView_'
+    assert clip_id != existing_view_id and objects[clip_id]['_name'] == 'MashView'
     assert world_rect(objects, clip_id) == pytest.approx(before['handle'])
     assert world_rect(objects, builder.node_ids[MATCH['track']])[0] == pytest.approx(before['handle'][2] + 9)
+
+
+def test_script_scroll_uses_final_paths_even_when_moved_items_share_generated_names():
+    src = sections()
+    for name in ('Scroll_BulletinContent', 'BulletinContent'):
+        src[name] = {'._WndType': 'Text', '._Parent': MATCH['handle'], 'Width': '8', 'Height': '8'}
+    builder, objects, report = graph(src)
+    apply_script_scrolls(builder, [MATCH])
+    assert not any(w['code'] == 'script_scroll_unmapped' for w in report['warnings'])
+    binding = builder.visual_bindings[MATCH['track']]['nativeScrollbar']
+    for name, role in [('Scroll_BulletinContent', 'script-scroll-view'), ('BulletinContent', 'script-scroll-content')]:
+        assert binding['targetPaths'][name].endswith('/MashView/BulletinContent/' + name)
+        assert binding['internalTargetPaths'][role].endswith('/' + name)
+        assert binding['internalTargetPaths'][role] != binding['targetPaths'][name]
+    content_ref = next(o for o in objects if o['__type__'] == 'cc.ScrollView')['_N$content']
+    assert objects[content_ref['__id__']]['_migrationOrigin']['role'] == 'script-scroll-content'
+
+
+def test_clip_avoids_track_when_they_become_siblings():
+    src = sections()
+    src['MashView'] = src.pop(MATCH['track'])
+    src[MATCH['thumb']]['._Parent'] = 'MashView'
+    builder, objects, _ = graph(src)
+    apply_script_scrolls(builder, [{**MATCH, 'track': 'MashView'}])
+    mask = next(o for o in objects if o['__type__'] == 'cc.Mask')
+    clip = objects[mask['node']['__id__']]
+    track = objects[builder.node_ids['MashView']]
+    assert (clip['_name'], track['_name']) == ('MashView_', 'MashView')
+    assert clip['_parent'] == track['_parent']
 
 
 def test_generic_content_height_and_top_edge_follow_source_items():

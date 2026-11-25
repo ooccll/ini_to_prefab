@@ -111,9 +111,7 @@ def apply_sfx_scales(builder):
         if node['_children'] or event_mask(cfg.get('EventID')) & MOUSE_EVENTS:
             # Model scaling must not resize source descendants or pointer bounds.
             child = copy.deepcopy(node)
-            child_name = name + '__sfx'
-            while child_name in builder.sections:
-                child_name += '_'
+            child_name = builder.internal_child_name(node_id, name + '__sfx')
             child.update(_name=child_name, _parent={'__id__': node_id}, _children=[], _components=[],
                          _active=True, _opacity=255, _color=_color(255,255,255), _trs=_trs(0,0),
                          _eulerAngles=_vec3(0,0,0), _skewX=0, _skewY=0,

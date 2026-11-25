@@ -7,6 +7,7 @@ from .core import _bool, _color, _file_id, _size, _trs, _vec2, _vec3
 from .hd_scroll_motion import _transform_ok
 from .hd_scrollbars import _button_component, _children, _component_ids, _parent
 from .item_events import event_mask
+from .node_identity import available_child_name, source_section
 
 
 @dataclass
@@ -104,13 +105,16 @@ def _prepare(builder, match):
     if (_parent(builder, controls[0]) != tid or len(set(controls)) != len(controls)
             or any(_parent(builder, i) not in (tid, _parent(builder, tid)) for i in controls[1:])):
         raise ValueError('滑块、方向按钮与独立轨道的层级关系不唯一')
+    other_children = {builder.objects[i]['_name'] for i in _children(builder, tid) if i not in controls}
+    if any(builder.objects[i]['_name'] in other_children for i in controls):
+        raise ValueError('重挂后滚动按钮在轨道下的导出路径重名')
     if any(_bool(builder.sections[name].get('LockShowAndHide')) for name in (track, *filter(None, fields.values()))):
         raise ValueError('轨道或按钮有独立的锁定显隐约束')
     _check_siblings(builder, hid, tid, controls)
     items = _children(builder, hid)
-    item_names = {builder.objects[i]['_name'] for i in items}
+    item_sections = {source_section(builder.objects[i]) for i in items}
     bulletin = (builder.root_name == 'LoginPassword' and handle == 'Handle_BulletinMessage' and track == 'Scroll_Bulletin'
-                and {'Text_Bulletin_Content', 'Text_Bulletin_Data'} <= item_names)
+                and {'Text_Bulletin_Content', 'Text_Bulletin_Data'} <= item_sections)
     thumb_size = builder.objects[controls[0]]['_contentSize']
     if min(thumb_size['width'], thumb_size['height']) <= 0:
         raise ValueError('滑块没有有效点击区域')
@@ -122,7 +126,7 @@ def _prepare(builder, match):
         if not _transform_ok(obj):
             raise ValueError('移动的控件或视口含有旋转、缩放或斜切')
         if i != hid:
-            cfg = builder.sections.get(obj['_name'], {})
+            cfg = builder.sections.get(source_section(obj), {})
             if (_component_ids(builder, i, 'cc.Widget') or
                     any(cfg.get(key) for key in ('AnchorArgs', 'AnchorDst', 'StretchAnchorArgs', 'StretchAnchorDst'))):
                 raise ValueError('重挂节点已有独立的 Widget 约束')
@@ -138,9 +142,6 @@ def _prepare(builder, match):
 
     base = track.removeprefix('Scroll_') + 'Content'
     view_name = 'Scroll_' + base
-    existing = {o['_name'] for o in builder.objects if o.get('__type__') == 'cc.Node'}
-    if base in existing or view_name in existing:
-        raise ValueError('目标滚动容器节点名已被使用')
     hx, hy = mask['_trs']['array'][:2]
     # Reparent from the source window to the bottom-left origin of the viewport.
     dx = size['width'] * mask['_anchorPoint']['x'] - hx
@@ -157,9 +158,8 @@ def _prepare(builder, match):
     exterior = [(l, b, r, t) for l, b, r, t in bounds if l < 0 or b < 0 or r > width or t > height]
     clip_node_name = None
     if exterior:
-        clip_node_name = 'MashView'
-        while clip_node_name in existing:
-            clip_node_name += '_'
+        # The final view contains only the clip and the reparented source track.
+        clip_node_name = available_child_name('MashView', [bar['_name']])
     # The native reader also clips children to the ScrollView's world rectangle.
     # The login controller reads its unscaled width for wrapping both labels.
     painted = [(l, b, r, t) for l, b, r, t in exterior if r > l and t > b]
@@ -183,7 +183,8 @@ def _apply(builder, match, plan):
     handle, track = match['handle'], match['track']
     mask, bar = builder.objects[hid], builder.objects[tid]
     moved = [*items, tid, *(builder.node_ids[v] for v in plan.controls.values() if v)]
-    source_paths = {builder.objects[i]['_name']: _node_path(builder, i) for i in moved}
+    moved_sources = {section: i for i in moved if (section := source_section(builder.objects[i])) is not None}
+    source_paths = {section: _node_path(builder, i) for section, i in moved_sources.items()}
     width, height = (mask['_contentSize'][k] for k in ('width', 'height'))
     left = -width * mask['_anchorPoint']['x']
     bottom = -height * mask['_anchorPoint']['y']
@@ -223,14 +224,15 @@ def _apply(builder, match, plan):
     for i in items:
         _move(builder, i, content, -left, -bottom - content_y)
         obj = builder.objects[i]
-        if plan.bulletin and obj['_name'] in ('Text_Bulletin_Content', 'Text_Bulletin_Data'):
+        section = source_section(obj)
+        if plan.bulletin and section in ('Text_Bulletin_Content', 'Text_Bulletin_Data'):
             for label_id in _component_ids(builder, i, 'cc.Label'):
                 label = builder.objects[label_id]
                 obj['_trs']['array'][0] -= obj['_anchorPoint']['x'] * obj['_contentSize']['width']
                 obj['_trs']['array'][1] += (1 - obj['_anchorPoint']['y']) * obj['_contentSize']['height']
                 obj['_anchorPoint'] = _vec2(0, 1)
                 label.update(_enableWrapText=True, _lineHeight=label['_fontSize'] + 5)
-                label.update({'_N$overflow': 3, '_N$horizontalAlign': 2 if obj['_name'].endswith('_Data') else 0,
+                label.update({'_N$overflow': 3, '_N$horizontalAlign': 2 if section == 'Text_Bulletin_Data' else 0,
                               '_N$verticalAlign': 0})
         if scale_x != 1:
             # HD flattens the viewport/content nodes, so compensate on the exported child.
@@ -282,11 +284,18 @@ def _apply(builder, match, plan):
     for name in (match.get('decrement'), match.get('increment')):
         if name and min(builder.objects[builder.node_ids[name]]['_contentSize'][k] for k in ('width', 'height')) <= 0:
             limitations.append(f'{name} 的源点击区域尺寸为零')
+    target_paths = {section: _node_path(builder, i) for section, i in moved_sources.items()}
+    internals = [view, content] + ([viewport] if plan.clip_node_name else [])
+    internal_paths = {builder.objects[i]['_migrationOrigin']['role']: _node_path(builder, i) for i in internals}
+    for i in (view, content):
+        # Preserve existing report lookups when a source section does not own the same key.
+        node = builder.objects[i]
+        target_paths.setdefault(node['_name'], internal_paths[node['_migrationOrigin']['role']])
     builder.visual_bindings.setdefault(track, {})['nativeScrollbar'] = {
         'scroll': plan.view_name, 'content': plan.content_name, 'track': track, 'handle': handle,
         'direction': 'vertical', 'thumb': match['thumb'], 'interactionMapped': True,
         'references': {k: v for k, v in plan.controls.items() if v}, **attrs, 'sourcePaths': source_paths,
-        'targetPaths': {builder.objects[i]['_name']: _node_path(builder, i) for i in [*moved, view, content]},
+        'targetPaths': target_paths, 'internalTargetPaths': internal_paths,
         'limitations': limitations}
     builder.report['warnings'].append({'code': 'native_scrollbar_partial', 'node': track, 'limitations': limitations})
 

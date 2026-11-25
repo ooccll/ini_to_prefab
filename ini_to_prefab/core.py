@@ -23,6 +23,7 @@ from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, val
 from .default_paths import (DEFAULT_ASSETS_ROOT, DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_ATLAS_ROOT,
                             LEGACY_ATLAS_ASSET_SUBDIR, texture_root_for_atlas)
 from .resource_identity import inspect_image_source
+from .node_identity import available_child_name, source_node_ids, source_section
 
 
 SPRITE_MATERIAL_UUID = "eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432"
@@ -464,6 +465,13 @@ class PrefabBuilder:
         self.objects.append(obj)
         return len(self.objects) - 1
 
+    def internal_child_name(self, parent_id: int, preferred: str, *, ignore_case=False) -> str:
+        parent = self.objects[parent_id]
+        siblings = [self.objects[ref['__id__']]['_name'] for ref in parent['_children']]
+        # Render children may be created before the source children of this parent.
+        siblings.extend(name for name in self.children.get(source_section(parent), ()) if name not in self.node_ids)
+        return available_child_name(preferred, siblings, ignore_case=ignore_case)
+
     def _component(self, name: str, typ: str) -> int | None:
         return self.component_ids.get((name, typ))
 
@@ -598,7 +606,7 @@ class PrefabBuilder:
         if typ in {"Image", "Animate", "WndButton", "WndCheckBox"} or (typ=="Box" and sprite_cfg is not cfg):
             component_ids.extend(self._sprite(name, node_id, sprite_cfg))
         if typ == "WndButton":
-            component_ids.append(self._button(name, node_id, cfg))
+            component_ids.append(self._button(node_id, cfg))
         elif typ in {"WndCheckBox", "WndPage"}:
             component_ids.append(self._toggle(name, node_id, cfg))
             component_ids.append(self._toggle_index(name, node_id))
@@ -773,9 +781,8 @@ class PrefabBuilder:
             fact_rect = base
         if (separate_control_sprite or separate_blur_sprite or image_only_transform or
                 (paint and fact_rect and paint!=fact_rect and cfg.get("._WndType") in {"WndButton","WndCheckBox"})):
-            child=copy.deepcopy(self.objects[node_id]);child["_name"]=name+"__background"
-            while child["_name"] in self.sections:
-                child["_name"] += "_"
+            child=copy.deepcopy(self.objects[node_id])
+            child["_name"] = self.internal_child_name(node_id, name + "__background")
             child["_parent"]={"__id__":node_id};child["_children"]=[];child["_components"]=[]
             child["_migrationOrigin"]={"kind":"internal","owner":name,"role":"background"}
             child["_contentSize"]=_size(paint["w"],paint["h"])
@@ -1029,7 +1036,8 @@ class PrefabBuilder:
                 states[target] = states[key]
         return states
 
-    def _button(self, name: str, node_id: int, cfg: dict[str, str], *, hit_only=False) -> int:
+    def _button(self, node_id: int, cfg: dict[str, str], *, hit_only=False) -> int:
+        name = source_section(self.objects[node_id])
         transition = 0 if hit_only else 2
         target = None if hit_only else {"__id__": self.sprite_targets.get(name, node_id)}
         component_id=self.add({"__type__": "cc.Button", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
@@ -1045,7 +1053,7 @@ class PrefabBuilder:
             self._apply_button_visual(name, cfg, component_id)
         return component_id
 
-    def _interactable(self, name: str, cfg: dict, key: str) -> bool:
+    def _interactable(self, name: str | None, cfg: dict, key: str) -> bool:
         state = (self.visual_facts or {}).get("nodes", {}).get(name, {}).get("state", {})
         return not (_bool(cfg.get(key)) or _bool(cfg.get("Disable")) or bool(state.get("disabled", False)))
 
@@ -1748,11 +1756,7 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
         "nodes": [],
     }
 
-    source_nodes: dict[str, int] = {}
-    for index, obj in enumerate(objects):
-        origin = obj.get("_migrationOrigin", {})
-        if obj.get("__type__") == "cc.Node" and origin.get("kind") == "source":
-            source_nodes[origin.get("section", obj.get("_name", ""))] = index
+    source_nodes = source_node_ids(objects)
     static_handles = {source_nodes[w['node']] for w in report.get('warnings', [])
                       if w.get('code') == 'handle_centering_static' and w.get('node') in source_nodes}
 

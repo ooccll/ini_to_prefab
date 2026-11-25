@@ -10,6 +10,7 @@ from ini_to_prefab.core import ConversionOptions, convert_ini
 from ini_to_prefab.default_paths import DEFAULT_ASSETS_ROOT
 from ini_to_prefab.target_creator import load_hd_project
 from ini_to_prefab.toolkit import read_json
+from test_existing_components_only import build
 
 
 RECT = {"DragAreaLeft": "17", "DragAreaTop": "11", "DragAreaWidth": "70", "DragAreaHeight": "19"}
@@ -56,6 +57,20 @@ def hd_assets(tmp_path):
 
 def components(objects, node):
     return {objects[ref["__id__"]]["__type__"]: objects[ref["__id__"]] for ref in node["_components"]}
+
+
+def test_drag_area_does_not_inherit_disabled_state_from_a_namesake_button():
+    name = 'Frame__dragArea'
+    builder, objects, _ = build({
+        'Frame': {'._WndType': 'WndFrame', '._Parent': 'Root', 'IsCustomDragable': '1', **RECT},
+        name: {'._WndType': 'WndButton', '._Parent': 'Root'},
+    }, visual_facts={'nodes': {name: {'state': {'disabled': True}}}})
+    frame = objects[builder.node_ids['Frame']]
+    area = objects[frame['_children'][0]['__id__']]
+    source = objects[builder.node_ids[name]]
+    assert area['_name'] == source['_name'] == name
+    assert components(objects, area)['cc.Button']['_N$interactable'] is True
+    assert components(objects, source)['cc.Button']['_N$interactable'] is False
 
 
 @pytest.mark.parametrize(("width", "height"), [(200, 100), (300, 140)])

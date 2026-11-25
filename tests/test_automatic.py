@@ -53,6 +53,31 @@ def test_automatic_fold_preserves_text_position_and_records_label():
     assert 'luaReviewed' not in decisions['collapseHandles'][0]
 
 
+def test_automatic_simplification_uses_source_identity_between_two_edit_boxes():
+    sections = fixture()
+    sections['Before'] = {'._WndType': 'WndEdit', '._Parent': 'Root'}
+    sections['TEXT_LABEL'] = sections.pop('Btn')
+    sections['TEXT_LABEL']['ImageType'] = '7'
+    sections['TEXT_LABEL__background'] = {'._WndType': 'Text', '._Parent': 'Root'}
+    sections['BACKGROUND_SPRITE'] = dict(sections.pop('Handle'), **{'._Parent': 'TEXT_LABEL', 'Height': '23'})
+    sections['Text']['._Parent'] = 'BACKGROUND_SPRITE'
+    sections['Bg'] = {'._WndType': 'Image', '._Parent': 'BACKGROUND_SPRITE', 'Width': '37', 'Height': '23'}
+    sections['After'] = dict(sections['Before'])
+    objects, audit = build(sections)
+    decisions, review = automatic_decisions(objects, audit)
+    assert 'TEXT_LABEL__background' not in {row['section'] for row in review['candidates']}
+    result, changes, _ = simplify(objects, audit, decisions)
+    assert [(row['operation'], row['source']) for row in changes] == [
+        ('collapse_handle', 'BACKGROUND_SPRITE'), ('merge_button_background', 'Bg'),
+        ('bind_button_label_property', 'Text')]
+    for edit in (o for o in result if o['__type__'] == 'cc.EditBox'):
+        owner = result[edit['node']['__id__']]['_name']
+        for field, role in [('_N$textLabel', 'TEXT_LABEL'), ('_N$background', 'BACKGROUND_SPRITE')]:
+            component = result[edit[field]['__id__']]
+            assert result[component['node']['__id__']]['_migrationOrigin'] == {
+                'kind': 'internal', 'owner': owner, 'role': role}
+
+
 @pytest.mark.parametrize('properties', [{'HandleType': '3'}, {'LockShowAndHide': '1'}, {'EventID': '1'}, {'AnchorDst': 'Btn'}])
 @pytest.mark.parametrize('associated_lua', [False, True])
 def test_automatic_retains_behavioral_handles(properties, associated_lua):

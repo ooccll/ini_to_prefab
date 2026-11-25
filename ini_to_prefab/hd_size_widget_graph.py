@@ -5,6 +5,7 @@ import math
 from typing import NamedTuple
 
 from .hd_size_anchor import MAX_FLOAT32, warn_size_anchor
+from .node_identity import source_node_ids
 from .hd_widget_graph import _axis_mask, _children, _export_nodes, _parent, _path, _source_components, _stretch_mask
 
 
@@ -207,8 +208,7 @@ def bind_size_widgets(objects, sections, report, specs):
     if not specs:
         return
     root = objects[0]['data']['__id__']
-    names = {obj['_migrationOrigin']['section']: index for index, obj in enumerate(objects)
-             if obj.get('__type__') == 'cc.Node' and obj.get('_migrationOrigin', {}).get('kind') == 'source'}
+    names = source_node_ids(objects)
     rows = {row['node']: row for row in report.get('positioning', {}).get('nodes', ())}
     components = _source_components(objects)
     export_counts, _ = _export_nodes(objects, components, root)

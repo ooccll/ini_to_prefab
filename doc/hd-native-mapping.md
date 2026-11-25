@@ -18,7 +18,7 @@ HD 普通按钮在 `cc.Button` 上保存文字目标、四态字体及状态特�
 
 ## 窗口拖动区域
 
-`WndFrame` 设置 `IsCustomDragable=1` 且热区宽高均大于零时，转换器生成名为 `<窗口名>__dragArea` 的直接子节点，重名时追加下划线。`DragAreaLeft`、`DragAreaTop` 是相对窗口左上角的偏移，`DragAreaWidth`、`DragAreaHeight` 是热区尺寸。例如 `NewPet` 的热区左距为 26，顶距为 0，尺寸为 1145 × 50，即使超过窗口右边缘也保留原值。
+`WndFrame` 设置 `IsCustomDragable=1` 且热区宽高均大于零时，转换器生成名为 `<窗口名>__dragArea` 的直接子节点。热区在该窗口的直接子节点中忽略大小写查重，每次冲突在末尾追加一个下划线。`DragAreaLeft`、`DragAreaTop` 是相对窗口左上角的偏移，`DragAreaWidth`、`DragAreaHeight` 是热区尺寸。例如 `NewPet` 的热区左距为 26，顶距为 0，尺寸为 1145 × 50，即使超过窗口右边缘也保留原值。
 
 热区使用无贴图、无点击过渡的 `cc.Button`，排在窗口已有子节点下层，使重叠的关闭按钮等控件优先接收点击。HD 的 `cc.ButtonExt` 开启 `swallowTouches`，关闭热区自身的 `freedrag`。截至 SVN `r5543`，导出器没有指定拖动目标的字段。窗口 Lua 可用已有的 `UIHelper.BindFreeDrag` 接收按钮事件并移动脚本的 `_rootNode`。报告的 `visualBindings.<窗口名>.frameDrag.areaNode` 给出实际按钮名，`frame_drag_target_unavailable` 表示整窗拖动仍待绑定。
 
@@ -73,7 +73,7 @@ HD 导出器要求轨道是 ScrollView 的直接子节点，滑块及绑定的�
 
 ### 由 Lua 联动的公告滚动框
 
-`LoginPassword.ini` 的公告页使用同级裁剪 Handle、纵向滚动条和两个方向按钮。转换器核对旧 Lua 中滚轮操作的轨道、轨道驱动的内容位移、按内容高度更新的步数，以及方向按钮操作的对象。关系唯一且 HD 工程支持交互滚动条时，工具在原 Handle 内生成 ScrollView，轨道挂在 ScrollView 下，滑块和方向按钮归入轨道。工具从共同父节点换算各控件位置。轨道或按钮越出正文区域时，工具把矩形 Mask 放在 `MashView` 节点上，只裁剪滚动内容。如有重名，会在名称末尾追加下划线。仅声明 `PixelScroll=1` 的 Handle 保留源裁剪语义。
+`LoginPassword.ini` 的公告页使用同级裁剪 Handle、纵向滚动条和两个方向按钮。转换器核对旧 Lua 中滚轮操作的轨道、轨道驱动的内容位移、按内容高度更新的步数，以及方向按钮操作的对象。关系唯一且 HD 工程支持交互滚动条时，工具在原 Handle 内生成 ScrollView，轨道挂在 ScrollView 下，滑块和方向按钮归入轨道。工具从共同父节点换算各控件位置。轨道或按钮越出正文区域时，工具把矩形 Mask 放在 `MashView` 节点上，只裁剪滚动内容。如果重挂后同级的轨道也叫 `MashView`，裁剪节点取名 `MashView_`。其他分支里的同名节点可以共存。报告中的 `nativeScrollbar.targetPaths` 优先按源分节记录目标路径，`internalTargetPaths` 按用途记录生成的视图、内容及裁剪节点路径。仅声明 `PixelScroll=1` 的 Handle 保留源裁剪语义。
 
 以 `Page_Bulletin` 左上角为原点，公告正文从 `(34, 20)` 开始，尺寸为 208×153。轨道从 `(251, 25)` 开始，尺寸为 15×134。HD 原生端按 ScrollView 自身的屏幕矩形裁剪轨道。对这个固定宽度的登录公告，工具让 ScrollView 的屏幕宽度覆盖正文、9 像素间距和轨道，共 232 像素。脚本读取的逻辑宽度仍是 208。文字和轨道使用逆向横向缩放，保留各自在源公告页中的显示尺寸。
 

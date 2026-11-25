@@ -6,6 +6,7 @@ import re
 import uuid
 from pathlib import Path
 
+from .node_identity import source_node_ids
 from .toolkit import call_json, sha256, verify_tools
 from .report_io import ReportStore, write_report
 from .workspace import filesystem_path
@@ -33,12 +34,12 @@ def _walk_refs(value):
 
 def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[dict], list[dict], dict]:
     objects = copy.deepcopy(objects)
-    names = {o['_name']: i for i, o in enumerate(objects) if o.get('__type__') == 'cc.Node'}
+    source_ids = source_node_ids(objects)
     removed, changes, bindings = set(), [], {}
     def protect(name, operation):
-        if name not in audit['sections'] or name not in names or names[name] in removed:
+        if name not in audit['sections'] or name not in source_ids or source_ids[name] in removed:
             raise ValueError(f'unknown or previously removed section: {name}')
-        if objects[names[name]].get('_migrationOrigin', {}).get('scriptScrollPosition'):
+        if objects[source_ids[name]]['_migrationOrigin'].get('scriptScrollPosition'):
             raise ValueError(f'{name}: retained by the script-driven scroll binding')
         if name in audit.get('hdWidgetTargets', ()):
             raise ValueError(f'{name}: required by an HD Widget target')
@@ -55,7 +56,7 @@ def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[di
                 if key in {'._Parent', '._WndType'}: continue
                 if name in re.split(r'[/\\|,]', value):
                     raise ValueError(f'{name}: INI reference from {section}.{key}')
-        return names[name]
+        return source_ids[name]
     def structural_only(node_id):
         for i, obj in enumerate(objects):
             if i in removed or obj.get('__type__') in {'cc.Node', 'cc.PrefabInfo'}: continue
@@ -99,7 +100,7 @@ def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[di
                         'children': [objects[r['__id__']]['_name'] for r in children], 'reason': operation['reason']})
     for operation in decisions.get('buttonBackgrounds', []):
         button_name, image_name = operation['button'], operation['image']
-        image_id = protect(image_name, operation); button_id = names[button_name]
+        image_id = protect(image_name, operation); button_id = source_ids[button_name]
         image, button = objects[image_id], objects[button_id]
         if audit['sections'][button_name].get('._WndType') != 'WndButton' or audit['sections'][image_name].get('._WndType') != 'Image':
             raise ValueError('buttonBackgrounds requires WndButton and Image')
@@ -132,8 +133,8 @@ def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[di
         changes.append({'operation': 'merge_button_background', 'source': image_name, 'target': button_name, 'reason': operation['reason']})
     for operation in decisions.get('buttonLabels', []):
         button_name, label_name = operation['button'], operation['label']
-        if button_name not in names or label_name not in names: raise ValueError('unknown button label binding')
-        button_id, label_id = names[button_name], names[label_name]
+        if button_name not in source_ids or label_name not in source_ids: raise ValueError('unknown button label binding')
+        button_id, label_id = source_ids[button_name], source_ids[label_name]
         if button_id in removed or label_id in removed: raise ValueError('button or label was removed')
         label = objects[label_id]
         if audit['sections'][button_name].get('._WndType') != 'WndButton' or audit['sections'][label_name].get('._WndType') != 'Text':

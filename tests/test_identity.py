@@ -3,6 +3,8 @@ from pathlib import Path
 import copy
 import uuid
 
+import pytest
+
 from test_migration import source,build,audit_for,op
 from ini_to_prefab.core import PrefabBuilder,_write_atlas_meta
 from ini_to_prefab.planning import symbolic_plan,simplify,logical_identity
@@ -52,6 +54,50 @@ def test_internal_edit_nodes_have_distinct_owner_based_stable_identities(tmp_pat
     target=tmp_path/'edits.prefab'
     call_json('prefab_tool','create',str(target),'--plan','-','--force','--allow-unknown',request=plan)
     assert call_json('prefab_tool','validate',str(target))['errors']==0
+
+
+@pytest.mark.parametrize(('kind', 'fields', 'suffix', 'role'), [
+    ('Image', {'ImageType': '7'}, '__background', 'background'),
+    ('Text', {'EventID': '1'}, '__text', 'event-text'),
+    ('SFX', {'Scale': '2', 'EventID': '1'}, '__sfx', 'sfx'),
+    ('WndFrame', {'IsCustomDragable': '1', 'DragAreaWidth': '8', 'DragAreaHeight': '8'}, '__dragArea', 'drag-area'),
+])
+def test_helper_names_only_reserve_final_siblings_and_keep_stable_ids(kind, fields, suffix, role):
+    base = 'Owner' + suffix
+    src = {
+        'Root': {'._WndType': 'WndFrame'},
+        'Owner': {'._WndType': kind, '._Parent': 'Root', **fields},
+        'Other': {'._WndType': 'WndWindow', '._Parent': 'Root'},
+        base: {'._WndType': 'WndButton', '._Parent': 'Other'},
+        base + '_': {'._WndType': 'WndWindow', '._Parent': 'Other'},
+    }
+    renderer_key = 'n/internal/Owner/' + role
+    source_key = 'n/source/' + base
+    previous_ids = None
+    for parent, expected in [('Other', base), ('Owner', base + '__')]:
+        for name in (base, base + '_'):
+            src[name]['._Parent'] = parent
+        objects, _ = build(src)
+        nodes = keyed(symbolic_plan(objects, 'test'))
+        assert (nodes[renderer_key]['name'], nodes[renderer_key]['parent']) == (expected, 'n/source/Owner')
+        assert (nodes[source_key]['name'], nodes[source_key]['parent']) == (base, 'n/source/' + parent)
+        ids = (nodes[renderer_key]['fileId'], nodes[source_key]['fileId'])
+        assert ids[0] != ids[1]
+        if previous_ids:
+            assert ids == previous_ids
+        previous_ids = ids
+
+
+def test_fold_keeps_handle_when_source_child_would_shadow_renderer():
+    src = {
+        'Root': {'._WndType': 'WndFrame'},
+        'Image': {'._WndType': 'Image', '._Parent': 'Root', 'ImageType': '7'},
+        'Group': {'._WndType': 'Handle', '._Parent': 'Image'},
+        'Image__background': {'._WndType': 'Text', '._Parent': 'Group'},
+    }
+    objects, _ = build(src)
+    with pytest.raises(ValueError, match='ambiguous exported child path'):
+        simplify(objects, audit_for(src), {'collapseHandles': [op('Group')]})
 
 
 def test_new_atlas_metadata_uses_fresh_uuid4_for_independent_imports(tmp_path):

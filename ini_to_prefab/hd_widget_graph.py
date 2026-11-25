@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict, deque
 import math
 
+from .node_identity import source_node_ids
 
 HORIZONTAL = 56
 VERTICAL = 7
@@ -226,8 +227,7 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None):
     if not specs:
         return
     root = objects[0]['data']['__id__']
-    names = {obj['_migrationOrigin']['section']: index for index, obj in enumerate(objects)
-             if obj.get('__type__') == 'cc.Node' and obj.get('_migrationOrigin', {}).get('kind') == 'source'}
+    names = source_node_ids(objects)
     records = {row['node']: row for row in report['positioning']['nodes']}
     components = _source_components(objects)
     export_counts, projected = _export_nodes(objects, components, root)

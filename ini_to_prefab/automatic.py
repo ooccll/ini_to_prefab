@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .node_identity import source_node_ids, source_section
 from .planning import simplify
 
 
@@ -61,14 +62,17 @@ def automatic_decisions(objects: list[dict], audit: dict, *, preserve_hierarchy=
         if cfg.get('._WndType') == 'Handle':
             attempt('collapseHandles', {'section': name, 'staticReviewed': True,
                 'reason': 'Automatic structural checks: pure translation, no behavior or direct Lua/INI references.'}, name)
+    # Folding is complete. Snapshot source children before later merges remap object IDs.
+    source_ids = source_node_ids(current)
+    button_graph = current
     for name, cfg in audit['sections'].items():
-        if cfg.get('._WndType') != 'WndButton':
+        if cfg.get('._WndType') != 'WndButton' or name not in source_ids:
             continue
-        button = next((o for o in current if o.get('__type__') == 'cc.Node' and o['_name'] == name), None)
-        if button is None:
-            continue
-        children = [current[r['__id__']]['_name'] for r in button['_children']]
-        for child in children:
+        button = button_graph[source_ids[name]]
+        for ref in button['_children']:
+            child = source_section(button_graph[ref['__id__']])
+            if child is None:
+                continue
             typ = audit['sections'].get(child, {}).get('._WndType')
             if typ == 'Image':
                 attempt('buttonBackgrounds', {'button': name, 'image': child, 'staticReviewed': True,
