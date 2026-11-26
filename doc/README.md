@@ -23,7 +23,7 @@
 
 转换按文件内容匹配 `assets/Fonts` 根目录中拥有有效字体 `.meta` 的 TTF/OTF，并引用其现有 UUID。多个匹配按路径排序选取。遇到源字体文件缺失、字体方案没有有效路径或目标没有内容匹配时，使用根目录的 `assets/Fonts/fzht_GBK.TTF`。源字体本身为 `fzht_GBK.TTF` 时也使用这个资源。需要使用方正黑体时，如果字体文件或 `.meta` 缺失，或 `.meta` 的 UUID、importer 无效，转换会报错。
 
-字号、FontScale、字间距、颜色、描边、阴影和文本保持源方案。字体替换可能改变文字宽度，差异保留在布局和视觉报告中。校验包暂存选定的字体及 `.meta` 用于渲染和引用检查，同一字体只暂存一次。正式 Prefab 引用目标工程原有字体的 UUID。`visual-assets.json` 的 `fontPolicy=existing-or-fzht`、`fonts`、`fallbackFont`、`fontStyles` 记录绑定结果，最终报告的 `fontMappings` 和 `fallbackFont` 记录复用或回退原因。`font_fallback_to_fzht` 是非阻断告警。
+字号、FontScale、字间距、颜色、描边、阴影和文本保持源方案。字体替换可能改变文字宽度，布局刷新检查记录测得的几何变化。校验包暂存选定的字体及 `.meta` 用于布局刷新和引用检查，同一字体只暂存一次。正式 Prefab 引用目标工程原有字体的 UUID。`visual-assets.json` 的 `fontPolicy=existing-or-fzht`、`fonts`、`fallbackFont`、`fontStyles` 记录绑定结果，最终报告的 `fontMappings` 和 `fallbackFont` 记录复用或回退原因。`font_fallback_to_fzht` 是非阻断告警。
 
 Prefab 写到 `<Prefab 输出目录>/<界面名>.prefab`。图集和独立图片都保留源文件相对 `ui/Image` 的目录。选择 `UIAtlas/Event` 时，UITex 图集写到 `UIAtlas/Event`，独立图片写到 `Texture/Event`。选择旧工程 `assets/UIAtlas2` 的子目录时，仍沿用旧工程的资源布局。正式图集输出还须由目标工程 `Tools/SpriteNameToFile/SpriteNameToFile.ini` 的原扫描目录覆盖，以生成目标游戏索引。GUI 路径保存在工具根目录的 `gui-settings.json`，下次启动自动恢复。配置损坏时使用默认值。
 
@@ -34,7 +34,7 @@ python -m ini_to_prefab --ini 'G:/HD/sword3-products/client/ui/Config/Default/Sc
 python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/assets/Prefab' --atlas-output-root '<atlas-directory>'
 ```
 
-自动执行工具检查、INI/Lua 审计、隐藏页布局补查、字面量 Lua 依赖查找、字体与图集准备、结构简化决策、计划预检、Prefab 生成、引用检查及默认状态的 content 渲染比较。`--lua` 可重复添加业务脚本；`--preserve-hierarchy` 禁用结构删除；`--canvas W H` 指定预览画布。
+自动执行工具检查、INI/Lua 审计、隐藏页布局补查、字面量 Lua 依赖查找、字体与图集准备、结构简化决策、计划预检、Prefab 生成、布局刷新、结构和资源引用检查。静态渲染对比由独立的 `validate` 命令执行。`--lua` 可重复添加业务脚本。`--preserve-hierarchy` 禁用结构删除。
 
 **已有图片资源优先。** 一键转换按目标目录中已有的图集或独立 PNG 绑定 SpriteFrame UUID，沿用原有帧号映射和宫格边距。无需匹配旧缓存、源文件、打包工具或产物指纹。图集的 PNG、PLIST、JSON 和三份 META 或单图的 PNG 和 META 齐全、关联有效时直接复用。已有资源的文件不齐或引用无效时报告该路径。已有图集缺少某个控件所需的帧时，该图片引用留空并记录告警。`resourceCache` 记录复用和新生成的组数。
 
@@ -44,11 +44,11 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/a
 
 临时数据位于工具根目录 `temp/<任务ID>/`。原生工具通过临时 ASCII 盘符访问中文目录，实际数据仍在本任务目录中；无法建立映射时直接报告错误。成功保存 `reports/<任务ID>/result.json`、简化/保留原因、决策和运行时摘要，然后清理本次临时数据；失败保留现场。清理失败单独提示，不清理历史任务，也不沿目录链接删除其他资源。GUI 提供打开 Prefab 和报告目录的按钮。
 
-**自动精简边界：** 工具逐项检查结构、变换、显隐、组件和引用；发现节点的直接 Lua 引用时保留节点并说明原因。仅发现关联 Lua、未发现该节点直接引用时，允许通过全部静态检查的 Handle 折叠和按钮背景合并，并在精简审查及转换报告中记录 `lua_indirect_access_unverified` 告警。不调用模型、不伪造 `luaReviewed=true`；“保留原层级”、最终布局、INI/组件引用、父 Layout 等检查继续生效。动态 Lookup、Lua 移植和引擎交互验收仍需人工处理。静态成功的 `needs_review` 不等于运行时通过；默认状态截图不证明所有分页均已像素验收。
+**自动精简边界：** 工具逐项检查结构、变换、显隐、组件和引用；发现节点的直接 Lua 引用时保留节点并说明原因。仅发现关联 Lua、未发现该节点直接引用时，允许通过全部静态检查的 Handle 折叠和按钮背景合并，并在精简审查及转换报告中记录 `lua_indirect_access_unverified` 告警。不调用模型、不伪造 `luaReviewed=true`；“保留原层级”、最终布局、INI/组件引用、父 Layout 等检查继续生效。动态 Lookup、Lua 移植和引擎交互验收仍需人工处理。
 
-兼容原独立结果包模式：显式传入 `--out-root <尚不存在的目录>`，保留完整中间报告与对照图，不发布最终目录。该参数不能与 `--prefab-root` / `--atlas-output-root` 同用；此模式的 `--atlas-root`、`--imported-font-root` 指定复用来源。
+显式传入 `--out-root <尚不存在的目录>` 时，Prefab、资源和完整中间报告保存在独立结果包内。该参数不能与 `--prefab-root` / `--atlas-output-root` 同用。此模式的 `--atlas-root` 和 `--imported-font-root` 指定复用来源。
 
-运行环境包括 Python 3.12+、Pillow、NumPy，完整项目内的 EXE 和工具清单，源客户端关联 Creator 工程的 TexturePacker，以及目标 Creator 工程的 SpriteNameToFile 索引工具。
+运行环境包括 Python 3.12+、Pillow，完整项目内的 EXE 和工具清单，源客户端关联 Creator 工程的 TexturePacker，以及目标 Creator 工程的 SpriteNameToFile 索引工具。单独运行 `validate` 还需要 NumPy。
 
 ## 分阶段执行
 
@@ -68,7 +68,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 移动或复制报告时，一起携带引用的 `.json.gz` 文件；分阶段命令把报告写到其他目录时会自动复制共享文件。现有 CLI 自动读取新版引用和旧版内嵌布局报告；缺少文件、压缩损坏、格式不支持或哈希不符时停止并报错。Python 调用 `from ini_to_prefab.report_io import read_report`，再用 `read_report(Path('plan.json'))` 获取与旧版一致的完整字典。`write_report` 保存新版格式；用同一个 `ReportStore` 复用布局时，注册后的布局应保持只读。`run`、`convert` 的终端输出为状态、告警、阶段和报告路径摘要，完整结果从报告读取；`--dry-run` 仅输出摘要，不创建报告或压缩文件。成功发布的临时清理、失败现场和独立结果包的保留规则不变。
 
-本机 `CharacterPanel` 对照（953 个源节点、279 份布局快照，优化前后各一次）：三份报告及共享文件从 2.26 GB 降至 23.9 MB；报告保存耗时从 49.5 秒降至 2.49 秒，减少约 95%；转换至渲染校验从 211.6 秒降至 168.8 秒，减少约 20%。两次使用相同的正式资源作为只读复用来源，结果写入独立临时目录，不发布正式资源；完整布局数据、其余报告字段（归一化任务路径后）、Prefab 和三张对照 PNG 均一致。该结果是本机单轮测量，其他界面和机器的收益取决于报告体积和磁盘速度。
+本机 `CharacterPanel` 历史对照包含 953 个源节点、279 份布局快照，优化前后各测一次。三份报告及共享文件从 2.26 GB 降至 23.9 MB，报告保存耗时从 49.5 秒降至 2.49 秒，减少约 95%。当时包含静态渲染校验的流程从 211.6 秒降至 168.8 秒，减少约 20%。两次均以相同的正式资源作为只读复用来源，并将结果写入独立临时目录。完整布局数据、归一化任务路径后的其余报告字段、Prefab 和三张对照 PNG 均一致。该结果是本机单轮测量，其他界面和机器的收益取决于报告体积和磁盘速度。
 
 布局使用源工具的 final stableRect，隐藏分支和分页补查保留独立状态快照；未得到最终矩形的节点单独记录，不用预排冒充最终布局。文本、字体、描边、阴影、按钮状态组、九宫边距和单图按源事实映射。动态约束保存为 layoutContract，未完成的运行时行为仍标记 needs_review。
 
@@ -117,9 +117,11 @@ PivotX/Y、PivotScaleX/Y、PivotRotate 使用 Node 已有的锚点、坐标、�
 
 **隐藏布局并行补查：** GUI、一键转换及分阶段审计默认使用最多 4 个独立 `ini_render` 进程。先查询默认状态，按原分节顺序构造并去重补查状态，再限量并行执行；快照编号、节点选用的快照、默认显隐和未完成布局的处理保持原串行语义。始终最多 4 个请求在途，工作线程只返回结果，由调用线程按提交顺序归档；失败时取消尚未开始的请求，等待已启动的请求结束并报错，不返回部分成功结果。分阶段 `audit --layout-workers 1` 可串行运行，允许值为 1–4；Python 的 `audit_ini(..., layout_workers=1)` / `collect_layout(..., workers=1)` 提供同样控制。每个快照的节点索引复用一次，避免逐节点重复建索引。
 
-本机 `CharacterPanel` 串行/4 路并行对照（前后各一次、图集缓存命中）：审计从 73.0 秒降至 32.3 秒，减少约 56%；完整转换至渲染校验从 84.4 秒降至 45.4 秒，减少约 46%。279 份布局快照、完整审计数据、364 个资源文件和三张对照 PNG 均一致。输出使用独立临时目录，未发布正式资源；具体收益取决于处理器、磁盘和隐藏状态数量。
+本机 `CharacterPanel` 历史对照在图集缓存命中时各测了一次串行和 4 路并行。审计从 73.0 秒降至 32.3 秒，减少约 56%。当时包含静态渲染校验的流程从 84.4 秒降至 45.4 秒，减少约 46%。279 份布局快照、完整审计数据、364 个资源文件和三张对照 PNG 均一致。结果保存在独立临时目录。具体收益取决于处理器、磁盘和隐藏状态数量。
 
 节点 key/fileId 由源分节身份与所属源界面的相对路径决定；内部渲染节点由所属控件与角色决定。对象数组下标和暂存目录不参与身份。多个源项目共用目标工程时，显式指定不同的 --identity-namespace。
+
+单独运行 `validate` 可生成 `legacy.png`、`prefab.png`、`diff.png` 和 `validation.json`，用于比较两端静态预览。
 
 ```powershell
 python -m ini_to_prefab.cli validate --ini '<source.ini>' --prefab '<candidate.prefab>' --out-root '<run>/render' --canvas-width W --canvas-height H --mode content
@@ -158,7 +160,7 @@ python -m ini_to_prefab.cli repair-references --prefab '<Screen.prefab>' --repor
 
 分页默认选择是下述显式例外，仅调整已绑定的 Page 根节点，不改变页内控件自身的隐藏状态。
 
-每个 WndPageSet（包括内层组）默认只激活生成节点树中最靠上的已绑定 Page，其余绑定 Page 默认隐藏；普通子控件自身 active 不递归修改。对应页签选中状态及初始图片同步更新，规则统一适用于 GUI、一键 CLI 和分阶段生成。CharacterPanel 默认主组 Equipment、装备内组 StrengthenPage、阵营内组 Zhanjie；阵营父页隐藏时，其内层组仍保持自身默认状态。报告 pageDefaults 记录这些选择，截图比较中单独说明与源默认页不同的预期状态差异。
+每个 WndPageSet（包括内层组）默认只激活生成节点树中最靠上的已绑定 Page，其余绑定 Page 默认隐藏；普通子控件自身 active 不递归修改。对应页签选中状态及初始图片同步更新，规则统一适用于 GUI、一键 CLI 和分阶段生成。CharacterPanel 默认主组 Equipment、装备内组 StrengthenPage、阵营内组 Zhanjie；阵营父页隐藏时，其内层组仍保持自身默认状态。报告 `pageDefaults` 记录这些选择，并以 `expectedStateAdjustment` 标注与源默认页不同的预期状态差异。
 
 分页的 `ToggleObject.activateList` 绑定自己的 Page。两个页签和两个页面均可独立激活的双页组，其 `deactivateList` 同时绑定对页，切页时显示本页并隐藏对页。其他分页组沿用单页绑定来保证初始显隐，运行期间的多页互斥由业务逻辑处理。
 

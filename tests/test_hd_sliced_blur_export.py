@@ -45,7 +45,7 @@ def test_sliced_blur_uitex_keeps_texture_and_borders_through_hd_export(installed
 
     package = tmp_path / 'package'
     result = pipeline.automatic_convert(ini, out_root=package, client_root=client,
-                                        imported_font_root=DEFAULT_ASSETS_ROOT / 'Fonts', canvas=(200, 100))
+                                        imported_font_root=DEFAULT_ASSETS_ROOT / 'Fonts')
     assert result.ok, result.report
     image_names = {entry[1] for entry in SLICES}
     assert not [warning for warning in result.report['warnings'] if warning.get('node') in image_names]

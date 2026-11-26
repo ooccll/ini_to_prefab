@@ -49,7 +49,7 @@ TGAToPNG 读取同名 CFG 的 `[PreSize] Width/Height`，通过 LANCZOS 缩放�
 
 新旧图集按原帧号保留 UUID，发布时采用新版正式名称。`resource-identities.json` 的图集子帧记录附带 `frame`；引用修复先查原 META 键，名称变化时再使用帧号和当前 JSON 定位。旧报告只在原键可明确识别为旧数字帧名时回退；不确定的拼音名不会通过尾部数字猜测新资源。
 
-旧静态预览程序不能直接读取内嵌 SpriteFrame。渲染差异图时，将必要资源复制到一次性预览目录，把内嵌帧映射为临时 subMeta 供预览程序读取；正式 PNG、META、Prefab 均不因此改写。预览完成后临时目录删除，报告标记 `nativeSpriteFramePreview`。
+单独运行 `validate` 时，工具把预览所需资源复制到临时目录，并将内嵌 SpriteFrame 映射为预览程序可读取的 subMeta。预览完成后删除临时目录，报告标记 `nativeSpriteFramePreview`。
 
 ## 中间散图与事务
 

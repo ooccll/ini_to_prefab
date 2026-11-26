@@ -3,6 +3,7 @@ import os
 import plistlib
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -190,8 +191,7 @@ def fake_package(ini, *, out_root, **kwargs):
                               ('ini-migration-result', 'layoutContract', 'generation')]:
         write_report(out_root/(name+'.json'), {'kind': kind, field: evidence}, store=store)
     assert len(list(out_root.glob('layout-*.json.gz'))) == 1
-    return ConversionResult(True,prefab,out_root/'result.json',{'ok':True,'stages':{},'warnings':[],
-        'visualSummary':{'reference':str(out_root/'render/legacy.png'),'candidate':str(out_root/'render/prefab.png'),'alpha_iou':0.95}})
+    return ConversionResult(True,prefab,out_root/'result.json',{'ok':True,'stages':{},'warnings':[]})
 
 
 def test_atlas_output_maps_to_any_uiatlas2_descendant_and_rejects_other_paths(tmp_path):
@@ -253,8 +253,6 @@ def test_final_pipeline_cleans_scratch_and_keeps_only_final_paths(tmp_path, monk
     assert not list((tmp_path/'tool/temp').iterdir())
     assert result.report['cleanup']=='success'
     assert 'workDirectory' not in result.report
-    assert 'reference' not in result.report['visualSummary']
-    assert 'candidate' not in result.report['visualSummary']
     assert read_json(result.report_path.parent/'simplification-review.json')['candidates'][0]['reason']
     assert not list((assets/'Prefab/dx').glob('*.json'))
     assert not list((assets/'Prefab/dx').glob('*/project'))
@@ -267,10 +265,17 @@ def test_final_pipeline_cleans_scratch_and_keeps_only_final_paths(tmp_path, monk
 
 @pytest.mark.parametrize('publish', [False, True])
 def test_conversion_logs_missing_image_once_and_keeps_diagnostic(tmp_path, monkeypatch, publish):
-    from ini_to_prefab import pipeline
+    from ini_to_prefab import pipeline, toolkit
     from test_report_cli import client_fixture
 
     monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+
+    def run_without_render(args, **kwargs):
+        if Path(args[0]).stem in {'ini_render', 'prefab_render'}:
+            assert args[1] != 'render', f'unexpected comparison render: {args[0]}'
+        return subprocess.run(args, **kwargs)
+
+    monkeypatch.setattr(toolkit, 'subprocess', SimpleNamespace(run=run_without_render))
     _, ini = client_fixture(tmp_path)
     with ini.open('ab') as stream:
         stream.write(b'[Pictures]\r\n._WndType=Handle\r\n._Parent=Screen\r\n'
@@ -287,12 +292,16 @@ def test_conversion_logs_missing_image_once_and_keeps_diagnostic(tmp_path, monke
     assert result.ok, result.report
     assert result.prefab_path.is_file()
     assert result.report['stages']['resources'] == 'success'
+    assert result.report['stages']['references'] == 'success'
     logged_warnings = [line for line in log if '图片引用已留空' in line]
     assert len(logged_warnings) == 1
     assert '节点 Missing' in logged_warnings[0]
     assert '源图片不存在' in logged_warnings[0]
     assert 'ui/Image/Missing.png' in logged_warnings[0]
     report = read_json(result.report_path)
+    assert 'visualValidation' not in report['stages']
+    assert 'visualSummary' not in report
+    assert not (result.report_path.parent / 'render').exists()
     warnings = [warning for warning in report['warnings'] if warning['code'] == 'missing_image_reference']
     assert len(warnings) == 1
     assert warnings[0]['node'] == 'Missing' and warnings[0]['image'] == 'ui/Image/Missing.png'

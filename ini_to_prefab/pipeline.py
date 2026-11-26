@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import shutil
 import uuid
 from datetime import datetime
@@ -13,7 +12,6 @@ from .default_paths import DEFAULT_ATLAS_ROOT, DEFAULT_PREFAB_ROOT, texture_root
 from .planning import execute_plan
 from .report_io import ReportStore, write_report
 from .toolkit import PROJECT_ROOT, call_json, read_json, verify_tools, write_json
-from .validation import validate_renders
 from .visual import DEFAULT_ATLAS_ASSET_SUBDIR, normalize_atlas_asset_subdir, prepare_visual_assets, resource_directories
 
 
@@ -61,13 +59,11 @@ def atlas_asset_subdir_for_output(assets: Path, atlas_output_root: Path) -> Path
 def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Path | None = None,
                       atlas_root: Path | None = None, imported_font_root: Path | None = None,
                       lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
-                      preserve_hierarchy=False, canvas: tuple[int, int] | None = None,
+                      preserve_hierarchy=False,
                       progress: Callable[[str], None] | None = None,
                       work_root: Path | None = None, atlas_destination: Path | None = None,
                       publication=None, existing_prefab: Path | None = None,
                       atlas_asset_subdir: Path | None = None) -> ConversionResult:
-    if canvas is not None and (len(canvas) != 2 or min(canvas) <= 0):
-        raise ValueError('canvas dimensions must be positive')
     ini = ini.resolve()
     if not ini.is_file():
         raise FileNotFoundError(ini)
@@ -227,28 +223,6 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         if unresolved:
             report['warnings'].append({'code': 'unresolved_resource_references', 'count': len(unresolved)})
         report['stages'][stage] = 'needs_review' if unresolved else 'success'
-        begin('visualValidation', '渲染原界面与 Prefab，生成差异图')
-        if canvas is None:
-            root = audit['layout']['nodes'][graph['roots'][0]]
-            rect = root.get('rect') or {}
-            cfg = audit['sections'][graph['roots'][0]]
-            canvas = (max(1, math.ceil(float(rect.get('w', cfg.get('Width', 1))))),
-                      max(1, math.ceil(float(rect.get('h', cfg.get('Height', 1))))))
-        validation = validate_renders(ini, prefab, out_root / 'render', canvas=canvas, mode='content')
-        artifacts['validation'] = str(out_root / 'render/validation.json')
-        artifacts.update({k: v for k, v in validation.get('outputs', {}).items() if k != 'report'})
-        if not validation['ok']:
-            raise RuntimeError(validation.get('error', 'visual validation failed'))
-        report['stages'][stage] = 'computed'
-        validation['pageDefaults'] = plan.get('pageDefaults', [])
-        validation['expectedPageStateAdjustment'] = any(p.get('expectedStateAdjustment') for p in plan.get('pageDefaults', []))
-        validation['comparisonNote'] = 'Source uses original defaults; candidate uses first bound Page in tree order. Expected page-state changes are not layout failures.'
-        write_json(out_root / 'render/validation.json', validation)
-        report['visualSummary'] = validation['metrics']
-        report['visualSummary']['expectedPageStateAdjustment'] = validation['expectedPageStateAdjustment']
-        report['visualSummary']['comparisonNote'] = validation['comparisonNote']
-        report['visualStateCoverage'] = 'default-state-only'
-        # Comparison metrics are evidence, not automatic acceptance of appearance or Lua behavior.
         report.update(ok=True, status='needs_review')
     except Exception as exc:
         report['stages'][stage] = 'failed'
@@ -263,16 +237,14 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
                       atlas_root: Path | None = None, imported_font_root: Path | None = None,
                       prefab_root: Path | None = None, atlas_output_root: Path | None = None,
                       lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
-                      preserve_hierarchy=False, canvas: tuple[int, int] | None = None,
+                      preserve_hierarchy=False,
                       progress: Callable[[str], None] | None = None) -> ConversionResult:
     if out_root is not None and (prefab_root is not None or atlas_output_root is not None):
         raise ValueError('--out-root cannot be combined with final output directories')
     kwargs = dict(client_root=client_root, atlas_root=atlas_root, imported_font_root=imported_font_root,
                   lua_paths=lua_paths, identity_namespace=identity_namespace,
-                  preserve_hierarchy=preserve_hierarchy, canvas=canvas, progress=progress)
+                  preserve_hierarchy=preserve_hierarchy, progress=progress)
     if out_root is not None:
-        if canvas is not None and (len(canvas) != 2 or min(canvas) <= 0):
-            raise ValueError('canvas dimensions must be positive')
         if out_root.exists(): raise FileExistsError(out_root)
         if not ini.is_file(): raise FileNotFoundError(ini)
         from .workspace import scratch_directory, safe_remove_task
@@ -287,8 +259,6 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             result.report['workDirectory'] = str(scratch)
         write_json(result.report_path, result.report)
         return result
-    if canvas is not None and (len(canvas) != 2 or min(canvas) <= 0):
-        raise ValueError('canvas dimensions must be positive')
     ini = ini.resolve()
     if not ini.is_file():
         raise FileNotFoundError(ini)
@@ -328,7 +298,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         result = _convert_package(ini, out_root=task / 'package', **kwargs)
         report.update({k: v for k, v in result.report.items() if k in
                        {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications',
-                        'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'visualStateCoverage', 'resourceCache', 'layoutRefresh', 'sourceFrameCount', 'gameIndex', 'fontMappings', 'fallbackFont'}})
+                        'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'resourceCache', 'layoutRefresh', 'sourceFrameCount', 'gameIndex', 'fontMappings', 'fallbackFont'}})
         if not result.ok:
             raise RuntimeError(result.report.get('error', 'Conversion failed'))
         if result.report.get('resourceReferences', {}).get('unresolved'):
@@ -336,10 +306,6 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         visual = read_json(task / 'package/visual-assets.json')
         if visual['unknowns']:
             raise RuntimeError('Resource preparation has unresolved items; see temporary visual-assets.json')
-        metrics = dict(result.report.get('visualSummary', {}))
-        for key in ('reference', 'candidate'):
-            metrics.pop(key, None)
-        report['visualSummary'] = metrics
         publication.add(result.prefab_path, final_prefab)
         publication.add(Path(str(result.prefab_path)+'.meta'), Path(str(final_prefab)+'.meta'))
         staged_assets = task / 'package/project/assets'

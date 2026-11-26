@@ -177,7 +177,7 @@ class App(tk.Tk):
                             self.log.insert('end', f"图集：{payload.report.get('atlasOutput', '')}\n报告：{payload.report_path}\n")
                             if payload.report.get('cleanup') == 'failed':
                                 self.log.insert('end', '临时清理失败：' + payload.report.get('cleanupError', '') + '\n')
-                            self.log.insert('end', f"\nPrefab：{payload.prefab_path}\n自动简化操作：{review.get('selected', 0)}；保留项：{review.get('retained', 0)}\n静态转换已完成；外观差异和运行时待确认项见报告。\n")
+                            self.log.insert('end', f"\nPrefab：{payload.prefab_path}\n自动简化操作：{review.get('selected', 0)}；保留项：{review.get('retained', 0)}\n静态转换已完成，转换告警和运行时待确认项见报告。\n")
                         else:
                             self.log.insert('end', '转换失败：' + payload.report.get('error', '') + '\n现场：' + payload.report.get('workDirectory', '') + '\n')
                     if duration_text:

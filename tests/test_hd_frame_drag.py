@@ -80,7 +80,7 @@ def test_automatic_conversion_keeps_drag_area_below_existing_button(tmp_path, mo
     client, ini = source_ini(tmp_path, source, width=width, height=height, collision=True)
     assets = hd_assets(tmp_path)
     result = pipeline.automatic_convert(ini, client_root=client, prefab_root=assets / "Candidate",
-                                        atlas_output_root=assets / "UIAtlas2/Converted", canvas=(width, height))
+                                        atlas_output_root=assets / "UIAtlas2/Converted")
     assert result.ok, result.report.get("error")
     objects = read_json(result.prefab_path)
     parent = objects[objects[0]["data"]["__id__"]]

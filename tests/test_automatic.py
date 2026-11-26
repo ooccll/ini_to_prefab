@@ -249,12 +249,6 @@ def test_pipeline_reports_failure_and_does_not_continue(monkeypatch, tmp_path):
     assert result.report_path.read_bytes() == before
 
 
-def test_pipeline_validates_canvas_before_starting(tmp_path):
-    with pytest.raises(ValueError, match='positive'):
-        automatic_convert(tmp_path / 'no.ini', canvas=(0, 100), out_root=tmp_path / 'output')
-    assert not (tmp_path / 'output').exists()
-
-
 def test_unmeasured_handle_is_retained():
     objects, audit = build(fixture())
     audit['lua']['files'] = [{'path': 'screen.lua'}]

@@ -281,7 +281,7 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
         'stages': {'generation': 'checked' if dry_run else 'success',
                    'structuralValidation': 'not_computed' if dry_run else ('failed' if validation_error else 'success'),
                    'layoutRefresh': refresh['status'],
-                   'visualValidation': 'not_computed', 'runtimeValidation': 'not_computed'},
+                   'runtimeValidation': 'not_computed'},
         'status': 'failed' if validation_error or refresh_error else ('needs_review' if warnings or plan['adapterContract']['required'] else 'static_generated')}
     if refresh_error: report['error'] = 'Layout refresh validation failed: ' + refresh_error
     if not dry_run: write_report(report_path, report, store=report_store)

@@ -48,7 +48,6 @@ def main() -> int:
     auto.add_argument('--lua', action='append', type=Path, default=[])
     auto.add_argument('--identity-namespace', default='legacy-ui')
     auto.add_argument('--preserve-hierarchy', action='store_true')
-    auto.add_argument('--canvas', nargs=2, type=int, metavar=('WIDTH', 'HEIGHT'))
 
     prepare=commands.add_parser('prepare-visual')
     prepare.add_argument('--audit',action='append',type=Path,required=True)
@@ -106,7 +105,6 @@ def main() -> int:
                 prefab_root=args.prefab_root, atlas_output_root=args.atlas_output_root,
                 atlas_root=args.atlas_root, imported_font_root=args.imported_font_root, lua_paths=args.lua,
                 identity_namespace=args.identity_namespace, preserve_hierarchy=args.preserve_hierarchy,
-                canvas=tuple(args.canvas) if args.canvas else None,
                 progress=lambda message: print(message, file=sys.stderr, flush=True)).report
         elif args.command == 'repair-references':
             from .reference_repair import repair_references
