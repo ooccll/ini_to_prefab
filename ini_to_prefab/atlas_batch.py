@@ -16,7 +16,7 @@ from .batch_atlas_asset import build_atlas
 from .batch_atlas_packing import companion_texture
 from .batch_single_image import build_image
 from .default_paths import (DEFAULT_ATLAS_ROOT, texture_root_for_atlas,
-                            resource_root_for_atlas, image_root_for_atlas)
+                            resource_root_for_atlas, image_root_for_atlas, ISOLATED_RESOURCE_DIRECTORIES)
 from .publication import Publication, digest, filename_on_disk
 from .toolkit import read_json
 from .workspace import filesystem_path, safe_remove_task
@@ -43,9 +43,8 @@ def texture_destination_for(atlas_destination: Path) -> Path:
     return directory.parent / texture_root_for_atlas(relative)
 
 
-def icon_destination_for(atlas_destination: Path) -> Path | None:
-    resource = resource_root_for_atlas(Path(atlas_destination).expanduser().absolute())
-    return resource / 'icon' if resource is not None else None
+def resource_destination_for(atlas_destination: Path) -> Path | None:
+    return resource_root_for_atlas(Path(atlas_destination).expanduser().absolute())
 
 
 def slice_destination_for(atlas_destination: Path) -> Path:
@@ -192,9 +191,9 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
     destination = selected.resolve()
     texture = texture_destination_for(selected).resolve()
     slices = slice_destination_for(selected).resolve()
-    icon = icon_destination_for(selected)
-    icon = icon.resolve() if icon is not None else None
-    outputs = {destination, texture, slices} | ({icon} if icon is not None else set())
+    resource = resource_destination_for(selected)
+    isolated = {resource / name for name in ISOLATED_RESOURCE_DIRECTORIES} if resource is not None else set()
+    outputs = {destination, texture, slices} | {path.resolve() for path in isolated}
     if not source.is_dir():
         raise ValueError(f'找不到源目录：{source}')
     for directory in outputs:
@@ -206,9 +205,10 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
         root = next((p for p in (source, *source.parents)
                      if p.name.casefold() == 'image' and p.parent.name.casefold() == 'ui'), source)
         if root == source:
-            icon_source = next((p for p in (source, *source.parents) if p.name.casefold() == 'icon'), None)
-            if icon_source is not None:
-                root = icon_source.parent
+            isolated_source = next((p for p in (source, *source.parents)
+                                    if p.name.casefold() in ISOLATED_RESOURCE_DIRECTORIES), None)
+            if isolated_source is not None:
+                root = isolated_source.parent
     inputs, companions = _scan(source, outputs)
     # An in-place atlas from an earlier batch can appear in the source scan as a PNG.
     sheets = {image_root_for_atlas(selected, path.relative_to(root)).resolve()

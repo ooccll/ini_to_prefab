@@ -10,6 +10,7 @@ DEFAULT_ATLAS_ROOT = Path('M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas')
 DEFAULT_TEXTURE_ROOT = DEFAULT_ATLAS_ROOT.with_name('Texture')
 DEFAULT_RESOURCE_ROOT = DEFAULT_ATLAS_ROOT.with_name('Resource')
 DEFAULT_FONT_ROOT = DEFAULT_ASSETS_ROOT / 'Fonts'
+ISOLATED_RESOURCE_DIRECTORIES = frozenset({'icon', 'active', 'adventure', 'chapterstga'})
 
 
 def resource_root_for_atlas(atlas_root: Path) -> Path | None:
@@ -25,9 +26,10 @@ def resource_root_for_atlas(atlas_root: Path) -> Path | None:
 
 def image_root_for_atlas(atlas_root: Path, relative: Path, *, single: bool = False,
                          texture_root: Path | None = None) -> Path:
-    """Route Image/icon bundles to Resource/icon for HD UIAtlas layouts."""
+    """Route isolated Image directories to Resource for HD UIAtlas layouts."""
     resource = resource_root_for_atlas(atlas_root)
-    if relative.parts and relative.parts[0].casefold() == 'icon' and resource is not None:
+    if (relative.parts and relative.parts[0].casefold() in ISOLATED_RESOURCE_DIRECTORIES
+            and resource is not None):
         return resource
     return (texture_root or texture_root_for_atlas(atlas_root)) if single else atlas_root
 

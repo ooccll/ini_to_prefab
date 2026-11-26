@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 from .publication import Publication
+from .default_paths import ISOLATED_RESOURCE_DIRECTORIES
 
 
 def atlas_mutex_name(path: Path) -> str:
@@ -166,10 +167,11 @@ class AtlasPublication:
 
     def register_atlas(self, base: Path, json_stage: Path):
         base, json_stage = base.resolve(), json_stage.resolve()
-        icon_root = self.game_root / 'Resource/icon'
-        inside_icon = (self.game_atlas_root.name.casefold() == 'uiatlas'
-                       and base != icon_root and base.is_relative_to(icon_root))
-        if base == self.game_atlas_root or not (base.is_relative_to(self.game_atlas_root) or inside_icon):
+        inside_resource = (self.game_atlas_root.name.casefold() == 'uiatlas'
+                           and any(base != root and base.is_relative_to(root)
+                                   for name in ISOLATED_RESOURCE_DIRECTORIES
+                                   for root in [self.game_root / 'Resource' / name]))
+        if base == self.game_atlas_root or not (base.is_relative_to(self.game_atlas_root) or inside_resource):
             raise ValueError(f'Atlas output must be inside {self.game_atlas_root}: {base}')
         if not any(directory is not None and base.is_relative_to(directory) for directory in self.scan_directories):
             raise ValueError(f'Atlas output is not scanned by the game index config: {base}')

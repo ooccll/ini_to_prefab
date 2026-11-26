@@ -20,7 +20,7 @@ def run_gui() -> None:
     from tkinter import filedialog, messagebox, ttk
 
     from ini_to_prefab.atlas_batch import (convert_directory, slice_destination_for,
-                                          texture_destination_for, icon_destination_for)
+                                          texture_destination_for, resource_destination_for)
 
     class App(tk.Tk):
         def __init__(self):
@@ -32,7 +32,7 @@ def run_gui() -> None:
             self.destination = tk.StringVar(value=DEFAULT_ATLAS_ROOT.as_posix())
             self.slices = tk.StringVar()
             self.texture = tk.StringVar()
-            self.icon = tk.StringVar()
+            self.resource = tk.StringVar()
             self.status = tk.StringVar(value='选择素材源目录，工具会递归查找 UITex 和独立图片。')
             self.events = Queue()
             self.running = False
@@ -63,7 +63,7 @@ def run_gui() -> None:
 
             for row, (label, variable) in enumerate([('图集散图目录', self.slices),
                                                     ('独立图片输出目录', self.texture),
-                                                    ('icon 资源输出目录', self.icon)], start=2):
+                                                    ('隔离资源输出目录', self.resource)], start=2):
                 ttk.Label(main, text=label).grid(row=row, column=0, sticky='w', padx=(0, 10), pady=4)
                 ttk.Entry(main, textvariable=variable, state='readonly').grid(row=row, column=1, sticky='ew', pady=4)
 
@@ -71,7 +71,7 @@ def run_gui() -> None:
             actions.grid(row=5, column=0, columnspan=3, sticky='e', pady=10)
             self.output_buttons = []
             for label, variable in [('打开图集目录', self.destination), ('打开散图目录', self.slices),
-                                    ('打开图片目录', self.texture), ('打开 icon 目录', self.icon)]:
+                                    ('打开图片目录', self.texture), ('打开 Resource', self.resource)]:
                 button = ttk.Button(actions, text=label, state='disabled', command=lambda v=variable: self.open_output(v.get()))
                 button.pack(side='left', padx=(0, 8))
                 self.output_buttons.append((button, variable))
@@ -94,13 +94,13 @@ def run_gui() -> None:
             try:
                 texture = texture_destination_for(Path(value)).as_posix() if value else ''
                 slices = slice_destination_for(Path(value)).as_posix() if value else ''
-                icon = icon_destination_for(Path(value)) if value else None
-                icon = icon.as_posix() if icon is not None else '沿用图集和独立图片目录'
+                resource = resource_destination_for(Path(value)) if value else None
+                resource = resource.as_posix() if resource is not None else '沿用图集和独立图片目录'
             except (OSError, RuntimeError, ValueError):
-                texture = slices = icon = ''
+                texture = slices = resource = ''
             self.texture.set(texture)
             self.slices.set(slices)
-            self.icon.set(icon)
+            self.resource.set(resource)
             for button, _ in self.output_buttons:
                 button.configure(state='disabled')
 
@@ -128,7 +128,8 @@ def run_gui() -> None:
                 widget.configure(state='disabled')
             self.status.set('正在转换…')
             self.write_log(f'源目录 {source}\n图集输出 {destination}\n图集散图 {self.slices.get()}\n'
-                           f'独立图片输出 {self.texture.get()}\nicon 资源输出 {self.icon.get()}', clear=True)
+                           f'独立图片输出 {self.texture.get()}\n隔离资源输出 {self.resource.get()}'
+                           '\n隔离目录：icon、Active、Adventure、ChaptersTga', clear=True)
             self.progress.start()
 
             def worker():

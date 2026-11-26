@@ -6,7 +6,15 @@
 
 使用 `UIAtlas` 布局时，源目录中 `icon/` 下的图集和独立图片统一写入同级 `Resource/icon/`，默认位置为 `M:/jx3ue/JX3Client/JX3Native/ui/Resource/icon`。单独选择 `icon` 或其子目录也保留 `icon/` 层级及原图素名前缀。已移入该位置的资源可直接继续更新，按原帧号保留可匹配的 UUID 和九宫格设置。图集散图仍写入 `project_hd/UIAtlas/icon/`，其他图集、普通图片和旧 `UIAtlas2` 布局沿用原规则。
 
-Prefab 转换的 icon 资源路径同步定位到 `Resource/icon`。`Resource` 是有意隔离的游戏资源目录，不创建 `project_hd/assets/Resource` 链接，也不将整个目录导入 Creator；转换输出到该目录不代表 Creator 已导入这些资源。游戏图素索引配置仍需扫描 `Resource`。独立 icon 图片会输出 PNG 和 META；当前目标导出器仅将 `Texture` 前缀识别为独立图片，放在 `Resource/icon` 的独立图片用于游戏导出前需确认目标导出器支持，UITex 图集不受此限制。
+`Active/`、`Adventure/`、`ChaptersTga/` 与 `icon/` 使用相同的隔离规则。原始素材位于 `ui/Image` 下；此前输出在 `ui/Texture` 下的这三个目录，今后统一输出到以下位置，并保留各目录内部层级。单独选择这些源目录或其子目录转换时也保持相同路径及图素名前缀。窗口的“隔离资源输出目录”显示 `Resource` 根目录。
+
+| 此前的输出目录 | 现在的输出目录 |
+| --- | --- |
+| `ui/Texture/Active` | `ui/Resource/Active` |
+| `ui/Texture/Adventure` | `ui/Resource/Adventure` |
+| `ui/Texture/ChaptersTga` | `ui/Resource/ChaptersTga` |
+
+Prefab 转换的资源路径同步按上述隔离规则定位。`Resource` 是有意隔离的游戏资源目录，不创建 `project_hd/assets/Resource` 链接，也不将整个目录导入 Creator；转换输出到该目录不代表 Creator 已导入这些资源。游戏图素索引配置仍需扫描 `Resource`。独立图片会输出 PNG 和 META；当前目标导出器仅将 `Texture` 前缀识别为独立图片，放在 `Resource` 的独立图片用于游戏导出前需确认目标导出器支持，UITex 图集不受此限制。
 
 以 `client/ui/Image` 为素材源目录时，默认输出如下。
 
