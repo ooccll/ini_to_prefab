@@ -138,6 +138,14 @@ def _trs(x: float, y: float, sx: float = 1.0, sy: float = 1.0, sz: float = 1.0) 
             "array": [x, y, 0, 0, 0, 0, 1, sx, sy, sz]}
 
 
+def _sprite_extension(owner_id: int, *, background_blur: bool = False) -> dict[str, Any]:
+    return {
+        '__type__': 'cc.SpriteExt', '_name': '', '_objFlags': 0, 'node': {'__id__': owner_id},
+        '_enabled': True, 'sync': False, 'flippedX': False, 'flippedY': False,
+        'bBackgroundBlur': background_blur, '_id': '',
+    }
+
+
 def _file_id() -> str:
     raw = uuid.uuid4().bytes + uuid.uuid4().bytes
     alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/"
@@ -876,11 +884,7 @@ class PrefabBuilder:
                                'KGUI starts compressing slice edges below the source frame size')})
         component_ids = [self.add(obj)]
         if native_blur:
-            component_ids.append(self.add({
-                '__type__': 'cc.SpriteExt', '_name': '', '_objFlags': 0, 'node': {'__id__': owner_id},
-                '_enabled': True, 'sync': False, 'flippedX': False, 'flippedY': False,
-                'bBackgroundBlur': True, '_id': '',
-            }))
+            component_ids.append(self.add(_sprite_extension(owner_id, background_blur=True)))
             self.visual_bindings.setdefault(name, {})['backgroundBlur'] = {
                 'imageType': image_type, 'targetNode': self.objects[owner_id]['_name'], 'enabled': True,
             }
@@ -2174,6 +2178,18 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     if builder.size_anchors:
         from .hd_size_widget_graph import bind_size_widgets
         bind_size_widgets(objects, sections, report, builder.size_anchors)
+    capabilities = visual_assets.get('hdCapabilities', {})
+    if capabilities.get('spriteExt', capabilities.get('spriteBackgroundBlur', False)):
+        # Button background simplification expects the source image to have only a Sprite.
+        for node_id in range(len(objects)):
+            node = objects[node_id]
+            if node['__type__'] != 'cc.Node':
+                continue
+            components = node['_components']
+            types = {objects[ref['__id__']]['__type__'] for ref in components}
+            if 'cc.Sprite' in types and 'cc.SpriteExt' not in types:
+                components.append({'__id__': len(objects)})
+                objects.append(_sprite_extension(node_id))
     report['warnings'].extend(lua_simplification_warnings(audit, changes))
     source_identity=logical_identity(options.identity_namespace,options.ini_path,options.client_root)
     graph_plan = symbolic_plan(objects, source_identity)

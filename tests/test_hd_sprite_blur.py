@@ -3,7 +3,8 @@ import struct
 
 import pytest
 
-from ini_to_prefab.core import AtlasResolver, ConversionOptions, PrefabBuilder
+from ini_to_prefab.audit import audit_ini
+from ini_to_prefab.core import AtlasResolver, ConversionOptions, PrefabBuilder, create_migration_plan
 from ini_to_prefab.planning import EXISTING_COMPONENT_TYPES, symbolic_plan
 from ini_to_prefab.target_creator import HdCreator
 
@@ -257,6 +258,51 @@ def test_interactive_blur_reports_the_exporters_initial_alignment_limit(tmp_path
     assert builder.visual_bindings['Glass']['backgroundBlur']['enabled']
     assert any('render child stretch after initial HD Widget alignment' in warning.get('limitations', [])
                for warning in report['warnings'])
+
+
+@pytest.mark.parametrize('supports_sprite_ext', [True, False])
+def test_plan_pairs_sprites_after_button_background_merge(tmp_path, supports_sprite_ext):
+    client = tmp_path / 'client'
+    ini = client / 'ui/Config/Default/Screen.ini'
+    ini.parent.mkdir(parents=True)
+    ini.write_text(
+        '[Screen]\n._WndType=WndFrame\nWidth=200\nHeight=100\n'
+        '[Button]\n._WndType=WndButton\n._Parent=Screen\nWidth=60\nHeight=30\n'
+        '[Background]\n._WndType=Image\n._Parent=Button\nWidth=60\nHeight=30\n'
+        '[Picture]\n._WndType=Image\n._Parent=Screen\nWidth=40\nHeight=20\n'
+        '[Input]\n._WndType=WndEdit\n._Parent=Screen\nWidth=60\nHeight=20\n',
+        encoding='ascii',
+    )
+    project = tmp_path / 'Tools/CocosCreator/project_hd'
+    project.mkdir(parents=True)
+    (project / 'project.json').write_text('{"version":"2.4.9","ui_solution":"hd"}', encoding='ascii')
+    engine = project.parent / 'engine'
+    engine.mkdir()
+    (engine / 'package.json').write_text('{"version":"2.4.9"}', encoding='ascii')
+    if supports_sprite_ext:
+        script = engine / 'cocos2d/core/components/CCSpriteExt.js'
+        script.parent.mkdir(parents=True)
+        script.write_text(
+            "name: 'cc.SpriteExt', sync: {}, flippedX: {}, flippedY: {}, bBackgroundBlur: {}",
+            encoding='ascii',
+        )
+    options = ConversionOptions(ini, project / 'assets/Prefab', client)
+    plan = create_migration_plan(options, audit_ini(ini), automatic=True)
+    assert [row['operation'] for row in plan['simplifications']] == ['merge_button_background']
+
+    graph = plan['graphPlan']
+    sprites = {c['node']: c for c in graph['components'] if c['type'] == 'cc.Sprite'}
+    assert {n['name'] for n in graph['nodes'] if n['key'] in sprites} == {'Button', 'Picture', 'BACKGROUND_SPRITE'}
+    assert all(sprite['attrs']['_spriteFrame'] is None for sprite in sprites.values())
+    extensions = [c for c in graph['components'] if c['type'] == 'cc.SpriteExt']
+    if supports_sprite_ext:
+        assert len(extensions) == len(sprites)
+        assert {c['node'] for c in extensions} == sprites.keys()
+        for extension in extensions:
+            assert extension['attrs']['_enabled'] is True
+            assert all(extension['attrs'][key] is False for key in ('sync', 'flippedX', 'flippedY', 'bBackgroundBlur'))
+    else:
+        assert not extensions
 
 
 def test_blur_capability_requires_engine_parser_and_wire_schema(tmp_path):

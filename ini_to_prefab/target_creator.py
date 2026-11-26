@@ -58,6 +58,10 @@ class HdCreator:
         exporter = self.project / 'packages/creator-luacpp-support'
         parser = exporter / 'core/parser'
         return {
+            'spriteExt': self.supports({
+                components / 'CCSpriteExt.js': ("name: 'cc.SpriteExt'", 'sync:', 'flippedX:', 'flippedY:',
+                                               'bBackgroundBlur:'),
+            }),
             'spriteBackgroundBlur': self.supports({
                 components / 'CCSpriteExt.js': ("name: 'cc.SpriteExt'", 'bBackgroundBlur:'),
                 parser / 'Sprite.js': ("'cc.SpriteExt'",
