@@ -240,7 +240,7 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
     protected_pngs = protected | {asset_file(target, '.png').resolve() for target in by_target}
     atlas_count = len(sheets)
     icons = sum(is_single_icon(path) for path in inputs)
-    progress(f'找到 {atlas_count} 个 UITex（其中 {icons} 个 icon 转单图）、{len(inputs) - atlas_count} 张独立图片。')
+    progress(f'找到 {atlas_count} 个 UITex（其中 {icons} 个 icon/item_pic 转单图）、{len(inputs) - atlas_count} 张独立图片。')
     for index, (path, parent, existing) in enumerate(planned, 1):
         relative = path.relative_to(root)
         label = f'[{index}/{len(inputs)}] {relative}'

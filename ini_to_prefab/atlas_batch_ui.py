@@ -130,7 +130,7 @@ def run_gui() -> None:
             self.write_log(f'源目录 {source}\n图集输出 {destination}\n图集散图 {self.slices.get()}\n'
                            f'独立图片输出 {self.texture.get()}\n隔离资源输出 {self.resource.get()}'
                            '\n隔离目录：icon、Active、Adventure、ChaptersTga、item_pic'
-                           '\nicon UITex：1 帧转单图，多帧转图集。', clear=True)
+                           '\nicon/item_pic UITex：1 帧转单图，多帧转图集。', clear=True)
             self.progress.start()
 
             def worker():

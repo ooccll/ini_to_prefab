@@ -19,13 +19,13 @@ def test_isolated_bundles_route_to_resource_preserving_names_and_uuids(tmp_path,
     source = tmp_path / tree / directory / 'skill'
     source.mkdir(parents=True)
     selected = tmp_path / tree if selection == 'image_root' else source.parent if selection == 'directory' else source
-    _make_atlas(source, (2,) if directory == 'icon' else (2, 3))
+    _make_atlas(source, (2,) if directory in {'icon', 'item_pic'} else (2, 3))
     Image.new('RGB', (3, 4), 'red').save(source / 'Standalone.jpg')
     target = tmp_path / 'JX3Client/JX3Native/ui/UIAtlas'
     base = target.parent / 'Resource' / directory / 'skill/Frames'
     for _ in range(2):
         assert batch.convert_directory(selected, target) == batch.BatchResult(2, 0, 0)
-        icon = directory == 'icon'
+        icon = directory in {'icon', 'item_pic'}
         suffixes = ('.png', '.png.meta') if icon else SUFFIXES
         assert all(asset_file(base, suffix).is_file() for suffix in suffixes)
         meta = batch.single_image.validate(base) if icon else check_texture_links(base)
