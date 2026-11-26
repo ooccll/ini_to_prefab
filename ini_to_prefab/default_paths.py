@@ -10,7 +10,7 @@ DEFAULT_ATLAS_ROOT = Path('M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas')
 DEFAULT_TEXTURE_ROOT = DEFAULT_ATLAS_ROOT.with_name('Texture')
 DEFAULT_RESOURCE_ROOT = DEFAULT_ATLAS_ROOT.with_name('Resource')
 DEFAULT_FONT_ROOT = DEFAULT_ASSETS_ROOT / 'Fonts'
-ISOLATED_RESOURCE_DIRECTORIES = frozenset({'icon', 'active', 'adventure', 'chapterstga'})
+ISOLATED_RESOURCE_DIRECTORIES = frozenset({'icon', 'active', 'adventure', 'chapterstga', 'item_pic'})
 
 
 def resource_root_for_atlas(atlas_root: Path) -> Path | None:

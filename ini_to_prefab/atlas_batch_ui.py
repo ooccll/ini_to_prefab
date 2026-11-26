@@ -129,7 +129,7 @@ def run_gui() -> None:
             self.status.set('正在转换…')
             self.write_log(f'源目录 {source}\n图集输出 {destination}\n图集散图 {self.slices.get()}\n'
                            f'独立图片输出 {self.texture.get()}\n隔离资源输出 {self.resource.get()}'
-                           '\n隔离目录：icon、Active、Adventure、ChaptersTga', clear=True)
+                           '\n隔离目录：icon、Active、Adventure、ChaptersTga、item_pic', clear=True)
             self.progress.start()
 
             def worker():

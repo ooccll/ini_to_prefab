@@ -13,6 +13,9 @@
 | `ui/Texture/Active` | `ui/Resource/Active` |
 | `ui/Texture/Adventure` | `ui/Resource/Adventure` |
 | `ui/Texture/ChaptersTga` | `ui/Resource/ChaptersTga` |
+| `ui/UIAtlas/item_pic` | `ui/Resource/item_pic` |
+
+`item_pic/` 同样使用上述隔离规则：源素材 `ui/Image/item_pic` 中的图集和独立图片统一输出到 `ui/Resource/item_pic`，保留目录层级、原图素名前缀及可匹配的 UUID。已迁移的目录 META 一并保留；图集散图仍位于工程根目录的 `UIAtlas/item_pic` 下。
 
 Prefab 转换的资源路径同步按上述隔离规则定位。`Resource` 是有意隔离的游戏资源目录，不创建 `project_hd/assets/Resource` 链接，也不将整个目录导入 Creator；转换输出到该目录不代表 Creator 已导入这些资源。游戏图素索引配置仍需扫描 `Resource`。独立图片会输出 PNG 和 META；当前目标导出器仅将 `Texture` 前缀识别为独立图片，放在 `Resource` 的独立图片用于游戏导出前需确认目标导出器支持，UITex 图集不受此限制。
 

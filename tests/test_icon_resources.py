@@ -12,7 +12,7 @@ from test_atlas_batch import _make_atlas
 from test_atlas_publication import fixture, fake_generator, write
 
 
-@pytest.mark.parametrize('directory', ['icon', 'Active', 'Adventure', 'ChaptersTga'])
+@pytest.mark.parametrize('directory', ['icon', 'Active', 'Adventure', 'ChaptersTga', 'item_pic'])
 @pytest.mark.parametrize('selection', ['image_root', 'directory', 'subdirectory', 'loose_subdirectory'])
 def test_isolated_bundles_route_to_resource_preserving_names_and_uuids(tmp_path, selection, directory):
     tree = 'loose' if selection == 'loose_subdirectory' else 'ui/Image'
@@ -54,12 +54,12 @@ def test_icon_and_regular_resources_route_in_same_batch_and_detect_collisions(tm
 
 
 @pytest.mark.parametrize('root', ['UIAtlas2/dx', 'UIAtlas2/UIAtlas/Event', 'output'])
-@pytest.mark.parametrize('directory', ['icon', 'Active', 'Adventure', 'ChaptersTga'])
+@pytest.mark.parametrize('directory', ['icon', 'Active', 'Adventure', 'ChaptersTga', 'item_pic'])
 def test_isolated_routing_keeps_legacy_and_plain_output_rules(root, directory):
     assert image_root_for_atlas(Path(root), Path(directory) / 'skill/A') == Path(root)
 
 
-@pytest.mark.parametrize('directory', ['icon', 'Active', 'Adventure', 'ChaptersTga'])
+@pytest.mark.parametrize('directory', ['icon', 'Active', 'Adventure', 'ChaptersTga', 'item_pic'])
 def test_prefab_resolver_uses_moved_isolated_image(tmp_path, directory):
     client = tmp_path / 'client'
     raw = f'ui/Image/{directory}/item/Item.png'
@@ -75,7 +75,7 @@ def test_prefab_resolver_uses_moved_isolated_image(tmp_path, directory):
     assert expected.is_file() and not report['warnings']
 
 
-@pytest.mark.parametrize('directory', ['icon', 'Active', 'Adventure', 'ChaptersTga'])
+@pytest.mark.parametrize('directory', ['icon', 'Active', 'Adventure', 'ChaptersTga', 'item_pic'])
 def test_visual_preparation_stages_isolated_image_in_resource_and_keeps_existing_uuid(tmp_path, monkeypatch, directory):
     from ini_to_prefab.single_image import prepare, validate
     monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
@@ -99,7 +99,7 @@ def test_visual_preparation_stages_isolated_image_in_resource_and_keeps_existing
     assert not (assets / 'Texture' / directory).exists()
 
 
-@pytest.mark.parametrize('directory', ['icon', 'Active', 'Adventure', 'ChaptersTga'])
+@pytest.mark.parametrize('directory', ['icon', 'Active', 'Adventure', 'ChaptersTga', 'item_pic'])
 def test_hd_isolated_atlas_can_publish_to_existing_game_index_scan(tmp_path, monkeypatch, directory):
     pub, job, _ = fixture(tmp_path, hd=True)
     base = job.game_root / 'Resource' / directory / 'skill/Test'

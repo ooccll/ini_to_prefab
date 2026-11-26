@@ -26,7 +26,7 @@
 - 默认工程为 `M:\jx3ue\JX3Client\Tools\CocosCreator\project_hd`，`project.json` 确认版本为 **2.4.9**。
 - 默认引擎在 `M:\jx3ue\JX3Client\Tools\CocosCreator\engine`。
 - 默认图集、独立图片和字体通过工程目录链接分别指向 `M:\jx3ue\JX3Client\JX3Native\ui` 下的 `UIAtlas`、`Texture` 和 `Fonts`。目标导出器的 `packages\creator-luacpp-support\core\parser\ConvertFireToJson.js` 根据 `Texture` 前缀导出独立图片。
-- `ui/Image` 下的 `icon`、`Active`、`Adventure`、`ChaptersTga` 转换产物统一位于 `JX3Native/ui/Resource` 下的同名目录，后三者不再输出到 `ui/Texture`。`Resource` 特意与 Creator 的 `assets` 隔离，禁止自动创建 `project_hd/assets/Resource` 链接或导入整个目录。批量转换、Prefab 资源查找和发布共用 `ini_to_prefab/default_paths.py` 的隔离目录路由；图集散图仍放在工程根目录的 `UIAtlas` 下相应目录中。目标游戏索引配置需包含 `Resource` 扫描目录。
+- `ui/Image` 下的 `icon`、`Active`、`Adventure`、`ChaptersTga`、`item_pic` 转换产物统一位于 `JX3Native/ui/Resource` 下的同名目录；`Active`、`Adventure`、`ChaptersTga` 不再输出到 `ui/Texture`，`item_pic` 不再输出到 `ui/UIAtlas`。`Resource` 特意与 Creator 的 `assets` 隔离，禁止自动创建 `project_hd/assets/Resource` 链接或导入整个目录。批量转换、Prefab 资源查找和发布共用 `ini_to_prefab/default_paths.py` 的隔离目录路由；图集散图仍放在工程根目录的 `UIAtlas` 下相应目录中。目标游戏索引配置需包含 `Resource` 扫描目录。
 - 与旧源客户端配套的资源转换脚本仍位于 `G:\HD\sword3-products\tools\CocosCreator\project\Tools\TexUnpacker\TexUnpackerCode`。
 - 图集仅生成 PNG、PLIST、JSON 及对应三份 META，不再生成或发布 `.ktx`、`.ktx.meta`；资源完整性、缓存复用和透明帧准备均不依赖 KTX。正式转换调用不传 `--astc`，独立转换器不再打包 ASTC 编码器。
 - 组件实现：引擎下 `cocos2d\core\components\`，包括 `CCLayout.js`、`CCWidget.js`、`CCButton.js`、`CCToggle.js`、`CCRichText.js`、`CCScrollView.js`、`CCScrollBar.js`、`CCMask.js`。
