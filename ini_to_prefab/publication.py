@@ -30,6 +30,7 @@ class Publication:
         self.destinations = [p.resolve() for p in destinations]
         self.expected = {}
         self.files = {}
+        self.removals: dict[Path, None] = {}
         self.previous_filenames: dict[Path, str] = {}
         self.generated: dict[Path, Callable[[], Path]] = {}
         self.locks: dict[Path, None] = {}
@@ -64,13 +65,23 @@ class Publication:
                 self.previous_filenames[target] = previous
         else:
             target = resolved
-        if target in self.generated:
+        if target in self.generated or target in self.removals:
             raise ValueError(f'Conflicting outputs: {target}')
         self.watch(target)
         if target in self.files and sha256(self.files[target]) != sha256(source):
             raise ValueError(f'Conflicting outputs: {target}')
         self.add_destination(target)
         self.files[target] = source
+
+    def remove(self, target: Path):
+        """Remove an obsolete resource in the same rollback journal as its replacement."""
+        target = target.resolve()
+        if target in self.files or target in self.generated:
+            raise ValueError(f'Conflicting outputs: {target}')
+        self.watch(target)
+        self.add_destination(target)
+        self.add_lock(target)
+        self.removals[target] = None
 
     def add_destination(self, target: Path):
         target = target.resolve()
@@ -81,7 +92,7 @@ class Publication:
     def add_generated(self, target: Path, producer: Callable[[], Path]):
         """Generate a staged file after resources are published, before any prefab."""
         target = target.resolve()
-        if target in self.files or target in self.generated:
+        if target in self.files or target in self.generated or target in self.removals:
             raise ValueError(f'Conflicting outputs: {target}')
         # Generated outputs such as the shared game index can sit outside the
         # caller's atlas/prefab roots and must participate in crash recovery too.
@@ -157,7 +168,7 @@ class Publication:
         regular = sorted(self.files.items(), key=order)
         resources = [item for item in regular if order(item)[0] < 2]
         prefabs = [item for item in regular if order(item)[0] == 2]
-        planned = resources + [(target, None) for target in self.generated] + prefabs
+        planned = [(target, None) for target in self.removals] + resources + [(target, None) for target in self.generated] + prefabs
         for i, (target, source) in enumerate(planned):
             after = sha256(filesystem_path(source)) if source is not None else None
             before = self.expected[target]
@@ -166,6 +177,8 @@ class Publication:
                             'after': after, 'changed': source is None or before != after or previous is not None,
                             'written': False,
                             'backup': str(self.work / 'backups' / str(i)) if before else None})
+            if target in self.removals:
+                entries[-1].update(operation='delete', changed=before is not None)
             if previous is not None:
                 entries[-1]['previousFilename'] = previous
         for entry in entries:
@@ -189,7 +202,8 @@ class Publication:
         try:
             for entry in entries:
                 target = Path(entry['target'])
-                if entry['source'] is None:
+                removing = entry.get('operation') == 'delete'
+                if entry['source'] is None and not removing:
                     check_watched()
                     source = Path(self.generated[target]()).resolve()
                     if not source.is_file() or source == target:
@@ -207,11 +221,14 @@ class Publication:
                 previous = entry.get('previousFilename')
                 if previous is not None and filename_on_disk(target) != previous:
                     raise RuntimeError(f'Target filename changed before replacement: {target}')
-                if sha256(filesystem_path(Path(entry['source']))) != entry['after']:
+                if not removing and sha256(filesystem_path(Path(entry['source']))) != entry['after']:
                     raise RuntimeError(f'Staged source changed before replacement: {entry["source"]}')
                 filesystem_path(target.parent).mkdir(parents=True, exist_ok=True)
                 written.append(entry)
-                self._replace(Path(entry['source']), target)
+                if removing:
+                    filesystem_path(target).unlink()
+                else:
+                    self._replace(Path(entry['source']), target)
                 entry['written'] = True
                 self._record('publishing', entries)
             check_watched()

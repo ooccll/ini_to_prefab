@@ -203,6 +203,22 @@ def preserve_atlas(base: Path, packed: dict, texture: dict, meta: dict, *, ident
     if not any(asset_file(base, suffix).exists() for suffix in SUFFIXES):
         return packed, texture, meta
     if not old_plist.is_file():
+        from .icon_single_image import is_icon_uitex
+        if is_icon_uitex(Path(str(base) + '.uitex')) and not asset_file(base, '.plist.meta').exists():
+            from .single_image import validate as validate_single
+            previous_texture = validate_single(base)
+            previous_frame = previous_texture['subMetas'][base.name]
+            mapping = frame_mapping(packed['frames'], entries)
+            matches = [name for name, key in mapping.items() if key == (0, None)]
+            if len(matches) != 1:
+                raise ValueError(f'Cannot map the existing single icon to atlas frame 0: {base}')
+            meta = copy.deepcopy(meta)
+            sub = meta['subMetas'][matches[0]]
+            for field in ('uuid', 'trimType', 'trimThreshold', 'borderLeft', 'borderRight', 'borderTop', 'borderBottom'):
+                if field in previous_frame:
+                    sub[field] = previous_frame[field]
+            texture = dict(previous_texture, width=texture['width'], height=texture['height'], subMetas={})
+            return packed, texture, meta
         raise ValueError(f'Incomplete existing atlas identity: {base}')
     old_packed = plistlib.loads(old_plist.read_bytes())
     if identity_store:

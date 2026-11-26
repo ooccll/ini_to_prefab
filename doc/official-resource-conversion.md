@@ -1,5 +1,7 @@
 # 正式图集与单图转换
 
+icon 目录另按 UITex 帧数分流：1 帧由工具直接按原帧矩形裁出独立 PNG，补齐 PNG META；多帧仍走下述正式图集流程。资源位于 `Resource/icon`，保持与 Creator assets 隔离。单图分流不生成图集散图和游戏图集 JSON，也不登记为游戏图素索引中的图集；已有图集转单图时以同一事务移除旧 PLIST/JSON/KTX 及其 META。帧数变化引起格式切换时保留可匹配的第 0 帧身份。
+
 本工具调用源客户端对应 Cocos 工程下 `Tools/TexUnpacker/TexUnpackerCode/` 中的正式 Python 工具拆帧和打包，并通过 `MergeTgaCli` 读取源帧、动画和校验源数据。
 
 ## 输入和产物

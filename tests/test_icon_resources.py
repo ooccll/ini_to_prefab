@@ -19,22 +19,27 @@ def test_isolated_bundles_route_to_resource_preserving_names_and_uuids(tmp_path,
     source = tmp_path / tree / directory / 'skill'
     source.mkdir(parents=True)
     selected = tmp_path / tree if selection == 'image_root' else source.parent if selection == 'directory' else source
-    _make_atlas(source, (2, 3))
+    _make_atlas(source, (2,) if directory == 'icon' else (2, 3))
     Image.new('RGB', (3, 4), 'red').save(source / 'Standalone.jpg')
     target = tmp_path / 'JX3Client/JX3Native/ui/UIAtlas'
     base = target.parent / 'Resource' / directory / 'skill/Frames'
     for _ in range(2):
         assert batch.convert_directory(selected, target) == batch.BatchResult(2, 0, 0)
-        assert all(asset_file(base, suffix).is_file() for suffix in SUFFIXES)
-        meta = check_texture_links(base)
+        icon = directory == 'icon'
+        suffixes = ('.png', '.png.meta') if icon else SUFFIXES
+        assert all(asset_file(base, suffix).is_file() for suffix in suffixes)
+        meta = batch.single_image.validate(base) if icon else check_texture_links(base)
         if _ == 0:
             original = meta
         else:
             assert meta == original
-        frames = plistlib.loads(asset_file(base, '.plist').read_bytes())['frames']
-        assert set(frames) == {f'{directory}_skill_Frames_0.png', f'{directory}_skill_Frames_1.png'}
         cuts = batch.slice_destination_for(target) / directory / 'skill/Frames'
-        assert {p.name for p in cuts.iterdir()} == set(frames)
+        if icon:
+            assert not asset_file(base, '.plist').exists() and not cuts.exists()
+        else:
+            frames = plistlib.loads(asset_file(base, '.plist').read_bytes())['frames']
+            assert set(frames) == {f'{directory}_skill_Frames_0.png', f'{directory}_skill_Frames_1.png'}
+            assert {p.name for p in cuts.iterdir()} == set(frames)
         assert batch.single_image.validate(base.with_name('Standalone'))['width'] == 3
     assert not (target / directory).exists()
     assert not (target.parent / 'Texture' / directory).exists()

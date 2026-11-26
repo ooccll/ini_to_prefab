@@ -23,6 +23,7 @@ from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, png
 from .default_paths import (DEFAULT_ASSETS_ROOT, DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_ATLAS_ROOT,
                             LEGACY_ATLAS_ASSET_SUBDIR, texture_root_for_atlas)
 from .resource_identity import inspect_image_source
+from .icon_single_image import is_single_icon
 from .node_identity import available_child_name, source_node_ids, source_section
 
 
@@ -247,7 +248,7 @@ class AtlasResolver:
         record = self.image_records.get(image_key(image), {})
         base = Path(record['target']) if record.get('target') else _atlas_base(self.options, image)
         from .single_image import IMAGE_EXTENSIONS, resolve as resolve_image
-        if Path(image).suffix.lower() in IMAGE_EXTENSIONS:
+        if Path(image).suffix.lower() in IMAGE_EXTENSIONS or is_single_icon(_source_uitex(self.options.client_root, image)):
             try:
                 result = resolve_image(base, image_type)
                 for suffix in ('.png', '.png.meta'):
@@ -347,6 +348,29 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
         source = _source_uitex(options.client_root, image)
         if inspect_image_source(source, merge_tga=options.merge_tga).get('missingReason'):
             report['resources'].append({'image': image, 'source': str(source), 'status': 'missing'})
+            continue
+        if is_single_icon(source):
+            try:
+                from .publication import Publication
+                from .workspace import scratch_directory
+                work = scratch_directory(options.work_root, 'icon-publish_')
+                publication = Publication(work, work / 'journal', [base.parent])
+                staged = work / 'candidate' / base.name
+                record = prepare_image(source, staged, options.client_root, work, existing=base,
+                                       publication=publication,
+                                       image_types=slice_requirements(uses, direct=True).get(0, ()))
+                if record['packingStatus'] == 'empty':
+                    report['resources'].append(dict(record, image=image, status='empty'))
+                    continue
+                for suffix in ('.png', '.png.meta'):
+                    publication.add(asset_file(staged, suffix), asset_file(base, suffix))
+                publication.commit(lambda: validate_image(base))
+                record.update(target=str(base), finalTarget=str(base))
+                record['outputs'] = [{'path': str(asset_file(base, suffix)), 'sha256': sha256(asset_file(base, suffix))}
+                                     for suffix in ('.png', '.png.meta')]
+                report['resources'].append(dict(record, image=image, status='generated'))
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
+                report['warnings'].append({'code': 'icon_generation_failed', 'image': image, 'error': str(exc)})
             continue
         direct = Path(image).suffix.lower() in IMAGE_EXTENSIONS
         files = [asset_file(base, suffix) for suffix in (('.png', '.png.meta') if direct else SUFFIXES)]

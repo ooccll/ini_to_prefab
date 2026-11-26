@@ -30,14 +30,21 @@ def _pre_size(source: Path, warn: Callable[[str], None]) -> tuple[int, int] | No
 
 
 def build_image(source: Path, work: Path, existing: Path, *,
-                warn: Callable[[str], None] = print) -> Path:
+                warn: Callable[[str], None] = print, publication=None) -> Path | None:
     """Write PNG and PNG META in work, using existing only to preserve Creator identities."""
     extension = source.suffix.casefold()
-    if extension not in IMAGE_EXTENSIONS:
+    from .icon_single_image import is_single_icon, crop_icon, previous_icon_meta
+    icon = is_single_icon(source)
+    if extension not in IMAGE_EXTENSIONS and not icon:
         raise ValueError(f'不支持的单图格式：{source}')
     candidate = scratch_directory(work, 'image_') / existing.name
     png = asset_file(candidate, '.png')
-    if extension == '.png':
+    if icon:
+        if not crop_icon(source, png, publication=publication):
+            return None
+        with Image.open(png) as image:
+            width, height = image.size
+    elif extension == '.png':
         shutil.copyfile(source, png)
         with Image.open(png, formats=['PNG']) as image:
             width, height = image.size
@@ -55,7 +62,7 @@ def build_image(source: Path, work: Path, existing: Path, *,
         rgba.save(png)
 
     previous = asset_file(existing, '.png.meta')
-    old = read_json(previous) if previous.is_file() else {}
+    old = previous_icon_meta(existing) if icon else read_json(previous) if previous.is_file() else {}
     sub_metas = old.get('subMetas') if isinstance(old, dict) else None
     if isinstance(sub_metas, dict) and len(sub_metas) == 1 and existing.name not in sub_metas:
         previous_name = next(iter(sub_metas))

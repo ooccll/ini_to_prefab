@@ -17,10 +17,11 @@ def definitions(value, trail=''):
             yield from definitions(child, trail + '/' + str(i))
 
 
-def verify_project_identities(files: dict, assets: Path) -> list[dict]:
+def verify_project_identities(files: dict, assets: Path, *, removed=()) -> list[dict]:
     from .frame_mapping import frame_mapping
     candidates = {Path(target).resolve(): Path(source) for target, source in files.items()}
     expected = {}
+    removed = {Path(path).resolve() for path in removed}
     records = []
     for target, source in files.items():
         target = Path(target).resolve()
@@ -64,7 +65,7 @@ def verify_project_identities(files: dict, assets: Path) -> list[dict]:
             path = (folder / name).resolve()
             # The transaction's replacement has already been checked above. A
             # damaged old META must not prevent its validated repair from publishing.
-            if path in files:
+            if path in files or path in removed:
                 continue
             for identifier, key in definitions(read_json(path)):
                 if identifier in expected and expected[identifier] != (path, key):

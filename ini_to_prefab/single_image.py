@@ -8,12 +8,18 @@ from .atlas import asset_file, png_size
 from .creator_atlas import merge_metas, write_meta
 from .official_resources import run_converter, tool_fingerprint, report_warnings
 from .toolkit import sha256, read_json, write_json
+from .icon_single_image import is_single_icon, crop_icon, previous_icon_meta, remove_icon_companions, OBSOLETE_SUFFIXES
 
 SUFFIXES = ('.png', '.png.meta')
 IMAGE_EXTENSIONS = {'.tga', '.png', '.jpg', '.jpeg', '.bmp'}
 
 
 def fingerprint(source: Path, client: Path) -> dict:
+    if is_single_icon(source):
+        import PIL
+        from .resource_identity import source_fingerprint
+        return {'kind': 'icon-single-image', 'version': 1, **source_fingerprint(source),
+                'converter': {'backend': 'UITex-frame-0', 'Pillow': PIL.__version__}}
     result = {'kind': 'single-image', 'version': 1, 'source': sha256(source)}
     if source.suffix.lower() == '.tga':
         cfg = source.with_suffix('.cfg')
@@ -58,16 +64,22 @@ def validate(base: Path) -> dict:
 def prepare(source: Path, dest: Path, client: Path, work: Path, *, existing: Path | None = None,
             cache: Path | None = None, identities=None, publication=None, image_types=()) -> dict:
     fp = fingerprint(source, client)
+    icon = is_single_icon(source)
     watched = [source]
-    if source.suffix.lower() == '.tga':
+    if icon:
+        watched += [Path(path) for path in fp['sourceTextures']] + [Path(fp['sourceFrameTable'])]
+        expected = [fp['source'], *fp['sourceTextures'].values(), fp['sourceFrameTableHash']]
+    elif source.suffix.lower() == '.tga':
         watched += [source.with_suffix('.cfg'), source.with_suffix('.uitex')]
-    expected = [fp['source']] + ([fp['cfg'], fp['atlasCompanion']] if len(watched) > 1 else [])
+        expected = [fp['source'], fp['cfg'], fp['atlasCompanion']]
+    else:
+        expected = [fp['source']]
     if publication:
         for path, digest in zip(watched, expected):
             if publication.watch(path) != digest:
                 raise RuntimeError(f'单图输入准备期间发生变化: {path}')
         if existing:
-            for suffix in SUFFIXES:
+            for suffix in (*SUFFIXES, *OBSOLETE_SUFFIXES) if icon else SUFFIXES:
                 publication.watch(asset_file(existing, suffix))
                 publication.add_lock(asset_file(existing, suffix))
         if cache:
@@ -84,6 +96,16 @@ def prepare(source: Path, dest: Path, client: Path, work: Path, *, existing: Pat
     warnings = old_cache.get('warnings', []) if reused else []
     if reused:
         png = asset_file(existing, '.png')
+    elif icon:
+        from .workspace import scratch_directory
+        png = scratch_directory(work, 'icon_') / (source.stem + '.png')
+        if not crop_icon(source, png, publication=publication):
+            return {'kind': 'single-image', 'directImage': True, 'source': str(source),
+                    'target': str(dest), 'finalTarget': str(existing or dest), 'groups': {},
+                    'sourceFrameCount': 1, 'emptyFrames': [0], 'packingStatus': 'empty',
+                    'metadataRefreshed': False, 'inputs': [{'path': str(p), 'sha256': value}
+                        for p, value in zip(watched, expected) if value is not None],
+                    'outputs': [], 'warnings': []}
     elif source.suffix.lower() == '.tga':
         converted, log = run_converter(source, client, work, atlas=False)
         png = asset_file(converted, '.png')
@@ -102,8 +124,8 @@ def prepare(source: Path, dest: Path, client: Path, work: Path, *, existing: Pat
         if (sha256(path) if path.is_file() else None) != digest:
             raise RuntimeError(f'Single-image source changed during conversion: {path}')
     identity_base = existing or dest
-    old = identities.read(asset_file(identity_base, '.png')) if identities else {}
-    if not identities and existing and asset_file(existing, '.png.meta').is_file():
+    old = previous_icon_meta(identity_base, identities=identities) if icon else identities.read(asset_file(identity_base, '.png')) if identities else {}
+    if not icon and not identities and existing and asset_file(existing, '.png.meta').is_file():
         old = read_json(asset_file(existing, '.png.meta'))
     meta = image_meta(dest, width, height, old)
     from .resource_slices import apply_frame_slices
@@ -114,6 +136,8 @@ def prepare(source: Path, dest: Path, client: Path, work: Path, *, existing: Pat
     shutil.copy2(png, asset_file(dest, '.png'))
     write_meta(asset_file(dest, '.png.meta'), meta)
     validate(dest)
+    if icon and existing and publication:
+        remove_icon_companions(publication, existing)
     if identities:
         identities.remember(asset_file(identity_base, '.png'), meta)
     if cache:
@@ -122,6 +146,7 @@ def prepare(source: Path, dest: Path, client: Path, work: Path, *, existing: Pat
                            'meta': sha256(asset_file(dest, '.png.meta')), 'warnings': warnings})
         if publication: publication.add(staged, cache)
     return {'kind': 'single-image', 'directImage': True, 'groups': {}, 'emptyFrames': [],
+            **({'sourceFrameCount': 1} if icon else {}),
             'target': str(dest), 'finalTarget': str(identity_base), 'source': str(source),
             'packingStatus': 'reused' if reused else 'rebuilt', 'width': width, 'height': height,
             'warnings': warnings, 'inputs': [{'path': str(p), 'sha256': digest} for p, digest in zip(watched, expected) if digest is not None],

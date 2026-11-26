@@ -352,7 +352,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
                             preserve_clip(source, target_root / source.relative_to(source_root))
                         publication.add(source, target_root / source.relative_to(source_root))
         from .asset_identity import verify_project_identities, verify_published_identities
-        identities = verify_project_identities(publication.files, assets)
+        identities = verify_project_identities(publication.files, assets, removed=publication.removals)
         if progress: progress('发布到最终目录，并检查最终资源引用')
         report['stages']['publication'] = 'running'
 

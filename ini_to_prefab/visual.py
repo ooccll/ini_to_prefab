@@ -13,6 +13,7 @@ from .atlas import publish_atlas, asset_file, SUFFIXES
 from .default_paths import (DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_FONT_ROOT, texture_root_for_atlas,
                             resource_root_for_atlas, image_root_for_atlas)
 from .workspace import filesystem_path
+from .icon_single_image import is_single_icon
 
 
 BACKGROUND_BLUR_TYPES = {16, 17, 18, 19}
@@ -283,7 +284,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         relative = Path(re.sub(r'^ui[/\\]image[/\\]', '', raw, flags=re.I).replace('\\', '/')).with_suffix('')
         if relative.anchor or '..' in relative.parts:
             raise ValueError(f'Image path escapes its output directory: {raw}')
-        single = source.suffix.lower() in IMAGE_EXTENSIONS
+        single = source.suffix.lower() in IMAGE_EXTENSIONS or is_single_icon(source)
         subdir = image_root_for_atlas(atlas_asset_subdir, relative, single=single)
         existing = destinations[subdir] / relative if atlas_destination else None
         cache = cache_file(state_root, existing) if existing else None
@@ -292,7 +293,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             _missing_source(manifest, publication, source, uses, single, source_details)
             continue
         sources.append((uses, source, relative, existing, cache, source_details))
-        if source.suffix.casefold() == '.uitex':
+        if source.suffix.casefold() == '.uitex' and not single:
             has_atlas_source = True
 
     game_publication = None
@@ -330,7 +331,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     checkbox_defaults = manifest.get('hdCapabilities', {}).get('toggleImages', False)
     for uses, source, relative, existing, cache, source_details in sources:
         raw = uses[0][1]['Image']
-        single = source.suffix.casefold() in IMAGE_EXTENSIONS
+        single = source.suffix.casefold() in IMAGE_EXTENSIONS or is_single_icon(source)
         subdir = image_root_for_atlas(atlas_asset_subdir, relative, single=single)
         dest = assets_root / subdir / relative
         if single:

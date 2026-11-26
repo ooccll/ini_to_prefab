@@ -18,6 +18,7 @@ from .batch_single_image import build_image
 from .default_paths import (DEFAULT_ATLAS_ROOT, texture_root_for_atlas,
                             resource_root_for_atlas, image_root_for_atlas, ISOLATED_RESOURCE_DIRECTORIES)
 from .publication import Publication, digest, filename_on_disk
+from .icon_single_image import is_single_icon, OBSOLETE_SUFFIXES, remove_icon_companions
 from .toolkit import read_json
 from .workspace import filesystem_path, safe_remove_task
 
@@ -134,7 +135,8 @@ def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[s
     work = work_root / key
     with AtlasMutex(existing):
         if work.exists():
-            _recover(work, [asset_file(existing, suffix) for suffix in SUFFIXES], slice_directory)
+            recovery_suffixes = (*SUFFIXES, *OBSOLETE_SUFFIXES) if is_single_icon(source) else SUFFIXES
+            _recover(work, [asset_file(existing, suffix) for suffix in recovery_suffixes], slice_directory)
             safe_remove_task(work, work_root)
         work.mkdir(parents=True)
         try:
@@ -166,12 +168,18 @@ def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[s
                     publication.add_lock(target)
                     publication.add(cut, target, preserve_filename=True)
             else:
-                for suffix in ('.plist', '.plist.meta'):
-                    if publication.watch(asset_file(existing, suffix)) is not None:
+                icon = is_single_icon(source)
+                for suffix in (OBSOLETE_SUFFIXES if icon else ('.plist', '.plist.meta')):
+                    old = publication.watch(asset_file(existing, suffix))
+                    if old is not None and not icon:
                         raise ValueError(f'已有同名图集，无法写入单图：{existing}')
                 if source.suffix.casefold() == '.tga':
                     publication.watch(source.with_suffix('.cfg'))
-                staged = build_image(source, work, existing, warn=progress)
+                staged = build_image(source, work, existing, warn=progress, publication=publication)
+                if staged is None:
+                    return False
+                if icon:
+                    remove_icon_companions(publication, existing)
             for path, suffix in zip(targets, suffixes):
                 publication.add(asset_file(staged, suffix), path)
             validate = check_texture_links if slice_directory is not None else single_image.validate
@@ -231,7 +239,8 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
     protected = {p.resolve() for p in inputs} | companions
     protected_pngs = protected | {asset_file(target, '.png').resolve() for target in by_target}
     atlas_count = len(sheets)
-    progress(f'找到 {atlas_count} 个 UITex 图集、{len(inputs) - atlas_count} 张独立图片。')
+    icons = sum(is_single_icon(path) for path in inputs)
+    progress(f'找到 {atlas_count} 个 UITex（其中 {icons} 个 icon 转单图）、{len(inputs) - atlas_count} 张独立图片。')
     for index, (path, parent, existing) in enumerate(planned, 1):
         relative = path.relative_to(root)
         label = f'[{index}/{len(inputs)}] {relative}'
@@ -242,8 +251,8 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
                 raise ValueError(f'输出文件名冲突：{names} → {existing}.png')
             if not existing.is_relative_to(parent):
                 raise ValueError(f'输出目录链接指向所选目录之外：{existing}')
-            atlas = path.suffix.casefold() == '.uitex'
-            suffixes = SUFFIXES if atlas else single_image.SUFFIXES
+            atlas = path.suffix.casefold() == '.uitex' and not is_single_icon(path)
+            suffixes = (*SUFFIXES, *OBSOLETE_SUFFIXES) if is_single_icon(path) else SUFFIXES if atlas else single_image.SUFFIXES
             if any(asset_file(existing, s).is_symlink() for s in suffixes):
                 raise ValueError(f'输出文件指向符号链接：{existing}')
             png = asset_file(existing, '.png').resolve()
