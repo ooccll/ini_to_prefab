@@ -316,10 +316,11 @@ def _source_uitex(client_root: Path, image: str) -> Path:
 
 def _atlas_base(options: ConversionOptions, image: str) -> Path:
     from .single_image import IMAGE_EXTENSIONS
+    from .default_paths import image_root_for_atlas
     relative = _image_relative_path(image)
-    root = options.atlas_root
-    if relative.suffix.casefold() in IMAGE_EXTENSIONS:
-        root = options.texture_root or texture_root_for_atlas(root)
+    root = image_root_for_atlas(options.atlas_root, relative,
+                                single=relative.suffix.casefold() in IMAGE_EXTENSIONS,
+                                texture_root=options.texture_root)
     return root / relative.with_suffix("")
 
 

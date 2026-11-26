@@ -15,7 +15,8 @@ from .atlas_publication import AtlasMutex
 from .batch_atlas_asset import build_atlas
 from .batch_atlas_packing import companion_texture
 from .batch_single_image import build_image
-from .default_paths import DEFAULT_ATLAS_ROOT, texture_root_for_atlas
+from .default_paths import (DEFAULT_ATLAS_ROOT, texture_root_for_atlas,
+                            resource_root_for_atlas, image_root_for_atlas)
 from .publication import Publication, digest, filename_on_disk
 from .toolkit import read_json
 from .workspace import filesystem_path, safe_remove_task
@@ -40,6 +41,11 @@ def texture_destination_for(atlas_destination: Path) -> Path:
         return atlas / 'Texture'
     relative = atlas.relative_to(directory.parent)
     return directory.parent / texture_root_for_atlas(relative)
+
+
+def icon_destination_for(atlas_destination: Path) -> Path | None:
+    resource = resource_root_for_atlas(Path(atlas_destination).expanduser().absolute())
+    return resource / 'icon' if resource is not None else None
 
 
 def slice_destination_for(atlas_destination: Path) -> Path:
@@ -186,9 +192,12 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
     destination = selected.resolve()
     texture = texture_destination_for(selected).resolve()
     slices = slice_destination_for(selected).resolve()
+    icon = icon_destination_for(selected)
+    icon = icon.resolve() if icon is not None else None
+    outputs = {destination, texture, slices} | ({icon} if icon is not None else set())
     if not source.is_dir():
         raise ValueError(f'找不到源目录：{source}')
-    for directory in {destination, texture, slices}:
+    for directory in outputs:
         if directory.exists() and not directory.is_dir():
             raise ValueError(f'输出路径不是目录：{directory}')
     root = source
@@ -196,9 +205,14 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
     if atlas_directory and atlas_directory.name.casefold() == 'uiatlas':
         root = next((p for p in (source, *source.parents)
                      if p.name.casefold() == 'image' and p.parent.name.casefold() == 'ui'), source)
-    inputs, companions = _scan(source, {destination, texture, slices})
+        if root == source:
+            icon_source = next((p for p in (source, *source.parents) if p.name.casefold() == 'icon'), None)
+            if icon_source is not None:
+                root = icon_source.parent
+    inputs, companions = _scan(source, outputs)
     # An in-place atlas from an earlier batch can appear in the source scan as a PNG.
-    sheets = {destination / path.relative_to(root).with_suffix('.png') for path in inputs
+    sheets = {image_root_for_atlas(selected, path.relative_to(root)).resolve()
+              / path.relative_to(root).with_suffix('.png') for path in inputs
               if path.suffix.casefold() == '.uitex'}
     inputs = [path for path in inputs if path not in sheets or not path.with_suffix('.plist').is_file()]
     if not inputs:
@@ -208,8 +222,9 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
     by_target: dict[Path, list[Path]] = {}
     planned = []
     for path in inputs:
-        parent = destination if path.suffix.casefold() == '.uitex' else texture
         relative = path.relative_to(root)
+        parent = image_root_for_atlas(selected, relative, single=path.suffix.casefold() != '.uitex',
+                                      texture_root=texture).resolve()
         target = (parent / relative.parent).resolve() / relative.stem
         planned.append((path, parent, target))
         by_target.setdefault(target, []).append(path)

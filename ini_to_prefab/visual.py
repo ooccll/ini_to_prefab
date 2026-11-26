@@ -10,7 +10,8 @@ from pathlib import Path
 
 from .toolkit import call_json,read_json,sha256,tool,write_json
 from .atlas import publish_atlas, asset_file, SUFFIXES
-from .default_paths import DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_FONT_ROOT, texture_root_for_atlas
+from .default_paths import (DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_FONT_ROOT, texture_root_for_atlas,
+                            resource_root_for_atlas, image_root_for_atlas)
 from .workspace import filesystem_path
 
 
@@ -38,6 +39,9 @@ def resource_directories(atlas_subdir: Path, destination: Path) -> dict[Path, Pa
         for _ in atlas_subdir.parts[1:]:
             atlas_root = atlas_root.parent
         destinations[texture_subdir] = atlas_root.parent / texture_subdir
+        resource_subdir = resource_root_for_atlas(atlas_subdir)
+        if resource_subdir is not None:
+            destinations[resource_subdir] = atlas_root.parent / resource_subdir
     return destinations
 
 
@@ -280,7 +284,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         if relative.anchor or '..' in relative.parts:
             raise ValueError(f'Image path escapes its output directory: {raw}')
         single = source.suffix.lower() in IMAGE_EXTENSIONS
-        subdir = texture_subdir if single else atlas_asset_subdir
+        subdir = image_root_for_atlas(atlas_asset_subdir, relative, single=single)
         existing = destinations[subdir] / relative if atlas_destination else None
         cache = cache_file(state_root, existing) if existing else None
         source_details = inspect_image_source(source, cache)
@@ -327,7 +331,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     for uses, source, relative, existing, cache, source_details in sources:
         raw = uses[0][1]['Image']
         single = source.suffix.casefold() in IMAGE_EXTENSIONS
-        subdir = texture_subdir if single else atlas_asset_subdir
+        subdir = image_root_for_atlas(atlas_asset_subdir, relative, single=single)
         dest = assets_root / subdir / relative
         if single:
             record = prepare_image(source, dest, client, work_root or assets_root.parent,
@@ -342,7 +346,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             manifest['cacheSummary']['metadataRefreshed'] += int(record['metadataRefreshed'])
             prepare_folders(dest)
             continue
-        base = atlas_root / relative
+        base = image_root_for_atlas(atlas_root, relative) / relative
         cut_directory = assets_root.parent / atlas_asset_subdir / relative
         final_cuts = target_project / atlas_asset_subdir / relative
         if publication:

@@ -4,6 +4,10 @@
 
 默认将图集写入 `M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas`，图集散图写入 `M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/UIAtlas`，独立图片写入 `JX3Native/ui/Texture`。HD 工程通过 `project_hd/assets/UIAtlas` 和 `project_hd/assets/Texture` 导入打包图集和独立图片。若源目录在客户端的 `ui/Image` 下，工具按 `ui/Image` 保留源层级和图素名前缀。例如只选择 `ui/Image/Login`，输出仍包含 `Login/`。其他素材以及旧工程和普通导出目录按所选源目录保留层级。
 
+使用 `UIAtlas` 布局时，源目录中 `icon/` 下的图集和独立图片统一写入同级 `Resource/icon/`，默认位置为 `M:/jx3ue/JX3Client/JX3Native/ui/Resource/icon`。单独选择 `icon` 或其子目录也保留 `icon/` 层级及原图素名前缀。已移入该位置的资源可直接继续更新，按原帧号保留可匹配的 UUID 和九宫格设置。图集散图仍写入 `project_hd/UIAtlas/icon/`，其他图集、普通图片和旧 `UIAtlas2` 布局沿用原规则。
+
+Prefab 转换同步从 `Resource/icon` 查找并发布 icon 资源。Creator 工程需要将 `assets/Resource` 链接到 `JX3Native/ui/Resource` 才能导入这些资源；游戏图素索引配置也需要扫描 `Resource`。独立 icon 图片会输出 PNG 和 META；当前目标导出器仅将 `Texture` 前缀识别为独立图片，放在 `Resource/icon` 的独立图片用于游戏导出前需确认目标导出器支持，UITex 图集不受此限制。
+
 以 `client/ui/Image` 为素材源目录时，默认输出如下。
 
 | 源文件 | 输出位置和内容 |

@@ -19,18 +19,20 @@ def run_gui() -> None:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
-    from ini_to_prefab.atlas_batch import convert_directory, slice_destination_for, texture_destination_for
+    from ini_to_prefab.atlas_batch import (convert_directory, slice_destination_for,
+                                          texture_destination_for, icon_destination_for)
 
     class App(tk.Tk):
         def __init__(self):
             super().__init__()
             self.title('Cocos 图集和独立图片批量转换')
-            self.geometry('760x500')
+            self.geometry('760x540')
             self.minsize(580, 380)
             self.source = tk.StringVar()
             self.destination = tk.StringVar(value=DEFAULT_ATLAS_ROOT.as_posix())
             self.slices = tk.StringVar()
             self.texture = tk.StringVar()
+            self.icon = tk.StringVar()
             self.status = tk.StringVar(value='选择素材源目录，工具会递归查找 UITex 和独立图片。')
             self.events = Queue()
             self.running = False
@@ -44,7 +46,7 @@ def run_gui() -> None:
             main = ttk.Frame(self, padding=14)
             main.pack(fill='both', expand=True)
             main.columnconfigure(1, weight=1)
-            main.rowconfigure(6, weight=1)
+            main.rowconfigure(7, weight=1)
 
             fields = [
                 ('素材源目录', self.source),
@@ -60,41 +62,45 @@ def run_gui() -> None:
             self.inputs[0].focus_set()
 
             for row, (label, variable) in enumerate([('图集散图目录', self.slices),
-                                                    ('独立图片输出目录', self.texture)], start=2):
+                                                    ('独立图片输出目录', self.texture),
+                                                    ('icon 资源输出目录', self.icon)], start=2):
                 ttk.Label(main, text=label).grid(row=row, column=0, sticky='w', padx=(0, 10), pady=4)
                 ttk.Entry(main, textvariable=variable, state='readonly').grid(row=row, column=1, sticky='ew', pady=4)
 
             actions = ttk.Frame(main)
-            actions.grid(row=4, column=0, columnspan=3, sticky='e', pady=10)
+            actions.grid(row=5, column=0, columnspan=3, sticky='e', pady=10)
             self.output_buttons = []
             for label, variable in [('打开图集目录', self.destination), ('打开散图目录', self.slices),
-                                    ('打开图片目录', self.texture)]:
+                                    ('打开图片目录', self.texture), ('打开 icon 目录', self.icon)]:
                 button = ttk.Button(actions, text=label, state='disabled', command=lambda v=variable: self.open_output(v.get()))
                 button.pack(side='left', padx=(0, 8))
                 self.output_buttons.append((button, variable))
             self.run_button = ttk.Button(actions, text='开始转换', command=self.start)
             self.run_button.pack(side='left')
             self.progress = ttk.Progressbar(main, mode='indeterminate')
-            self.progress.grid(row=5, column=0, columnspan=3, sticky='ew')
+            self.progress.grid(row=6, column=0, columnspan=3, sticky='ew')
 
             log_frame = ttk.Frame(main)
-            log_frame.grid(row=6, column=0, columnspan=3, sticky='nsew', pady=10)
+            log_frame.grid(row=7, column=0, columnspan=3, sticky='nsew', pady=10)
             self.log = tk.Text(log_frame, wrap='word', state='disabled')
             scrollbar = ttk.Scrollbar(log_frame, command=self.log.yview)
             self.log.configure(yscrollcommand=scrollbar.set)
             scrollbar.pack(side='right', fill='y')
             self.log.pack(side='left', fill='both', expand=True)
-            ttk.Label(main, textvariable=self.status).grid(row=7, column=0, columnspan=3, sticky='w')
+            ttk.Label(main, textvariable=self.status).grid(row=8, column=0, columnspan=3, sticky='w')
 
         def update_output_destinations(self, *_):
             value = self.destination.get().strip()
             try:
                 texture = texture_destination_for(Path(value)).as_posix() if value else ''
                 slices = slice_destination_for(Path(value)).as_posix() if value else ''
+                icon = icon_destination_for(Path(value)) if value else None
+                icon = icon.as_posix() if icon is not None else '沿用图集和独立图片目录'
             except (OSError, RuntimeError, ValueError):
-                texture = slices = ''
+                texture = slices = icon = ''
             self.texture.set(texture)
             self.slices.set(slices)
+            self.icon.set(icon)
             for button, _ in self.output_buttons:
                 button.configure(state='disabled')
 
@@ -122,7 +128,7 @@ def run_gui() -> None:
                 widget.configure(state='disabled')
             self.status.set('正在转换…')
             self.write_log(f'源目录 {source}\n图集输出 {destination}\n图集散图 {self.slices.get()}\n'
-                           f'独立图片输出 {self.texture.get()}', clear=True)
+                           f'独立图片输出 {self.texture.get()}\nicon 资源输出 {self.icon.get()}', clear=True)
             self.progress.start()
 
             def worker():
