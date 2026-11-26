@@ -309,11 +309,10 @@ def embedded_frame(name: str, sub: dict, image_type: int) -> dict:
 
 
 def asset_meta(old: dict, kind: str = 'json') -> dict:
-    if kind not in {'json', 'ktx'}:
+    if kind != 'json':
         raise ValueError(f'Unknown atlas asset kind: {kind}')
     meta = _fields(_identity(old, reset=True), (*_BASE_FIELDS, 'subMetas'))
-    meta.update(ver='1.0.2' if kind == 'json' else '1.0.3',
-                importer='json' if kind == 'json' else 'asset')
+    meta.update(ver='1.0.2', importer='json')
     meta.setdefault('subMetas', {})
     if not isinstance(meta['subMetas'], dict):
         raise ValueError('Asset subMetas must be an object')

@@ -58,7 +58,7 @@ def test_small_target_warning_uses_shared_nine_slice_borders():
 def test_cache_publication_unions_axes_keeps_identity_and_rolls_back(cached_atlas, tmp_path, monkeypatch):
     _, _, _, atlas_root, base, _, cache, fingerprint = cached_atlas
     original = read_json(asset_file(base, '.plist.meta'))['subMetas']['legacy_0000.png']['uuid']
-    packed = {s: sha256(asset_file(base, s)) for s in ('.png', '.ktx')}
+    packed = {s: sha256(asset_file(base, s)) for s in ('.png',)}
     for index, (mode, expected) in enumerate([(11, [4, 4, 0, 0]), (12, [4, 4, 4, 4]), (11, [4, 4, 4, 4]), (0, [4, 4, 4, 4])]):
         work = tmp_path / f'round{index}'
         publication = Publication(work, tmp_path / 'journals', [atlas_root])

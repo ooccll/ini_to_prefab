@@ -118,7 +118,7 @@ def prepare_transparent_page_frame(hd, manifest, section_sets):
     staged = Path(manifest['assetsRoot']) / TRANSPARENT_ATLAS if manifest.get('assetsRoot') else base
     if staged != base and staged.with_suffix('.plist').exists():
         return
-    suffixes = ('.plist', '.plist.meta', '.png', '.png.meta', '.json', '.ktx')
+    suffixes = ('.plist', '.plist.meta', '.png', '.png.meta', '.json')
     paths = {suffix: base.with_suffix(suffix) for suffix in suffixes}
     if not all(path.is_file() for path in paths.values()):
         return

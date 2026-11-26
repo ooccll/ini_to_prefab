@@ -93,6 +93,12 @@ def test_official_atlas_sparse_frames_animations_and_slices(installed, tmp_path)
                                   'Group': '0', 'ImageType': '11'}}, report)
     assert not report['warnings'], report
     base = options.atlas_root / 'Panel/Frames'
+    assert not list((tmp_path / 'work').rglob('*.ktx'))
+    assert not asset_file(base, '.ktx').exists()
+    assert not asset_file(base, '.ktx.meta').exists()
+    fingerprint = official.tool_fingerprint(installed, True)
+    assert fingerprint['arguments'] == ['--keep-slices']
+    assert not any('astcenc' in path.casefold() for path in fingerprint['tools'])
     meta = check_texture_links(base)
     assert set(meta['subMetas']) == {'Panel_Frames_0.png', 'Panel_Frames_2.png'}
     entries = read_json(asset_file(base, '.json'))
@@ -251,7 +257,7 @@ def test_visual_single_has_no_atlas_index_and_references_shared_slices(installed
     assert {p: p.read_bytes() for p in before} == before
 
 
-@pytest.mark.parametrize('artifact', ['.ktx', '.json', '.plist'])
+@pytest.mark.parametrize('artifact', ['.json', '.plist'])
 def test_converter_zero_exit_with_incomplete_outputs_is_rejected(installed, tmp_path, monkeypatch, artifact):
     source = make_uitex(installed)
     original = official.run_converter

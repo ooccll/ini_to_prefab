@@ -401,7 +401,6 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         can_reuse = bool(existing and fingerprint and reusable(existing, cache, fingerprint))
         if existing:
             base = existing if can_reuse else assets_root.parent / 'uncached' / relative
-        prepared_ktx = asset_file(base, '.ktx') if can_reuse else None
         prepared_entries = read_json(asset_file(base, '.json')) if asset_file(base, '.json').is_file() else None
         paths = [asset_file(base, suffix) for suffix in ('.png', '.png.meta', '.plist', '.plist.meta')]
         refresh_metadata = bool(can_reuse and not metadata_reusable(existing, cache))
@@ -425,7 +424,6 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             candidate = [asset_file(generated, suffix) for suffix in ('.png', '.png.meta', '.plist', '.plist.meta')]
             if all(path.is_file() for path in candidate):
                 paths = candidate
-                prepared_ktx = asset_file(generated, '.ktx')
                 prepared_entries = read_json(asset_file(generated, '.json'))
                 cuts = [Path(p) for entry in resource_report['resources'] for p in entry.get('sourceFrames', [])] or None
             else:
@@ -484,13 +482,13 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             plist, texture, meta = preserve_atlas(existing, plist, texture, meta, identity_store=identities,
                                                  empty_frames=empty_frames, entries=prepared_entries)
         apply_atlas_slices(meta, mapping, slice_requirements(uses, groups, checkbox_defaults=checkbox_defaults))
-        auxiliary = {kind: identities.read(asset_file(existing, '.' + kind)) for kind in ('json', 'ktx')} if existing else None
-        outputs = publish_atlas(paths[0], plist, texture, meta, dest, client, prepared_ktx=prepared_ktx,
+        auxiliary = {'json': identities.read(asset_file(existing, '.json'))} if existing else None
+        outputs = publish_atlas(paths[0], plist, texture, meta, dest, client,
                                 work_root=work_root, asset_metas=auxiliary,
                                 existing_json=asset_file(existing, '.json') if existing else None,
                                 prepared_entries=prepared_entries if prepared_entries and any(e.get('name') == 'animates' for e in prepared_entries) else None)
         identity_base = existing or dest
-        for suffix in ('.png', '.plist', '.json', '.ktx'):
+        for suffix in ('.png', '.plist', '.json'):
             identities.remember(asset_file(identity_base, suffix), read_json(asset_file(dest, suffix + '.meta')))
         prepare_folders(dest)
         if existing:

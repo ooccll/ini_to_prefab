@@ -65,7 +65,8 @@ def test_pack_preserves_frame_ids_and_rgba_pixels_with_reused_rectangles(tmp_pat
     x, y = first['rect']['x'], first['rect']['y']
     with Image.open(result['base'].with_suffix('.png')) as sheet:
         assert sheet.crop((x, y, x + 2, y + 2)).tobytes() == expected_pixels
-        packing.validate_ktx(result['base'].with_suffix('.ktx'), *sheet.size)
+        assert not result['base'].with_suffix('.ktx').exists()
+        assert not result['base'].with_suffix('.ktx.meta').exists()
     assert [cut.name for cut in result['cuts']] == [first['name'], second['name']]
     for cut in result['cuts']:
         with Image.open(cut) as frame:

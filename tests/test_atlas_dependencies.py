@@ -125,16 +125,9 @@ def test_standalone_visual_preparation_removes_legacy_slice_aliases(
     write_json(asset_file(base, '.plist.meta'), old_meta)
     before = {suffix: asset_file(base, suffix).read_bytes() for suffix in SUFFIXES}
     monkeypatch.setattr(toolkit, 'read_ini', lambda path: {})
-    monkeypatch.setattr(atlas, 'encoder_for', lambda _: Path('fake-astc.exe'))
-    encodes = []
-
-    def encode(command, **kwargs):
-        assert command == ['fake-astc.exe', '-cl', 'input.png', 'output.ktx', '6x6', '-exhaustive']
-        encodes.append(command)
-        shutil.copy2(tmp_path / 'input.ktx', Path(kwargs['cwd']) / 'output.ktx')
-        return subprocess.CompletedProcess(command, 0, stdout=b'', stderr=b'')
-
-    monkeypatch.setattr(atlas.subprocess, 'run', encode)
+    def forbidden(*args, **kwargs):
+        raise AssertionError('Preparing an existing atlas must not launch an encoder')
+    monkeypatch.setattr(atlas.subprocess, 'run', forbidden)
     sections, nodes = {}, {}
     for label, image_type in [('ExistingSlice', 10), ('NewSlice', 11)]:
         sections[label] = {'._WndType': 'Image', 'Image': raw, 'Frame': '0', 'ImageType': str(image_type)}
@@ -142,7 +135,7 @@ def test_standalone_visual_preparation_removes_legacy_slice_aliases(
     manifest = visual.prepare_visual_assets([{'sections': sections, 'visual': {'nodes': nodes}}],
         client, atlas_root, tmp_path / 'standalone' / 'project' / 'assets',
         state_root=state, work_root=tmp_path / 'work', project_root=tmp_path / 'creator-project')
-    assert not manifest['unknowns'] and len(encodes) == 1
+    assert not manifest['unknowns']
     dest = Path(manifest['atlasAssetRoot']) / 'Common' / 'Test'
     prepared = check_texture_links(dest)
     assert set(prepared['subMetas']) == {'legacy_0000.png'}

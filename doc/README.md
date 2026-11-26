@@ -48,7 +48,7 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/a
 
 兼容原独立结果包模式：显式传入 `--out-root <尚不存在的目录>`，保留完整中间报告与对照图，不发布最终目录。该参数不能与 `--prefab-root` / `--atlas-output-root` 同用；此模式的 `--atlas-root`、`--imported-font-root` 指定复用来源。
 
-运行环境包括 Python 3.12+、Pillow、NumPy，完整项目内的 EXE 和工具清单，源客户端关联 Creator 工程的 TexturePacker、ASTC 编码器，以及目标 Creator 工程的 SpriteNameToFile 索引工具。
+运行环境包括 Python 3.12+、Pillow、NumPy，完整项目内的 EXE 和工具清单，源客户端关联 Creator 工程的 TexturePacker，以及目标 Creator 工程的 SpriteNameToFile 索引工具。
 
 ## 分阶段执行
 
@@ -128,7 +128,7 @@ python -m pytest -q
 
 content 比较对齐可见内容，不判断原位置；canvas 比较必须明确双方坐标原点。空白样本单独标记，结构校验和静态 PNG 不代表 Lua 运行通过。
 
-UITex 通过正式工具生成 PNG、PLIST、含 `animates` 的游戏 JSON、ASTC 6×6 KTX，本工具补充四份 `.meta`。独立 TGA 通过正式工具按同名 CFG 的 PreSize 缩放还原尺寸，仅输出 PNG 和 `.meta`；无 CFG 时使用 TGA 实际尺寸，工具回退警告记录到报告。PNG 直接使用，其余已支持普通图片转独立 PNG。单图 SpriteFrame 覆盖最终整图，`_atlas` 为空。发布前校验产物完整性和资源引用，失败不发布部分结果。
+UITex 通过正式工具生成 PNG、PLIST、含 `animates` 的游戏 JSON，本工具补充三份 `.meta`；不生成或要求 `.ktx`、`.ktx.meta`。独立 TGA 通过正式工具按同名 CFG 的 PreSize 缩放还原尺寸，仅输出 PNG 和 `.meta`；无 CFG 时使用 TGA 实际尺寸，工具回退警告记录到报告。PNG 直接使用，其余已支持普通图片转独立 PNG。单图 SpriteFrame 覆盖最终整图，`_atlas` 为空。发布前校验产物完整性和资源引用，失败不发布部分结果。
 
 PLIST 的 `textureFileName` / `realTextureFileName` 必须指向最终 PNG 文件名，图集及所有 SpriteFrame 的 `rawTextureUuid` 必须匹配 `.png.meta`。`prepare-visual` 在暂存副本校验和修复关联并保留 UUID；`plan` 拒绝引用纹理关联损坏的帧。图片能预览不能替代此项检查。图集的 8 个文件、单图的 2 个文件分别参与计划哈希校验。
 

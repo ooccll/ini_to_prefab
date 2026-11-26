@@ -20,7 +20,7 @@ Prefab 转换的资源路径同步按上述隔离规则定位。`Resource` 是�
 
 | 源文件 | 输出位置和内容 |
 | --- | --- |
-| `ChatPanel/EditBox.UITex` 和配套 TGA | 打包图集写入 `JX3Native/ui/UIAtlas/ChatPanel/EditBox.*`，包括 PNG、PLIST、JSON、KTX 和四份配套 META。每个有效帧写入 `project_hd/UIAtlas/ChatPanel/EditBox/`，PNG 文件名与 PLIST 中的帧名一致。 |
+| `ChatPanel/EditBox.UITex` 和配套 TGA | 打包图集写入 `JX3Native/ui/UIAtlas/ChatPanel/EditBox.*`，包括 PNG、PLIST、JSON 和三份配套 META。每个有效帧写入 `project_hd/UIAtlas/ChatPanel/EditBox/`，PNG 文件名与 PLIST 中的帧名一致。 |
 | `Login/Logo.tga` | `Texture/Login/Logo.png` 和 `Texture/Login/Logo.png.meta`。有同名 CFG 时读取 `[PreSize]` 尺寸。 |
 | 独立 PNG、JPG、JPEG、BMP | 同一 `Texture` 目录规则，输出 PNG 和 PNG META。 |
 
@@ -40,7 +40,7 @@ Prefab 转换的资源路径同步按上述隔离规则定位。`Resource` 是�
 ## 转换细节
 
 - 只有一帧的 UITex 也按图集输出。工具识别同名 TGA 以及 UITex 文件头实际指定的底图，避免把配套图片重复输出到 `Texture`。同名 GBK TXT 可提供图素名。
-- 每份 UITex 导出单页，最大 2048 × 2048。独立版用 MaxRects 排图，PNG 中帧的位置可能与原 INI 工具的 TexturePacker 结果不同。PLIST 和 JSON 记录新位置，JSON 的 `frame` 和 `animates` 保留原帧号和动画。KTX 使用线性 ASTC 6×6。
+- 每份 UITex 导出单页，最大 2048 × 2048。独立版用 MaxRects 排图，PNG 中帧的位置可能与原 INI 工具的 TexturePacker 结果不同。PLIST 和 JSON 记录新位置，JSON 的 `frame` 和 `animates` 保留原帧号和动画。不生成 `.ktx`、`.ktx.meta`，也不再调用或打包 ASTC 编码器。
 - 散图从配套 TGA 裁出，保留每帧的尺寸和 RGBA 像素，跳过空帧。散图和打包文件一起发布，单个图集发布失败会回滚。重复转换会更新当前帧名对应的 PNG，保留目录中的其他文件。
 - 已有散图仅大小写不同时，覆盖后使用本次生成的文件名。若同一图集的两个有效帧仅大小写不同，或有效帧的图素名含 Windows 非法字符，该图集会按原名报错并保留原有产物。完全同名的帧沿用追加帧号的规则。
 - 再次输出到同一目录时，按原帧号保留可以匹配的 SpriteFrame UUID 以及已有九宫格设置。单个图集失败会显示文件名和原因，并继续转换其他图集。全部为空帧的图集会跳过，保留此前输出。
@@ -49,7 +49,7 @@ Prefab 转换的资源路径同步按上述隔离规则定位。`Resource` 是�
 
 ## 从源码运行或构建
 
-在项目根目录使用 Windows 64 位 Python 3.12+。源码入口使用 Pillow、pypinyin、rectpack 和包内的两个原生程序。
+在项目根目录使用 Windows 64 位 Python 3.12+。源码入口使用 Pillow、pypinyin、rectpack 和包内的 MergeTgaCli 原生程序。
 
 ```powershell
 python -m pip install pillow pypinyin rectpack

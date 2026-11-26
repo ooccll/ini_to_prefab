@@ -19,7 +19,7 @@ from typing import Any
 from .toolkit import read_ini, read_json, write_json, sha256, verify_tools
 from .report_io import ReportStore, write_report
 from .visual import BACKGROUND_BLUR_TYPES, image_key
-from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, validate_ktx, png_size
+from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, png_size
 from .default_paths import (DEFAULT_ASSETS_ROOT, DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_ATLAS_ROOT,
                             LEGACY_ATLAS_ASSET_SUBDIR, texture_root_for_atlas)
 from .resource_identity import inspect_image_source
@@ -356,7 +356,6 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
                     validate_image(base)
                 else:
                     check_texture_links(base)
-                    validate_ktx(asset_file(base, ".ktx"), *png_size(asset_file(base, ".png")))
             except (OSError, ValueError, KeyError) as exc:
                 report["warnings"].append({"code": "atlas_bundle_invalid", "image": image, "error": str(exc)})
                 continue
@@ -386,7 +385,7 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
             publish_atlas(asset_file(staged, ".png"), plist_data,
                 read_json(asset_file(staged, ".png.meta")), read_json(asset_file(staged, ".plist.meta")),
                 base, options.client_root, work_root=options.work_root,
-                prepared_ktx=asset_file(staged, '.ktx'), prepared_entries=converted['entries'])
+                prepared_entries=converted['entries'])
             prepare_bundle_slices(base, uses)
             report["resources"].append({"image": image, "status": "generated", "target": str(base),
                                         "frames": len(frames), "sourceFrames": [str(p) for p in frames], "emptyFrames": empty})

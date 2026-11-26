@@ -9,7 +9,7 @@ import plistlib
 import subprocess
 import sys
 
-from .atlas import asset_file, frame_catalog, png_size, validate_ktx
+from .atlas import asset_file, frame_catalog, png_size
 from .toolkit import sha256
 from .workspace import scratch_directory, ascii_path, filesystem_path
 
@@ -28,14 +28,14 @@ def tool_fingerprint(client: Path, atlas: bool) -> dict:
     if atlas:
         dependencies += sorted((script.parent / 'lib').glob('*.py'))
         root = script.parents[2]
-        dependencies += [root / 'TexturePacker/bin/TexturePacker.exe', root / 'Astcenc/astcenc-avx2.exe']
+        dependencies += [root / 'TexturePacker/bin/TexturePacker.exe']
         packages += ['click', 'psutil', 'pypinyin']
     try:
         versions = {name: importlib.metadata.version(name) for name in packages}
     except importlib.metadata.PackageNotFoundError as exc:
         raise RuntimeError(f'正式资源转换缺少 Python 依赖: {exc.name}；请安装到 {sys.executable}') from exc
-    return {'backend': script.stem, 'version': 3 if atlas else 1, 'srcRoot': 'ui/Image',
-            'arguments': ['--keep-slices', '--astc'] if atlas else ['--overwrite'],
+    return {'backend': script.stem, 'version': 4 if atlas else 1, 'srcRoot': 'ui/Image',
+            'arguments': ['--keep-slices'] if atlas else ['--overwrite'],
             'python': sys.version, 'executable': str(Path(sys.executable).resolve()),
             'packages': versions,
             'tools': {str(p): sha256(p) for p in dependencies}}
@@ -56,7 +56,7 @@ def run_converter(source: Path, client: Path, work: Path | None, *, atlas: bool)
     with ascii_path(destination, force=os.name == 'nt') as short_destination:
         args = [sys.executable, '-B', str(script), '--input', str(source.resolve()),
                 '--src-root', str(root), '--dst-root', str(short_destination),
-                *(['--keep-slices', '--astc'] if atlas else ['--overwrite'])]
+                *(['--keep-slices'] if atlas else ['--overwrite'])]
         process = subprocess.Popen(args, cwd=script.parent, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    env=env, **flags)
         try:
@@ -97,7 +97,6 @@ def convert_atlas(source: Path, client: Path, work: Path | None, *, catalog=None
     if width > 2048 or height > 2048:
         raise ValueError(f'正式图集超过单页 2048 限制: {source}')
     validate_geometry(packed, width, height)
-    validate_ktx(asset_file(base, '.ktx'), width, height)
     entries = json.loads(asset_file(base, '.json').read_text(encoding='utf-8-sig'))
     validate_entries(entries, packed)
     mapping = frame_mapping(packed['frames'], entries, require_explicit=True)

@@ -1,19 +1,16 @@
 from __future__ import annotations
 
 import copy
-import ctypes
 import json
-import os
 import plistlib
 import shutil
 import struct
 import subprocess
-from contextlib import nullcontext
 from pathlib import Path
 
 from .toolkit import read_json
 
-SUFFIXES = (".png", ".png.meta", ".plist", ".plist.meta", ".json", ".json.meta", ".ktx", ".ktx.meta")
+SUFFIXES = (".png", ".png.meta", ".plist", ".plist.meta", ".json", ".json.meta")
 
 
 def asset_file(base: Path, suffix: str) -> Path:
@@ -174,40 +171,6 @@ def png_size(path: Path) -> tuple[int, int]:
     return size
 
 
-def validate_ktx(path: Path, width: int, height: int) -> None:
-    data = path.read_bytes()
-    if len(data) < 68 or data[:12] != b"\xabKTX 11\xbb\r\n\x1a\n":
-        raise ValueError(f"Invalid KTX: {path}")
-    fields = struct.unpack_from("<13I", data, 12)
-    endian, kind, type_size, fmt, internal, base, w, h, depth, arrays, faces, levels, extra = fields
-    if (endian, kind, type_size, fmt, internal, base, w, h, depth, arrays, faces, levels) != (
-        0x04030201, 0, 1, 0, 0x93B4, 0x1908, width, height, 0, 0, 1, 1
-    ):
-        raise ValueError(f"Expected linear ASTC 6x6 KTX ({width}x{height}): {path}")
-    start = 64 + extra
-    payload = ((width + 5) // 6) * ((height + 5) // 6) * 16
-    if start + 4 > len(data) or struct.unpack_from("<I", data, start)[0] != payload or start + 4 + payload > len(data):
-        raise ValueError(f"Incomplete KTX payload: {path}")
-
-
-def encoder_for(client: Path) -> Path:
-    root = client.parent / "tools/CocosCreator/project/Tools/Astcenc"
-    encoder = root / "astcenc-sse2.exe"
-    if os.name == "nt":
-        # Match the reference's AVX2, F16C and FMA3 checks, including OS state.
-        try:
-            from numpy._core._multiarray_umath import __cpu_features__ as features
-        except (ImportError, AttributeError):
-            features = {}
-        if ctypes.windll.kernel32.IsProcessorFeaturePresent(40) and all(features.get(key) for key in ('AVX2', 'F16C', 'FMA3')):
-            candidate = root / "astcenc-avx2.exe"
-            if candidate.is_file():
-                encoder = candidate
-    if not encoder.is_file():
-        raise FileNotFoundError(f"ASTC encoder not found: {encoder}")
-    return encoder
-
-
 def game_frames(meta: dict) -> list[dict]:
     from .creator_atlas import game_frames as export
     return export(meta)
@@ -247,12 +210,10 @@ def check_texture_links(base: Path) -> dict:
 
 
 def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Path,
-                  client: Path | None, *, prepared_ktx: Path | None = None, work_root: Path | None = None,
+                  client: Path | None, *, work_root: Path | None = None,
                   asset_metas: dict | None = None, existing_json: Path | None = None,
                   prepared_entries: list | None = None) -> list[Path]:
     """Stage and validate a complete bundle; never modify the source or overwrite targets."""
-    if prepared_ktx is None and client is None:
-        raise ValueError('需要已生成的 KTX 或客户端目录')
     targets = [asset_file(dest, suffix) for suffix in SUFFIXES]
     for target in targets:
         if target.exists():
@@ -263,56 +224,40 @@ def publish_atlas(png: Path, packed: dict, png_meta: dict, meta: dict, dest: Pat
     png_meta, meta = merge_metas(packed, width, height, png_meta, meta)
     for field in ("textureFileName", "realTextureFileName"):
         packed.setdefault("metadata", {})[field] = dest.name + ".png"
-    from .workspace import scratch_directory, ascii_path
+    from .workspace import scratch_directory
     scratch = scratch_directory(work_root, "atlas_")
-    with (ascii_path(scratch) if prepared_ktx is None else nullcontext(scratch)) as folder:
-        stage = Path(folder)
-        base = stage / dest.name
-        shutil.copy2(png, asset_file(base, ".png"))
-        write_meta(asset_file(base, ".png.meta"), png_meta)
-        asset_file(base, ".plist").write_text(plist_text(packed), encoding="utf-8", newline="")
-        write_meta(asset_file(base, ".plist.meta"), meta)
-        entries = game_frames(meta)
-        if prepared_entries is not None:
-            # Only official frame names/fields and the animation record survive.
-            originals = {entry['name']: entry for entry in prepared_entries if entry.get('name') != 'animates'}
-            # Geometry/animation/frame IDs remain official. The shared META owns
-            # the center rectangle, including changes on a packed cache hit.
-            entries = [dict(copy.deepcopy(originals[entry['name']]), centerRect=entry['centerRect'])
-                       if 'centerRect' in entry else copy.deepcopy(originals[entry['name']]) for entry in entries]
-            animations = [entry for entry in prepared_entries if entry.get('name') == 'animates']
-            if len(animations) != 1:
-                raise ValueError('Official atlas JSON must have one animates record')
-            entries.extend(copy.deepcopy(animations))
-        asset_file(base, ".json").write_text(game_json_text(entries, existing_json), encoding="utf-8", newline="")
-        ktx = asset_file(base, ".ktx")
-        if prepared_ktx is not None:
-            shutil.copy2(prepared_ktx, ktx)
-        else:
-            # astcenc receives only ASCII filenames, including for Chinese output paths.
-            work = stage / "encode"
-            work.mkdir()
-            shutil.copy2(png, work / "input.png")
-            proc = subprocess.run([str(encoder_for(client)), "-cl", "input.png", "output.ktx", "6x6", "-exhaustive"],
-                                  cwd=work, capture_output=True, timeout=600)
-            if proc.returncode:
-                raise RuntimeError(f"ASTC failed ({proc.returncode}): {proc.stderr.decode('utf-8', errors='replace')}")
-            shutil.copy2(work / "output.ktx", ktx)
-        validate_ktx(ktx, width, height)
-        for kind in ("json", "ktx"):
-            old_asset = (asset_metas or {}).get(kind, (asset_metas or {}).get("." + kind, {}))
-            write_meta(asset_file(base, "." + kind + ".meta"), asset_meta(old_asset, kind))
-        check_texture_links(base)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        created = []
-        try:
-            for suffix, target in zip(SUFFIXES, targets):
-                with target.open("xb") as output:
-                    created.append(target)
-                    with asset_file(base, suffix).open("rb") as source:
-                        shutil.copyfileobj(source, output)
-        except BaseException:
-            for target in created:
-                target.unlink()
-            raise
+    stage = scratch
+    base = stage / dest.name
+    shutil.copy2(png, asset_file(base, ".png"))
+    write_meta(asset_file(base, ".png.meta"), png_meta)
+    asset_file(base, ".plist").write_text(plist_text(packed), encoding="utf-8", newline="")
+    write_meta(asset_file(base, ".plist.meta"), meta)
+    entries = game_frames(meta)
+    if prepared_entries is not None:
+        # Only official frame names/fields and the animation record survive.
+        originals = {entry['name']: entry for entry in prepared_entries if entry.get('name') != 'animates'}
+        # Geometry/animation/frame IDs remain official. The shared META owns
+        # the center rectangle, including changes on a packed cache hit.
+        entries = [dict(copy.deepcopy(originals[entry['name']]), centerRect=entry['centerRect'])
+                   if 'centerRect' in entry else copy.deepcopy(originals[entry['name']]) for entry in entries]
+        animations = [entry for entry in prepared_entries if entry.get('name') == 'animates']
+        if len(animations) != 1:
+            raise ValueError('Official atlas JSON must have one animates record')
+        entries.extend(copy.deepcopy(animations))
+    asset_file(base, ".json").write_text(game_json_text(entries, existing_json), encoding="utf-8", newline="")
+    old_asset = (asset_metas or {}).get('json', (asset_metas or {}).get('.json', {}))
+    write_meta(asset_file(base, '.json.meta'), asset_meta(old_asset))
+    check_texture_links(base)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    created = []
+    try:
+        for suffix, target in zip(SUFFIXES, targets):
+            with target.open("xb") as output:
+                created.append(target)
+                with asset_file(base, suffix).open("rb") as source:
+                    shutil.copyfileobj(source, output)
+    except BaseException:
+        for target in created:
+            target.unlink()
+        raise
     return targets

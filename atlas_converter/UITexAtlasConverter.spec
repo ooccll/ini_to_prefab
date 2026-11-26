@@ -21,7 +21,7 @@ for package in ('pillow', 'pypinyin', 'pyinstaller'):
 analysis = Analysis(
     [str(root / 'ini_to_prefab/atlas_batch_ui.py')],
     pathex=[str(root)],
-    binaries=[(str(native / name), native_dest) for name in ('MergeTgaCli.exe', 'astcenc-sse2.exe')],
+    binaries=[(str(native / 'MergeTgaCli.exe'), native_dest)],
     datas=data,
     excludes=['numpy', 'pytest', 'matplotlib', 'scipy', 'IPython'],
 )

@@ -138,7 +138,7 @@ def test_game_json_matches_reference_number_notation_and_existing_indentation(tm
 
 
 def test_asset_and_folder_metas_keep_valid_ids_and_creator_fields_only():
-    for kind, version, importer in [('json', '1.0.2', 'json'), ('ktx', '1.0.3', 'asset')]:
+    for kind, version, importer in [('json', '1.0.2', 'json')]:
         meta = asset_meta({'uuid': 'old', 'custom': True}, kind)
         assert meta == {'uuid': 'old', 'ver': version, 'importer': importer, 'subMetas': {}}
     folder = folder_meta({'uuid': 'folder', 'isBundle': True, 'bundleName': 'ui', 'custom': 1})

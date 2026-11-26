@@ -23,7 +23,6 @@ def fake_backend(monkeypatch, source, base, packed, cut_name='frame_0000.png'):
         folder.mkdir(parents=True, exist_ok=True)
         output = folder / 'atlas'
         shutil.copy2(src, atlas.asset_file(output, '.png'))
-        shutil.copy2(atlas.asset_file(base, '.ktx'), atlas.asset_file(output, '.ktx'))
         cuts = folder / 'cuts'
         cuts.mkdir(exist_ok=True)
         shutil.copy2(src, cuts / cut_name)

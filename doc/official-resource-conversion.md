@@ -6,7 +6,7 @@
 
 | 输入 | 转换方式 | 发布资源 |
 | --- | --- | --- |
-| UITex＋TGA | `UITexToAtlas.py --keep-slices --astc` | PNG、PLIST、JSON、KTX 及四份 `.meta` |
+| UITex＋TGA | `UITexToAtlas.py --keep-slices` | PNG、PLIST、JSON 及三份 `.meta` |
 | 独立 TGA＋可选同名 CFG | `TGAToPNG.py --overwrite` | PNG、PNG `.meta` |
 | PNG | 复制原图 | PNG、PNG `.meta` |
 | JPG/JPEG/BMP | Pillow 转 RGBA PNG | PNG、PNG `.meta` |
@@ -21,13 +21,13 @@ TGAToPNG 读取同名 CFG 的 `[PreSize] Width/Height`，通过 LANCZOS 缩放�
 
 有同名 UITex 的 TGA 会被正式工具跳过；本工具检查实际产物，未生成独立 PNG 时明确报错，不能把退出码 0 当作转换成功。正式工具缺失、超时、异常或图集产物不完整时不回退旧实现。单次转换超时 600 秒；Windows 超时会结束本次启动的转换进程树。
 
-Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil、pypinyin，以及正式工具目录下的 TexturePacker 和 ASTC 编码器。指纹包含这些 Python 包的版本，缺少依赖时提示对应包及解释器路径。
+Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil、pypinyin，以及正式工具目录下的 TexturePacker。指纹包含这些 Python 包的版本，缺少依赖时提示对应包及解释器路径。
 
 ## 帧、动画和九宫格
 
 字体沿用目标 `assets/Fonts` 根目录下已有字体的 UUID。没有内容匹配且元数据有效的字体时，回退到根目录下的 `fzht_GBK.TTF`。需要回退时，缺失字体或有效元数据会报错。转出的 Prefab 保留源字号和文字样式，选定字体仅复制到校验包用于校验。[字体与一键转换](README.md)
 
-新图集使用正式工具输出的名称。有同名 GBK TXT 帧表时，正式工具按原图素文件名生成拼音名称，例如 `ChatPanel_EditBox_(new)beijingtiao.png`；同名冲突时由正式工具追加帧号消歧，本工具不参与命名。无 TXT 或该帧没有有效文件名时，回退为 `ChatPanel_EditBox_14.png`。帧号不压缩空帧编号。打包产物遗漏源图集中的有效帧、几何非法或 KTX 不完整会阻断发布。全空图集不发布，空帧仍产生空 SpriteFrame 引用。
+新图集使用正式工具输出的名称。有同名 GBK TXT 帧表时，正式工具按原图素文件名生成拼音名称，例如 `ChatPanel_EditBox_(new)beijingtiao.png`；同名冲突时由正式工具追加帧号消歧，本工具不参与命名。无 TXT 或该帧没有有效文件名时，回退为 `ChatPanel_EditBox_14.png`。帧号不压缩空帧编号。打包产物遗漏源图集中的有效帧、几何非法或 PNG/PLIST/JSON 不完整会阻断发布。全空图集不发布，空帧仍产生空 SpriteFrame 引用。
 
 按照 2026-11-05 的正式源码，TXT 缺行、File 为空或读取失败时使用帧号命名。正式 MD 写的“File 为空会跳过”与这段源码有差异，转换器按源码处理。零尺寸帧保持空引用。INI 引用的源图片或 UITex 像素贴图不存在、所选帧号越界时，对应的 SpriteFrame 留空，转换继续。日志和结果报告按引用记录节点、图片及缺失原因。
 
@@ -57,7 +57,7 @@ Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil
 
 例如 `ChatPanel/EditBox_slices/EditBox/ChatPanel_EditBox_14.png`。正式发布的源切图使用正式帧名，按图集相对 `assets` 的路径保存到 Creator 工程下。默认保存位置是 `project_hd/UIAtlas/<图集相对路径>/`。独立结果包在包内保存源切图。任务成功后清理暂存目录，失败时保留诊断和正式工具日志。
 
-图集缓存包含正式脚本、依赖模块、Python/库版本、打包器和编码器、源 UITex、实际读取的 TGA、同名 TXT 的路径/存在状态/内容哈希以及参数指纹。TXT 新增、修改、删除均触发重建；转换期间及发布前的 TXT 并发变化会被拒绝。图集规则指纹升级为版本 3，旧规则缓存失效。有效缓存继续复用 PNG/PLIST/JSON/KTX，META 变化只刷新元数据；散图缺失时由正式工具重新转换恢复，不再调用旧拆图实现。
+图集缓存包含正式脚本、依赖模块、Python/库版本、打包器、源 UITex、实际读取的 TGA、同名 TXT 的路径/存在状态/内容哈希以及参数指纹。TXT 新增、修改、删除均触发重建；转换期间及发布前的 TXT 并发变化会被拒绝。图集规则指纹升级为版本 4，旧规则缓存失效。有效缓存继续复用 PNG/PLIST/JSON，META 变化只刷新元数据；散图缺失时由正式工具重新转换恢复，不再调用旧拆图实现。
 
 单图使用独立缓存结构，只记录 PNG、META 及相关依赖。TGA 的同名 CFG 内容、存在状态和同名 UITex 状态均参与指纹；CFG 新增、修改、删除触发重新转换。原生 PNG 不依赖图集打包器或索引程序。后续重复转换保留已生成资源 UUID。
 

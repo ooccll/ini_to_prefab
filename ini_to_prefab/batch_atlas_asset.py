@@ -31,8 +31,7 @@ def build_atlas(source: Path, source_root: Path, work: Path, existing: Path, *,
 
     candidate = scratch_directory(work, 'candidate_') / existing.name
     publish_atlas(png, packed, texture, atlas, candidate, None,
-                  prepared_ktx=asset_file(result['base'], '.ktx'), work_root=work,
-                  asset_metas={kind: identities.read(asset_file(existing, '.' + kind))
-                               for kind in ('json', 'ktx')},
+                  work_root=work,
+                  asset_metas={'json': identities.read(asset_file(existing, '.json'))},
                   existing_json=asset_file(existing, '.json'), prepared_entries=entries)
     return candidate, result['cuts']

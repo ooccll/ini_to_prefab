@@ -38,11 +38,11 @@ def live_atlas(tmp_path, monkeypatch):
     raw = 'ui/Image/Common/Test.UITex'
     source = client/raw
     source.parent.mkdir(parents=True)
-    seed, packed, texture, meta, ktx = make_source(tmp_path)
+    seed, packed, texture, meta = make_source(tmp_path)
     shutil.copy2(asset_file(seed, '.png'), source)
     destination = mui/'UIAtlas2/legacy/v1'
     base = destination/'Common/Test'
-    publish_atlas(source, packed, texture, meta, base, client, prepared_ktx=ktx, work_root=tmp_path/'seed-work')
+    publish_atlas(source, packed, texture, meta, base, client, work_root=tmp_path/'seed-work')
     cuts = project/'UIAtlas2/legacy/v1/Common/Test'
     cuts.mkdir(parents=True)
     shutil.copy2(source, cuts/'frame_0000.png')
@@ -92,7 +92,7 @@ def snapshot(data):
 def test_complete_cached_publish_and_repeat_preserve_every_resource(live_atlas):
     data = live_atlas
     # This repair must pass whole-project identity verification before publishing.
-    asset_file(data['base'], '.ktx.meta').write_text('{broken meta', encoding='utf-8')
+    asset_file(data['base'], '.json.meta').write_text('{broken meta', encoding='utf-8')
     pub, manifest, identities = prepare(data, 'first')
     assert manifest['cacheSummary'] == {'packedReused': 1, 'metadataRefreshed': 1, 'rebuilt': 0}
     pub.commit(lambda: verify_published_identities(identities))

@@ -15,7 +15,7 @@ from .workspace import filesystem_path
 
 
 CACHE_VERSION = 2
-PACKED_SUFFIXES = ('.png', '.plist', '.json', '.ktx')
+PACKED_SUFFIXES = ('.png', '.plist', '.json')
 METADATA_SUFFIXES = tuple(suffix for suffix in SUFFIXES if suffix.endswith('.meta'))
 
 
@@ -146,8 +146,6 @@ def prepare_cached_atlas(base: Path, work_root: Path, identity: str) -> list[Pat
     Neither the source atlas nor its current metadata is modified here.
     """
     from .core import _write_atlas_meta
-    from .atlas import png_size, validate_ktx
-    validate_ktx(asset_file(base, '.ktx'), *png_size(asset_file(base, '.png')))
     packed = plistlib.loads(asset_file(base, '.plist').read_bytes())
     frames = {}
     indices = set()

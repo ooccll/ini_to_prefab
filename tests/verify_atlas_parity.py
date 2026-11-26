@@ -26,7 +26,7 @@ REFERENCE = ROOT.parents[1] / "AI_FIGMA_PREFAB/tools/prefab_preview_c++"
 GAME = Path("G:/HD/sword3-products")
 TOOLS = GAME / "tools/CocosCreator/project/Tools"
 CREATOR = Path("C:/ProgramData/cocos/editors/Creator/2.4.9/CocosCreator.exe")
-EXTENSIONS = (".png", ".plist", ".json", ".ktx", ".png.meta", ".plist.meta", ".json.meta", ".ktx.meta")
+EXTENSIONS = (".png", ".plist", ".json", ".png.meta", ".plist.meta", ".json.meta")
 SYNTHETIC = {
     "single": [(13, 9, False)],
     "same-pot": [(16, 16, True), (16, 16, True)],
@@ -276,8 +276,7 @@ def candidate_pack(images: list[Path], relative: Path, reference_base: Path, gam
                                  read(file(reference_base, ".plist.meta")))
     outputs = publish_atlas(file(build, ".png"), packed, texture, atlas,
                             destination, game / "client", work_root=out / "scratch",
-                            asset_metas={"json": read(file(reference_base, ".json.meta")),
-                                         "ktx": read(file(reference_base, ".ktx.meta"))},
+                            asset_metas={"json": read(file(reference_base, ".json.meta"))},
                             existing_json=file(reference_base, ".json"))
     if len(outputs) != len(EXTENSIONS):
         raise AssertionError(outputs)
@@ -285,14 +284,14 @@ def candidate_pack(images: list[Path], relative: Path, reference_base: Path, gam
                   for extension in EXTENSIONS}
     if not all(comparison.values()):
         raise AssertionError({"case": relative.as_posix(), "different": [k for k, v in comparison.items() if not v]})
-    print("PASS real packer eight-file parity:", relative.as_posix(), flush=True)
+    print("PASS real packer six-file parity:", relative.as_posix(), flush=True)
     new_comparison = None
     if compare_new:
         fresh = out / "candidate-new" / relative
         fresh.parent.mkdir(parents=True)
         new_texture, new_atlas = merge_metas(packed, width, height, {}, {})
         publish_atlas(file(build, ".png"), packed, new_texture, new_atlas, fresh, game / "client",
-                      prepared_ktx=file(destination, ".ktx"), work_root=out / "new-scratch")
+                      work_root=out / "new-scratch")
         mapping = {}
         for extension in EXTENSIONS:
             if extension.endswith(".meta"):

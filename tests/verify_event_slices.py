@@ -94,7 +94,7 @@ def main():
             # canonical assets/UIAtlas2 path in the isolated import project.
             parts = source.parts; index = next(i for i, p in enumerate(parts) if p.lower() == 'uiatlas2')
             relative = Path(*parts[index:]).with_suffix('')
-            for suffix in ('.plist', '.png', '.json', '.ktx'):
+            for suffix in ('.plist', '.png', '.json'):
                 for ext in (suffix, suffix + '.meta'):
                     copy(Path(str(source.with_suffix('')) + ext), Path(str(relative) + ext))
         elif source.suffix.lower() in {'.ttf', '.otf', '.anim', '.png'}:
