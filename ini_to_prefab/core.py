@@ -153,9 +153,14 @@ def _missing_image_reason(record: dict, frame: int | None) -> str | None:
     if record.get('missingSource'):
         return record.get('missingReason', 'source_missing')
     if frame is not None:
+        available = record.get('availableFrames')
+        if available is not None and frame in available:
+            return None
         frame_count = record.get('sourceFrameCount')
         if frame in record.get('missingFrames', ()) or frame_count is not None and not 0 <= frame < frame_count:
             return 'frame_out_of_range'
+        if available is not None and frame not in record.get('emptyFrames', ()):
+            return 'target_frame_missing'
     return None
 
 
@@ -248,7 +253,10 @@ class AtlasResolver:
         record = self.image_records.get(image_key(image), {})
         base = Path(record['target']) if record.get('target') else _atlas_base(self.options, image)
         from .single_image import IMAGE_EXTENSIONS, resolve as resolve_image
-        if Path(image).suffix.lower() in IMAGE_EXTENSIONS or is_single_icon(_source_uitex(self.options.client_root, image)):
+        direct = record.get('directImage')
+        if direct is None:
+            direct = Path(image).suffix.lower() in IMAGE_EXTENSIONS or is_single_icon(_source_uitex(self.options.client_root, image))
+        if direct:
             try:
                 result = resolve_image(base, image_type)
                 for suffix in ('.png', '.png.meta'):
@@ -712,7 +720,7 @@ class PrefabBuilder:
 
     def _warn_missing_image(self, name: str, image: str, frame: int | None, reason: str,
                             *, icon_id: int | None = None) -> None:
-        key = (name, image_key(image), frame if reason == 'frame_out_of_range' else None)
+        key = (name, image_key(image), frame if reason in {'frame_out_of_range', 'target_frame_missing'} else None)
         if key not in self._reported_missing_images:
             self._reported_missing_images.add(key)
             warning = {'code': 'missing_image_reference', 'node': name, 'image': image, 'reason': reason}

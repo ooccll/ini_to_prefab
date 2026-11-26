@@ -1,6 +1,8 @@
 # 正式图集与单图转换
 
-icon、item_pic 目录另按 UITex 帧数分流：1 帧由工具直接按原帧矩形裁出独立 PNG，补齐 PNG META；多帧仍走下述正式图集流程。资源分别位于 `Resource/icon`、`Resource/item_pic`，保持与 Creator assets 隔离。单图分流不生成图集散图和游戏图集 JSON，也不登记为游戏图素索引中的图集；已有图集转单图时以同一事务移除旧 PLIST/JSON/KTX 及其 META。帧数变化引起格式切换时保留可匹配的第 0 帧身份。
+一键转 Prefab 优先绑定目标工程已有的图集和单图。文件齐全且资源关联有效即可复用，已有帧、UUID、宫格边距和文件内容均以目标工程为准。只有目标资源缺失时才转换。分阶段准备和独立资源转换的入口见 [工具使用说明](README.md) 和 [批量资源转换](atlas-batch.md)。
+
+生成 icon、item_pic 资源时按 UITex 帧数分流。1 帧按原帧矩形裁出独立 PNG 并补齐 PNG META，多帧走正式图集流程。资源分别位于 `Resource/icon` 和 `Resource/item_pic`，保持与 Creator assets 隔离。一键转 Prefab 时以目标中已安装的格式为准。独立资源转换工具支持格式切换并保留能匹配的第 0 帧身份。
 
 本工具调用源客户端对应 Cocos 工程下 `Tools/TexUnpacker/TexUnpackerCode/` 中的正式 Python 工具拆帧和打包，并通过 `MergeTgaCli` 读取源帧、动画和校验源数据。
 
@@ -23,7 +25,7 @@ TGAToPNG 读取同名 CFG 的 `[PreSize] Width/Height`，通过 LANCZOS 缩放�
 
 有同名 UITex 的 TGA 会被正式工具跳过；本工具检查实际产物，未生成独立 PNG 时明确报错，不能把退出码 0 当作转换成功。正式工具缺失、超时、异常或图集产物不完整时不回退旧实现。单次转换超时 600 秒；Windows 超时会结束本次启动的转换进程树。
 
-Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil、pypinyin，以及正式工具目录下的 TexturePacker。指纹包含这些 Python 包的版本，缺少依赖时提示对应包及解释器路径。
+生成图片需要 Pillow。生成图集还需要 click、psutil、pypinyin 和正式工具目录下的 TexturePacker。
 
 ## 帧、动画和九宫格
 
@@ -39,9 +41,9 @@ Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil
 
 宫格边距按每帧原尺寸三等分并向下取整；横向三宫只设左右，纵向三宫只设上下，九宫设四边。边距写入图集 `.plist.meta` 或单图 `.png.meta` 的 SpriteFrame，同时更新图集 JSON 的 `centerRect`。Prefab、按钮状态和 AnimationClip 都通过 UUID 引用正式资源，不再内嵌 SpriteFrame，也不生成资源变体。图片仍为 `cc.Sprite`，宫格模式使用 Sliced；普通模式保持 Simple。
 
-同一帧的不同宫格要求按轴合并为九宫；已发布资源的有效宫格轴参与后续合并，避免跨界面转换降级。普通图片引用不清零共享边距。改变共享设置可能改变其他 Sliced 引用的拉伸表现，这是统一共享资源的约定；三宫、九宫冲突不再按控件保存独立边距。单图覆盖整张转换结果，`cc.Sprite._atlas` 为 null。缓存命中仅更新元数据与 JSON，不重新压缩纹理；最终边距随资源身份记录、缓存和发布事务一起提交或回滚。没有新增运行时脚本组件。
+新生成的图集中，同一帧的不同宫格要求按轴合并。复用时沿用现有帧的宫格边距，遇到缺少所需边距的帧会记录 `target_slice_borders_missing`。单图覆盖整张纹理，`cc.Sprite._atlas` 为 null。
 
-重新转换时会清除旧产物中本工具曾生成的 `__slice10`、`__slice11` 等别名，保留能按原始帧号匹配的正式帧 UUID；旧图集缓存首次重建。别名只在没有显式 frame 字段的旧格式中识别，新版正式 TXT 名称即使恰好含 `__slice11` 也完整保留。曾引用旧工具别名的界面需要重新转换，不能把旧 Prefab 与已清除别名的新图集混用。本次代码更新不主动改写已有正式目录。
+完全没有显式 `frame` 字段的旧图集按旧数字名称匹配原帧，跳过旧工具生成的 `__slice10`、`__slice11` 等切片别名。含显式 `frame` 字段的正式名称按原名保留。
 
 单图 `.meta` 的纹理类型为 `sprite`，完整矩形使用 `trimType=custom`，避免导入器按透明边裁切。本工具负责 `.meta`、UUID、引用验证及身份记录；正式转换工具不生成 `.meta`。引用检查覆盖 Prefab 和 AnimationClip 中的内嵌 SpriteFrame 纹理；Prefab 引用修复支持 `content.texture` UUID 字符串。
 
@@ -49,7 +51,7 @@ Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil
 
 旧静态预览程序不能直接读取内嵌 SpriteFrame。渲染差异图时，将必要资源复制到一次性预览目录，把内嵌帧映射为临时 subMeta 供预览程序读取；正式 PNG、META、Prefab 均不因此改写。预览完成后临时目录删除，报告标记 `nativeSpriteFramePreview`。
 
-## 中间散图、缓存与事务
+## 中间散图与事务
 
 正式 UITex 工具保留的帧 PNG 位于：
 
@@ -59,11 +61,9 @@ Python 环境需要 Pillow；UITex 工具的导入依赖还包括 click、psutil
 
 例如 `ChatPanel/EditBox_slices/EditBox/ChatPanel_EditBox_14.png`。正式发布的源切图使用正式帧名，按图集相对 `assets` 的路径保存到 Creator 工程下。默认保存位置是 `project_hd/UIAtlas/<图集相对路径>/`。独立结果包在包内保存源切图。任务成功后清理暂存目录，失败时保留诊断和正式工具日志。
 
-图集缓存包含正式脚本、依赖模块、Python/库版本、打包器、源 UITex、实际读取的 TGA、同名 TXT 的路径/存在状态/内容哈希以及参数指纹。TXT 新增、修改、删除均触发重建；转换期间及发布前的 TXT 并发变化会被拒绝。图集规则指纹升级为版本 4，旧规则缓存失效。有效缓存继续复用 PNG/PLIST/JSON，META 变化只刷新元数据；散图缺失时由正式工具重新转换恢复，不再调用旧拆图实现。
+一键转换复用已有图集或单图时，仅把绑定所需的文件复制到暂存区。打包缓存、源散图和索引工具无需参与复用判断。生成新图集时发布新增的源散图，并用原索引工具生成全局索引。
 
-单图使用独立缓存结构，只记录 PNG、META 及相关依赖。TGA 的同名 CFG 内容、存在状态和同名 UITex 状态均参与指纹；CFG 新增、修改、删除触发重新转换。原生 PNG 不依赖图集打包器或索引程序。后续重复转换保留已生成资源 UUID。
-
-目录 META、资源、源切图、身份库、缓存、索引和 Prefab 仍参与发布事务。输入及目标并发变化阻断发布，索引或最终验证失败整组回滚；回滚恢复文件内容和原时间戳。数字名称到正式 TXT 名称的迁移在重新转换时按帧号完成。
+目录 META、资源、源切图、身份库、索引和 Prefab 的写入参与发布事务。输入及目标并发变化阻断发布，索引或最终验证失败时回滚文件内容和原时间戳。
 
 ## 验证
 

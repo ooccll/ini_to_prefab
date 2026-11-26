@@ -28,8 +28,8 @@
 - 默认图集、独立图片和字体通过工程目录链接分别指向 `M:\jx3ue\JX3Client\JX3Native\ui` 下的 `UIAtlas`、`Texture` 和 `Fonts`。目标导出器的 `packages\creator-luacpp-support\core\parser\ConvertFireToJson.js` 根据 `Texture` 前缀导出独立图片。
 - `ui/Image` 下的 `icon`、`Active`、`Adventure`、`ChaptersTga`、`item_pic` 转换产物统一位于 `JX3Native/ui/Resource` 下的同名目录；`Active`、`Adventure`、`ChaptersTga` 不再输出到 `ui/Texture`，`item_pic` 不再输出到 `ui/UIAtlas`。`Resource` 特意与 Creator 的 `assets` 隔离，禁止自动创建 `project_hd/assets/Resource` 链接或导入整个目录。批量转换、Prefab 资源查找和发布共用 `ini_to_prefab/default_paths.py` 的隔离目录路由；图集散图仍放在工程根目录的 `UIAtlas` 下相应目录中。目标游戏索引配置需包含 `Resource` 扫描目录。
 - 与旧源客户端配套的资源转换脚本仍位于 `G:\HD\sword3-products\tools\CocosCreator\project\Tools\TexUnpacker\TexUnpackerCode`。
-- 图集仅生成 PNG、PLIST、JSON 及对应三份 META，不再生成或发布 `.ktx`、`.ktx.meta`；资源完整性、缓存复用和透明帧准备均不依赖 KTX。正式转换调用不传 `--astc`，独立转换器不再打包 ASTC 编码器。
-- icon、item_pic UITex 按帧数选择格式：1 帧通过 `icon_single_image.py` 裁为 PNG 和 PNG META，多帧仍为图集；其他目录的一帧 UITex 不变。两条转换流程共用选择规则，支持旧图集转单图、单图转多帧图集并保留第 0 帧可匹配的 UUID；旧图集附属文件通过 `Publication.remove` 与 PNG 更新一起回滚，不新增运行时组件。
+- 图集包含 PNG、PLIST、JSON 及对应三份 META。正式转换使用 `--keep-slices`。一键转换按目标工程已有资源复用，生成流程见 [正式图集与单图转换](official-resource-conversion.md)。
+- 生成 icon、item_pic UITex 时按帧数选择格式。1 帧通过 `icon_single_image.py` 裁为 PNG 和 PNG META，多帧生成图集。独立资源转换工具支持格式切换并保留第 0 帧可匹配的 UUID。一键转换沿用目标中已有的格式。
 - 组件实现：引擎下 `cocos2d\core\components\`，包括 `CCLayout.js`、`CCWidget.js`、`CCButton.js`、`CCToggle.js`、`CCRichText.js`、`CCScrollView.js`、`CCScrollBar.js`、`CCMask.js`。
 - 该引擎含项目扩展：`CCLayoutExt.js`、`CCButtonExt.js`、`CCLuaTableView.js`、`CCLuaBind.js`、`CCLuaVariable.js`、`CCLuaVisible.js`、`CCToggleObject.js`、`CCToggleGroupIndex.js` 等。先核实实际实现和序列化字段，再判断能否复用；不能仅凭组件名认定已支持旧 UI 行为。
 

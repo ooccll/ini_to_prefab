@@ -62,7 +62,7 @@ def validate(base: Path) -> dict:
 
 
 def prepare(source: Path, dest: Path, client: Path, work: Path, *, existing: Path | None = None,
-            cache: Path | None = None, identities=None, publication=None, image_types=()) -> dict:
+            cache: Path | None = None, identities=None, publication=None, image_types=(), remove_obsolete=True) -> dict:
     fp = fingerprint(source, client)
     icon = is_single_icon(source)
     watched = [source]
@@ -136,7 +136,7 @@ def prepare(source: Path, dest: Path, client: Path, work: Path, *, existing: Pat
     shutil.copy2(png, asset_file(dest, '.png'))
     write_meta(asset_file(dest, '.png.meta'), meta)
     validate(dest)
-    if icon and existing and publication:
+    if icon and existing and publication and remove_obsolete:
         remove_icon_companions(publication, existing)
     if identities:
         identities.remember(asset_file(identity_base, '.png'), meta)

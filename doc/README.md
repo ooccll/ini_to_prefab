@@ -36,9 +36,9 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/a
 
 自动执行工具检查、INI/Lua 审计、隐藏页布局补查、字面量 Lua 依赖查找、字体与图集准备、结构简化决策、计划预检、Prefab 生成、引用检查及默认状态的 content 渲染比较。`--lua` 可重复添加业务脚本；`--preserve-hierarchy` 禁用结构删除；`--canvas W H` 指定预览画布。
 
-**更新与清理：** 同名文件自动更新，保留已有 Prefab、字体、图集及已有帧的 UUID；相同内容不写回。图集源文件、打包工具和输出指纹记录在工具目录 `state/atlases/`，源或工具改变时重新打包；已有共享帧和切片必须能可靠匹配，否则停止发布。候选先完成校验，再备份并发布；图集、目录 META、源切图、身份库、缓存、全局 Lua 索引和 Prefab 统一参与事务。目标被外部修改时停止，索引生成、普通发布或最终校验失败时整组回滚。事务记录在 `state/publications/`，中断任务会阻止重叠发布，需依据保留的日志和备份处理，不能直接删除锁绕过恢复。
+**已有图片资源优先。** 一键转换按目标目录中已有的图集或独立 PNG 绑定 SpriteFrame UUID，沿用原有帧号映射和宫格边距。无需匹配旧缓存、源文件、打包工具或产物指纹。图集的 PNG、PLIST、JSON 和三份 META 或单图的 PNG 和 META 齐全、关联有效时直接复用。已有资源的文件不齐或引用无效时报告该路径。已有图集缺少某个控件所需的帧时，该图片引用留空并记录告警。`resourceCache` 记录复用和新生成的组数。
 
-**资源缓存分层：** 图集缓存版本 2 分别记录四类产物、四类 META 和源切图指纹，打包指纹改为正式脚本、依赖、参数及源 UITex/TGA；旧规则首次重新生成。META 变化不触发打包，源切图缺失或被修改时调用正式 UITexToAtlas 恢复。单图使用独立缓存，包含 PNG、META、TGA 和同名 CFG 的内容及存在状态；CFG 新增、修改、删除会重新转换。缺失或损坏 META 先备份原文，再从工具身份库或 Creator 数据库恢复；无法恢复时遵循 Creator 重新导入规则。数值类型 UUID、帧匹配歧义或意外删除共享帧仍停止发布。缓存更新随事务提交或回滚，`resourceCache` 报告复用、元数据刷新和重建组数。
+**生成与发布。** 目标目录中没有该组图片资源时才生成。只有发布新图集时才更新全局 Lua 图素索引。Prefab 同名更新时保留 UUID。暂存阶段校验资源关联，发布前核对本次读取和计划写入的文件是否发生并发变化。资源、目录 META、源切图、身份库、全局索引和 Prefab 的新增或更新参与同一事务。索引生成或最终校验失败时整组回滚，事务记录位于 `state/publications/`。
 
 历史缓存验证见 [旧图集同步说明](atlas-sync.md)。当前正式工具接入的 Creator 导入、重启和渲染验证见 [正式图集与单图转换](official-resource-conversion.md)。
 
@@ -130,9 +130,9 @@ content 比较对齐可见内容，不判断原位置；canvas 比较必须明�
 
 UITex 通过正式工具生成 PNG、PLIST、含 `animates` 的游戏 JSON，本工具补充三份 `.meta`；不生成或要求 `.ktx`、`.ktx.meta`。icon、item_pic 目录另按帧数处理：1 帧直接裁为独立 PNG 和 PNG META，多帧继续生成图集；输出分别保持在 `Resource/icon`、`Resource/item_pic`。独立 TGA 通过正式工具按同名 CFG 的 PreSize 缩放还原尺寸，仅输出 PNG 和 `.meta`；无 CFG 时使用 TGA 实际尺寸，工具回退警告记录到报告。PNG 直接使用，其余已支持普通图片转独立 PNG。单图 SpriteFrame 覆盖最终整图，`_atlas` 为空。发布前校验产物完整性和资源引用，失败不发布部分结果。
 
-PLIST 的 `textureFileName` / `realTextureFileName` 必须指向最终 PNG 文件名，图集及所有 SpriteFrame 的 `rawTextureUuid` 必须匹配 `.png.meta`。`prepare-visual` 在暂存副本校验和修复关联并保留 UUID；`plan` 拒绝引用纹理关联损坏的帧。图片能预览不能替代此项检查。图集的 8 个文件、单图的 2 个文件分别参与计划哈希校验。
+PLIST 的 `textureFileName` / `realTextureFileName` 必须指向最终 PNG 文件名，图集及所有 SpriteFrame 的 `rawTextureUuid` 必须匹配 `.png.meta`。`prepare-visual` 为分阶段流程在暂存副本准备资源，`plan` 校验纹理关联。图集的 6 个文件、单图的 2 个文件参与计划快照校验。
 
-图集打包参数和帧名由正式 UITexToAtlas 决定；`src-root` 固定为 `client/ui/Image`。新版正式工具优先使用同名 TXT 帧表的拼音名称，并在 JSON 的 `frame` 字段记录原帧号；本工具按该字段映射普通图片、按钮、动画和九宫格，不从名称尾部猜帧号，不改名、不添加 `__slice…`。TXT 新增、修改、删除会使图集缓存失效，转换按帧号保留 UUID。TXT 空 File、缺行或读取失败时遵循源码回退为数字名称。宫格边距写入共享 SpriteFrame 资源，Prefab 和动画通过 UUID 引用；同一帧的不同宫格要求统一合并为九宫。旧工具切片别名会在重新转换时清除，曾引用它们的界面需重新转换。具体接口、缓存和验证方式见 [正式图集与单图转换](official-resource-conversion.md)。
+新图集的打包参数和帧名由正式 UITexToAtlas 决定，`src-root` 固定为 `client/ui/Image`。正式工具优先使用同名 TXT 帧表的拼音名称，并在 JSON 的 `frame` 字段记录原帧号。TXT 空 File、缺行或读取失败时遵循源码回退为数字名称。生成资源时把宫格边距写入共享 SpriteFrame，同一帧的不同宫格要求按轴合并。复用已有资源时沿用原有边距，缺少所需边距则记录告警。Prefab 和动画按 UUID 引用正式帧。具体接口和验证方式见 [正式图集与单图转换](official-resource-conversion.md)。
 
 正式发布将源切图保存到 Creator 工程的 `<图集目录相对 assets 的路径>/<图集相对路径>/`，默认是 `project_hd/UIAtlas/<图集相对路径>/`。资源就位后，在临时工作目录运行目标工程的 `SpriteNameToFile.exe`，沿用原配置的扫描目录和顺序。生成并校验全局 `UISpriteNameToFileTab.lua` 后发布 Prefab。索引超时为 120 秒，失败时整组回滚。独立结果包和 `prepare-visual` 在包内生成切图及资源。损坏 META 的原文备份保存到 `state/atlas-meta-backup/`，身份记录保存到 `state/atlas-identities/`。
 

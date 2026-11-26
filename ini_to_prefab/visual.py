@@ -202,10 +202,76 @@ def _referenced_atlas_frames(uses, groups, catalog, warnings, *, checkbox_defaul
     return used_frames, sorted(missing_frames)
 
 
+def _stage_target_image(manifest, source, uses, existing, dest, direct, files, publication,
+                        *, checkbox_defaults):
+    from .atlas import check_texture_links, frame_catalog
+    from .frame_mapping import frame_mapping
+    from .resource_slices import apply_frame_slices, slice_requirements
+    from .single_image import validate as validate_single
+
+    raw = uses[0][1]['Image']
+    record = {'rawPath': raw, 'source': str(source), 'target': str(dest), 'finalTarget': str(existing),
+              'directImage': direct, 'packingStatus': 'reused', 'groups': {}, 'emptyFrames': []}
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    for suffix, (path, digest) in files.items():
+        staged = asset_file(dest, suffix)
+        if not staged.is_file():
+            shutil.copy2(path, staged)
+        if sha256(staged) != digest:
+            raise RuntimeError(f'复用资源在准备期间发生变化：{path}')
+        manifest['inputs'].append({'path': str(path), 'sha256': digest})
+        manifest['outputs'].append({'path': str(staged), 'sha256': digest})
+        manifest['reusedFiles'][str(path)] = str(staged)
+
+    if direct:
+        meta = validate_single(dest)
+        frames = {0: meta['subMetas'][dest.name]}
+    else:
+        meta = check_texture_links(dest)
+        entries = read_json(asset_file(dest, '.json'))
+        mapping = frame_mapping(meta['subMetas'], entries)
+        frames = {index: meta['subMetas'][name] for name, (index, alias) in mapping.items() if alias is None}
+        animations = next((entry['animates'] for entry in entries if entry.get('name') == 'animates'), {})
+        groups = {int(key): [{'frame_index': frame['frame'], 'interval_ms': frame['interval']} for frame in group]
+                  for key, group in animations.items()}
+        digest = publication.watch(source) if publication else sha256(source) if source.is_file() else None
+        if digest is not None:
+            manifest['inputs'].append({'path': str(source), 'sha256': digest})
+            try:
+                catalog = frame_catalog(source)
+                groups = animation_groups(source)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                manifest['warnings'].append({'code': 'source_atlas_metadata_unavailable', 'image': raw,
+                                             'reason': str(exc)})
+            else:
+                record['sourceFrameCount'] = len(catalog)
+                record['emptyFrames'] = [f['index'] for f in catalog
+                                         if (not f['width'] or not f['height']) and f['index'] not in frames]
+        record.update(groups=groups, availableFrames=sorted(frames))
+        for extra_meta in (read_json(asset_file(dest, '.png.meta')), read_json(asset_file(dest, '.json.meta'))):
+            if not isinstance(extra_meta.get('uuid'), str) or not extra_meta['uuid']:
+                raise ValueError(f'已有图集资源 UUID 无效：{existing}')
+    if any(not isinstance(value.get('uuid'), str) or not value['uuid'] for value in (meta, *frames.values())):
+        raise ValueError(f'已有图集资源 UUID 无效：{existing}')
+    borders = ('borderLeft', 'borderRight', 'borderTop', 'borderBottom')
+    for index, image_types in slice_requirements(uses, record['groups'], direct=direct,
+                                                 checkbox_defaults=checkbox_defaults).items():
+        if index not in frames:
+            continue
+        current = frames[index]
+        expected = dict(current)
+        apply_frame_slices(expected, image_types)
+        if any(expected.get(key, 0) and not current.get(key, 0) for key in borders):
+            manifest['warnings'].append({'code': 'target_slice_borders_missing', 'image': raw, 'frame': index})
+    manifest['images'][path_key(source)] = record
+    manifest['cacheSummary']['packedReused'] += 1
+
+
 def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, assets_root: Path,
                           imported_font_root: Path | None=None, *, work_root: Path | None=None,
                           atlas_destination: Path | None=None, state_root: Path | None=None, publication=None,
-                          atlas_asset_subdir: str | Path | None=None, project_root: Path | None=None) -> dict:
+                          atlas_asset_subdir: str | Path | None=None, project_root: Path | None=None,
+                          reuse_target_assets: bool=False) -> dict:
     from .target_creator import creator_project_for_fonts, load_hd_project
     authoring_project = creator_project_for_fonts(project_root, imported_font_root)
     assets_root=assets_root.resolve();atlas_root=atlas_root.resolve()
@@ -216,7 +282,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     texture_stage_root = assets_root / texture_subdir
     manifest={'kind':'ini-visual-assets','assetsRoot':str(assets_root),'fonts':{},'images':{},'inputs':[], 'outputs':[], 'unknowns':[],
               'atlasAssetRoot':str(atlas_stage_root), 'textureAssetRoot':str(texture_stage_root), 'warnings': [],
-              'cacheSummary':{'packedReused':0,'metadataRefreshed':0,'rebuilt':0}}
+              'cacheSummary':{'packedReused':0,'metadataRefreshed':0,'rebuilt':0}, 'reusedFiles': {}}
     hd = load_hd_project(authoring_project, manifest, publication)
     font_paths=set();images={}
     from .toolkit import read_ini
@@ -264,7 +330,9 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     from .creator_atlas import IdentityStore, folder_meta, write_meta, parse_numbers
     from .toolkit import PROJECT_ROOT
     from .atlas import frame_catalog
-    from .single_image import IMAGE_EXTENSIONS, prepare as prepare_image
+    from .single_image import IMAGE_EXTENSIONS, SUFFIXES as SINGLE_SUFFIXES, prepare as prepare_image
+    from .icon_single_image import is_icon_uitex
+    from .publication import digest as file_digest
     from .official_resources import convert_atlas, report_warnings
     from .resource_slices import slice_requirements, apply_atlas_slices
     state_root = state_root or PROJECT_ROOT / 'state/atlases'
@@ -278,21 +346,43 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         output_roots[subdir.parts[0]] = root
     sources = []
     has_atlas_source = False
+    checkbox_defaults = manifest.get('hdCapabilities', {}).get('toggleImages', False)
     for uses in images.values():
         raw = uses[0][1]['Image']
         source = source_asset(client, raw)
         relative = Path(re.sub(r'^ui[/\\]image[/\\]', '', raw, flags=re.I).replace('\\', '/')).with_suffix('')
         if relative.anchor or '..' in relative.parts:
             raise ValueError(f'Image path escapes its output directory: {raw}')
-        single = source.suffix.lower() in IMAGE_EXTENSIONS or is_single_icon(source)
+        direct = source.suffix.lower() in IMAGE_EXTENSIONS
+        icon = is_icon_uitex(source)
+        single = direct or is_single_icon(source)
         subdir = image_root_for_atlas(atlas_asset_subdir, relative, single=single)
         existing = destinations[subdir] / relative if atlas_destination else None
-        cache = cache_file(state_root, existing) if existing else None
+        if reuse_target_assets and existing:
+            expected_suffixes = SINGLE_SUFFIXES if direct else SUFFIXES
+            files = {}
+            for suffix in expected_suffixes:
+                path = asset_file(existing, suffix)
+                digest = publication.watch(path) if publication else file_digest(path)
+                if digest is not None:
+                    files[suffix] = (path, digest)
+            if files:
+                # The two icon formats share a directory and stem. Prefer the installed format.
+                single = direct or icon and files.keys() <= set(SINGLE_SUFFIXES)
+                required = SINGLE_SUFFIXES if single else SUFFIXES
+                missing = [suffix for suffix in required if suffix not in files]
+                if missing:
+                    names = ', '.join(asset_file(existing, suffix).name for suffix in missing)
+                    raise ValueError(f'已有资源文件不齐全：{existing}，缺少 {names}')
+                _stage_target_image(manifest, source, uses, existing, assets_root / subdir / relative,
+                                    single, files, publication, checkbox_defaults=checkbox_defaults)
+                continue
+        cache = cache_file(state_root, existing) if existing and not reuse_target_assets else None
         source_details = inspect_image_source(source, cache)
         if source_details.get('missingReason'):
             _missing_source(manifest, publication, source, uses, single, source_details)
             continue
-        sources.append((uses, source, relative, existing, cache, source_details))
+        sources.append((uses, source, relative, subdir, single, existing, cache, source_details))
         if source.suffix.casefold() == '.uitex' and not single:
             has_atlas_source = True
 
@@ -320,29 +410,31 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                 folder_output = Path(str(folder) + '.meta')
                 if publication:
                     publication.watch(Path(str(folder_identity) + '.meta'))
-                folder_value = folder_meta(identities.read(folder_identity))
-                write_meta(folder_output, folder_value)
-                identities.remember(folder_identity, folder_value)
-                if publication:
-                    publication.add_lock(Path(str(folder_identity) + '.meta'))
-                    publication.add(folder_output, Path(str(folder_identity) + '.meta'))
-                manifest['outputs'].append({'path': str(folder_output), 'sha256': sha256(folder_output)})
+                final_meta = Path(str(folder_identity) + '.meta')
+                if not (reuse_target_assets and final_meta.is_file()):
+                    folder_value = folder_meta(identities.read(folder_identity))
+                    write_meta(folder_output, folder_value)
+                    identities.remember(folder_identity, folder_value)
+                    if publication:
+                        publication.add_lock(final_meta)
+                        publication.add(folder_output, final_meta)
+                    manifest['outputs'].append({'path': str(folder_output), 'sha256': sha256(folder_output)})
             folder = folder.parent
-    checkbox_defaults = manifest.get('hdCapabilities', {}).get('toggleImages', False)
-    for uses, source, relative, existing, cache, source_details in sources:
+    for uses, source, relative, subdir, single, existing, cache, source_details in sources:
         raw = uses[0][1]['Image']
-        single = source.suffix.casefold() in IMAGE_EXTENSIONS or is_single_icon(source)
-        subdir = image_root_for_atlas(atlas_asset_subdir, relative, single=single)
         dest = assets_root / subdir / relative
         if single:
             record = prepare_image(source, dest, client, work_root or assets_root.parent,
                                    existing=existing, cache=cache, identities=identities, publication=publication,
-                                   image_types=slice_requirements(uses, direct=True).get(0, ()))
+                                   image_types=slice_requirements(uses, direct=True).get(0, ()),
+                                   remove_obsolete=not reuse_target_assets)
             record['rawPath'] = raw
             manifest['images'][path_key(source)] = record
             manifest['inputs'].extend(record['inputs'])
             manifest['outputs'].extend(record['outputs'])
             manifest['warnings'].extend(record['warnings'])
+            if record['packingStatus'] == 'empty':
+                continue
             manifest['cacheSummary']['packedReused' if record['packingStatus'] == 'reused' else 'rebuilt'] += 1
             manifest['cacheSummary']['metadataRefreshed'] += int(record['metadataRefreshed'])
             prepare_folders(dest)
@@ -384,7 +476,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             manifest['images'][path_key(source)] = record
             manifest['inputs'].append({'path': str(source), 'sha256': source_details['source']})
             continue
-        if existing and source_details:
+        if cache and source_details:
             if fingerprint_options is None:
                 fingerprint_options = packing_fingerprint(client)
             fingerprint = dict(fingerprint_options, **source_details)
@@ -398,8 +490,9 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             for suffix in SUFFIXES:
                 publication.watch(asset_file(existing, suffix))
                 publication.add_lock(asset_file(existing, suffix))
-            publication.watch(cache)
-        can_reuse = bool(existing and fingerprint and reusable(existing, cache, fingerprint))
+            if cache:
+                publication.watch(cache)
+        can_reuse = bool(cache and fingerprint and reusable(existing, cache, fingerprint))
         if existing:
             base = existing if can_reuse else assets_root.parent / 'uncached' / relative
         prepared_entries = read_json(asset_file(base, '.json')) if asset_file(base, '.json').is_file() else None
@@ -451,8 +544,9 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             if publication:
                 if publication.watch(final) != cut_baseline.get(cut.name):
                     raise RuntimeError(f'Atlas source cut changed during preparation: {final}')
-                publication.add_lock(final)
-                publication.add(staged, final)
+                if not (reuse_target_assets and cut_baseline.get(cut.name) is not None):
+                    publication.add_lock(final)
+                    publication.add(staged, final)
             manifest['sourceFrames'].append({'path': str(target), 'target': str(final), 'sha256': staged_hash})
             manifest['outputs'].append({'path': str(target), 'sha256': staged_hash})
             staged_cuts.append(staged)
@@ -492,7 +586,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         for suffix in ('.png', '.plist', '.json'):
             identities.remember(asset_file(identity_base, suffix), read_json(asset_file(dest, suffix + '.meta')))
         prepare_folders(dest)
-        if existing:
+        if cache:
             cache_stage = assets_root.parent / 'cache' / cache.name
             cache_record = atlas_cache_record(dest, fingerprint)
             cache_record['sourceFrames'] = {cut.name: sha256(cut) for cut in staged_cuts}
@@ -511,7 +605,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         manifest['inputs'].append({'path': str(source), 'sha256': source_details['source']})
     if identities:
         identities.stage(work_root or assets_root.parent, publication)
-    if game_publication:
+    if game_publication and game_publication.atlases:
         game_publication.stage_index()
         manifest['gameIndex'] = {'target': str(game_publication.index_output), 'status': 'prepared',
                                  'atlases': len(game_publication.atlases)}

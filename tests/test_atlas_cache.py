@@ -240,3 +240,79 @@ def test_legacy_ktx_files_are_not_required_or_republished(cached_atlas, tmp_path
     assert manifest['cacheSummary']['packedReused'] == 1
     assert not asset_file(dest, '.ktx').exists()
     assert not asset_file(dest, '.ktx.meta').exists()
+
+
+def test_target_first_reuses_atlas_without_cache_or_source(cached_atlas, tmp_path, monkeypatch):
+    client, raw, source, atlas_root, base, state, cache, _ = cached_atlas
+    source.unlink()
+    cache.write_text('malformed cache', encoding='utf-8')
+    monkeypatch.setattr(toolkit, 'read_ini', lambda path: {})
+    monkeypatch.setattr(resource_identity, 'cache_file', lambda *args: pytest.fail('cache must not be read'))
+    from ini_to_prefab import official_resources
+    monkeypatch.setattr(official_resources, 'convert_atlas', lambda *args: pytest.fail('existing atlas must not be packed'))
+    audit = {'sections': {'Image': {'._WndType': 'Image', 'Image': raw, 'Frame': '0', 'ImageType': '10'}},
+             'visual': {'nodes': {}}}
+    work = tmp_path / 'publication'
+    publication = Publication(work, tmp_path / 'journals', [atlas_root])
+    manifest = visual.prepare_visual_assets([audit], client, atlas_root, work / 'project/assets',
+        atlas_destination=atlas_root, state_root=state, publication=publication, reuse_target_assets=True)
+    assert manifest['cacheSummary'] == {'packedReused': 1, 'metadataRefreshed': 0, 'rebuilt': 0}
+    assert len(manifest['reusedFiles']) == len(SUFFIXES)
+    assert all(Path(target).read_bytes() == Path(staged).read_bytes() for target, staged in manifest['reusedFiles'].items())
+    assert manifest['warnings'] == [{'code': 'target_slice_borders_missing', 'image': raw, 'frame': 0}]
+    assert not publication.files and not publication.generated
+    assert cache.read_text(encoding='utf-8') == 'malformed cache'
+
+
+def test_target_first_reports_partial_atlas(cached_atlas, tmp_path, monkeypatch):
+    client, raw, source, atlas_root, base, state, _, _ = cached_atlas
+    asset_file(base, '.plist.meta').unlink()
+    monkeypatch.setattr(toolkit, 'read_ini', lambda path: {})
+    audit = {'sections': {'Image': {'._WndType': 'Image', 'Image': raw, 'Frame': '0'}},
+             'visual': {'nodes': {}}}
+    with pytest.raises(ValueError, match=r'缺少 Test\.plist\.meta'):
+        visual.prepare_visual_assets([audit], client, atlas_root, tmp_path / 'stage/assets',
+            atlas_destination=atlas_root, state_root=state, reuse_target_assets=True)
+    assert not asset_file(base, '.plist.meta').exists()
+
+
+def test_target_first_packs_only_the_missing_atlas(cached_atlas, tmp_path, monkeypatch):
+    client, raw, source, atlas_root, base, state, _, _ = cached_atlas
+    new_source = source.with_name('New.UITex')
+    new_source.write_bytes(source.read_bytes())
+    from atlas_backend_fixture import fake_backend
+    calls = fake_backend(monkeypatch, source, base, plistlib.loads(asset_file(base, '.plist').read_bytes()))
+    monkeypatch.setattr(toolkit, 'read_ini', lambda path: {})
+    monkeypatch.setattr(resource_identity, 'cache_file', lambda *args: pytest.fail('cache must not be read'))
+    audit = {'sections': {'Old': {'._WndType': 'Image', 'Image': raw, 'Frame': '0'},
+                         'New': {'._WndType': 'Image', 'Image': 'ui/Image/Common/New.UITex', 'Frame': '0'}},
+             'visual': {'nodes': {}}}
+    manifest = visual.prepare_visual_assets([audit], client, atlas_root, tmp_path / 'stage/assets',
+        atlas_destination=atlas_root, state_root=state, work_root=tmp_path / 'work', reuse_target_assets=True)
+    assert calls == [new_source]
+    assert manifest['cacheSummary'] == {'packedReused': 1, 'metadataRefreshed': 0, 'rebuilt': 1}
+    assert check_texture_links(tmp_path / 'stage/assets/UIAtlas/Common/New')['subMetas']
+
+
+@pytest.mark.parametrize('raw, target', [('ui/Image/Common/Existing.tga', 'Texture/Common/Existing'),
+                                         ('ui/Image/item_pic/Existing.UITex', 'Resource/item_pic/Existing')])
+def test_target_first_uses_existing_single_image_format(tmp_path, monkeypatch, raw, target):
+    from ini_to_prefab.core import AtlasResolver, ConversionOptions
+    from ini_to_prefab.single_image import image_meta
+
+    client = tmp_path / 'client'
+    base = tmp_path / 'live' / target
+    base.parent.mkdir(parents=True)
+    Image.new('RGBA', (12, 12), (50, 100, 150, 255)).save(asset_file(base, '.png'))
+    meta = image_meta(base, 12, 12, {})
+    write_json(asset_file(base, '.png.meta'), meta)
+    monkeypatch.setattr(toolkit, 'read_ini', lambda path: {})
+    atlas_root = tmp_path / 'live/UIAtlas'
+    assets = tmp_path / 'stage/assets'
+    audit = {'sections': {'Image': {'._WndType': 'Image', 'Image': raw}}, 'visual': {'nodes': {}}}
+    manifest = visual.prepare_visual_assets([audit], client, atlas_root, assets,
+        atlas_destination=atlas_root, reuse_target_assets=True)
+    assert manifest['cacheSummary']['packedReused'] == 1
+    options = ConversionOptions(client / 'Screen.ini', assets / 'Prefab', client, assets / 'UIAtlas',
+                                visual_assets=manifest)
+    assert AtlasResolver(options, {'warnings': []}).resolve(raw, 0)['uuid'] == meta['subMetas'][base.name]['uuid']

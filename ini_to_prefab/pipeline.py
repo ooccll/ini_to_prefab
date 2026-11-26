@@ -22,6 +22,7 @@ def _missing_image_message(warning: dict) -> str:
         'source_missing': '源图片不存在',
         'source_texture_missing': '图集的源贴图不存在',
         'frame_out_of_range': '图集帧不存在',
+        'target_frame_missing': '目标工程已有图集缺少该帧',
         'icon_unresolved': '找不到该图标编号对应的图片',
     }.get(warning['reason'], '源图片引用不存在')
     details = [warning['image']]
@@ -129,7 +130,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             work_root=work_root or out_root, atlas_destination=atlas_destination,
             state_root=PROJECT_ROOT / 'state/atlases', publication=publication,
             atlas_asset_subdir=atlas_asset_subdir,
-            project_root=next((p.parent for p in existing_prefab.parents if p.name.lower() == 'assets'), None) if existing_prefab else None)
+            project_root=next((p.parent for p in existing_prefab.parents if p.name.lower() == 'assets'), None) if existing_prefab else None,
+            reuse_target_assets=atlas_destination is not None)
         save('visual-assets', visual)
         report['resourceCache'] = visual.get('cacheSummary', {})
         image_warnings = []
@@ -153,7 +155,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             report['gameIndex'] = visual['gameIndex']
         if progress and visual.get('cacheSummary'):
             summary = visual['cacheSummary']
-            progress(f"图集资源：缓存复用 {summary['packedReused']} 组，重建 {summary['rebuilt']} 组")
+            progress(f"图片资源：复用已有资源 {summary['packedReused']} 组，生成缺失资源 {summary['rebuilt']} 组")
         if visual['unknowns']:
             report['resourceUnknowns'] = visual['unknowns']
             first = visual['unknowns'][0]
@@ -341,18 +343,20 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         publication.add(result.prefab_path, final_prefab)
         publication.add(Path(str(result.prefab_path)+'.meta'), Path(str(final_prefab)+'.meta'))
         staged_assets = task / 'package/project/assets'
+        reused_files = {Path(target).resolve(): Path(source) for target, source in visual.get('reusedFiles', {}).items()}
+        reused_stage_paths = set(reused_files.values())
         resource_roots[Path('Animation/IniConverted')] = assets / 'Animation/IniConverted'
         for sub, target_root in resource_roots.items():
             source_root = staged_assets / sub
             if source_root.exists():
                 for source in source_root.rglob('*'):
-                    if source.is_file():
+                    if source.is_file() and source not in reused_stage_paths:
                         if sub == Path('Animation/IniConverted'):
                             from .animations import preserve_clip
                             preserve_clip(source, target_root / source.relative_to(source_root))
                         publication.add(source, target_root / source.relative_to(source_root))
         from .asset_identity import verify_project_identities, verify_published_identities
-        identities = verify_project_identities(publication.files, assets, removed=publication.removals)
+        identities = verify_project_identities({**reused_files, **publication.files}, assets, removed=publication.removals)
         if progress: progress('发布到最终目录，并检查最终资源引用')
         report['stages']['publication'] = 'running'
 
