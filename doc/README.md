@@ -2,6 +2,8 @@
 
 文档索引：[HD 工程属性映射](hd-native-mapping.md) · [正式图集与单图转换](official-resource-conversion.md) · [历史图集同步说明](atlas-sync.md) · [UIEditor 属性映射](uieditor-prop-map.md) · [文档与源码入口](source-reference.md)
 
+为转换器接入 DX 新增功能时，先看[DX 新增 UI 功能接入 INI 转 Prefab](dx-feature-integration.md)，其中列出了现有映射、当前版本的兼容问题、待开发项和验收样例。
+
 批量转换某个目录里的 UITex 图集和独立图片时，可以直接使用 [独立资源转换工具](atlas-batch.md)。
 
 工具使用端游实际 INI、Lua、字体和图集。INI、Prefab 和源图集信息读取工具随 `ini_to_prefab/runtime/` 分发。图片转换调用源客户端对应 Cocos 工程的 `UITexToAtlas.py` / `TGAToPNG.py`，需要当前 Python 安装其依赖。原 INI 保留。一键模式先在工具目录暂存和校验，再更新最终目录中的相关资源并保留 UUID。分阶段创建要求目标文件尚未存在。
