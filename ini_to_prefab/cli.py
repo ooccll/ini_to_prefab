@@ -46,6 +46,7 @@ def main() -> int:
     auto.add_argument('--imported-font-root', type=Path,
                       help=f'Font directory for --out-root (default: {DEFAULT_FONT_ROOT.as_posix()})')
     auto.add_argument('--lua', action='append', type=Path, default=[])
+    auto.add_argument('--drag-script', type=Path, help='Existing target Lua script for the draggable prefab root')
     auto.add_argument('--identity-namespace', default='legacy-ui')
     auto.add_argument('--preserve-hierarchy', action='store_true')
 
@@ -74,6 +75,7 @@ def main() -> int:
     plan.add_argument('--visual-assets',type=Path)
     plan.add_argument('--identity-namespace',default='legacy-ui')
     plan.add_argument('--font-uuid', help='explicit imported target font UUID; otherwise preview fallback is reported')
+    plan.add_argument('--drag-script', type=Path, help='Existing target Lua script for the draggable prefab root')
     plan.add_argument('--out', required=True, type=Path)
     run = commands.add_parser('run')
     run.add_argument('--plan', required=True, type=Path)
@@ -94,6 +96,7 @@ def main() -> int:
     for name in ('atlas-root', 'merge-tga', 'texture-packer', 'report'):
         convert.add_argument('--' + name, type=Path)
     convert.add_argument('--font-uuid')
+    convert.add_argument('--drag-script', type=Path, help='Existing target Lua script for the draggable prefab root')
     convert.add_argument('--identity-namespace',default='legacy-ui')
     convert.add_argument('--prepare-resources', action='store_true', help='explicitly generate resources in the chosen staging atlas root')
     args = parser.parse_args()
@@ -104,7 +107,7 @@ def main() -> int:
             result = automatic_convert(args.ini, out_root=args.out_root, client_root=args.client_root,
                 prefab_root=args.prefab_root, atlas_output_root=args.atlas_output_root,
                 atlas_root=args.atlas_root, imported_font_root=args.imported_font_root, lua_paths=args.lua,
-                identity_namespace=args.identity_namespace, preserve_hierarchy=args.preserve_hierarchy,
+                identity_namespace=args.identity_namespace, preserve_hierarchy=args.preserve_hierarchy, drag_script=args.drag_script,
                 progress=lambda message: print(message, file=sys.stderr, flush=True)).report
         elif args.command == 'repair-references':
             from .reference_repair import repair_references
@@ -132,7 +135,7 @@ def main() -> int:
             if visual_assets:
                 atlas_root = Path(visual_assets.get('atlasAssetRoot') or
                                   (Path(visual_assets['assetsRoot']) / LEGACY_ATLAS_ASSET_SUBDIR))
-            options = ConversionOptions(Path(source['input']), out.parent / 'project/assets/Prefab', args.client_root, atlas_root, font_uuid=args.font_uuid,visual_assets=visual_assets,identity_namespace=args.identity_namespace)
+            options = ConversionOptions(Path(source['input']), out.parent / 'project/assets/Prefab', args.client_root, atlas_root, font_uuid=args.font_uuid,visual_assets=visual_assets,identity_namespace=args.identity_namespace, drag_script=args.drag_script)
             result = create_migration_plan(options, source, read_json(args.decisions) if args.decisions else {})
             write_report(out, result, store=report_store)
             result = {'ok': True, 'out': str(out), 'sourceNodes': result['sourceNodeCount'],
@@ -151,7 +154,7 @@ def main() -> int:
         else:
             options = ConversionOptions(ini_path=args.ini, prefab_root=args.prefab_root, client_root=args.client_root,
                 atlas_root=args.atlas_root, merge_tga=args.merge_tga, texture_packer=args.texture_packer,
-                report_path=json_output(args.report) if args.report else None, prepare_resources=args.prepare_resources, font_uuid=args.font_uuid,identity_namespace=args.identity_namespace)
+                report_path=json_output(args.report) if args.report else None, prepare_resources=args.prepare_resources, font_uuid=args.font_uuid,identity_namespace=args.identity_namespace, drag_script=args.drag_script)
             converted = convert_ini(options)
             result = generation_summary(converted.report, converted.report_path)
         print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -65,6 +65,8 @@ def test_matching_escaped_value_and_ineligible_keys(tmp_path):
     prepare_localization(hd, manifest, client, [{key: text(key) for key in keys}])
     entries = manifest['localization']['tables'][PREFIX + 'string.txt']['entries']
     assert entries['NEWLINE']['value'] == 'line\nnext'
+    assert entries['DIFF']['sourceValue'] == 'before'
+    assert entries['MISSING_IN_TARGET']['sourceValue'] == 'missing'
     assert all('reason' in entries[key] for key in keys[1:])
 
 

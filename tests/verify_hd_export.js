@@ -92,6 +92,14 @@ function exportPrefab(source, project, stagedAssets) {
         };
         const fireFs = {...fs, ensureDirSync: directory => fs.mkdirSync(directory, {recursive: true})};
         Module._load = function (name, ...args) {
+            // Creator provides iconv-lite to its plugins. A standalone Windows
+            // Node installation also ships it with npm, outside the project.
+            if (name === 'iconv-lite') {
+                const filename = require.resolve(name, {paths: [
+                    packageRoot, path.join(path.dirname(process.execPath), 'node_modules', 'npm'),
+                ]});
+                return moduleLoad.call(this, filename, ...args);
+            }
             return name === 'fire-fs' ? fireFs : moduleLoad.call(this, name, ...args);
         };
         const parse = require(path.join(packageRoot, 'core', 'parser', 'ConvertFireToJson.js'));

@@ -59,7 +59,7 @@ def atlas_asset_subdir_for_output(assets: Path, atlas_output_root: Path) -> Path
 def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Path | None = None,
                       atlas_root: Path | None = None, imported_font_root: Path | None = None,
                       lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
-                      preserve_hierarchy=False,
+                      preserve_hierarchy=False, drag_script: Path | None = None,
                       progress: Callable[[str], None] | None = None,
                       work_root: Path | None = None, atlas_destination: Path | None = None,
                       publication=None, existing_prefab: Path | None = None,
@@ -128,7 +128,14 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             atlas_asset_subdir=atlas_asset_subdir,
             project_root=next((p.parent for p in existing_prefab.parents if p.name.lower() == 'assets'), None) if existing_prefab else None,
             reuse_target_assets=atlas_destination is not None)
+        if visual.get('hdCapabilities', {}).get('targetDrag') and any(
+                cfg.get('._WndType') == 'WndFrame' and cfg.get('IsCustomDragable', '0') != '0'
+                for cfg in audit['sections'].values()):
+            from .frame_drag import prepare_drag_script
+            prepare_drag_script(visual, drag_script, existing_prefab, publication)
         save('visual-assets', visual)
+        if 'hdCapabilities' in visual:
+            report.update(hdCapabilities=visual['hdCapabilities'], targetProject=visual.get('targetProject'))
         report['resourceCache'] = visual.get('cacheSummary', {})
         image_warnings = []
         report['resourceWarnings'] = []
@@ -174,6 +181,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             plan['graphPlan']['assetUuid'] = old_meta['uuid']
         save('plan', plan)
         report.update(sourceNodes=plan['sourceNodeCount'], targetNodes=plan['targetNodeCount'],
+                      visualBindings=plan['visualBindings'], localizationTables=plan['localizationTables'],
                       simplifications=plan['simplifications'], warnings=plan['warnings'], pageDefaults=plan.get('pageDefaults', []),
                       reviewSummary={k: plan['automaticReview'][k] for k in ('selected', 'retained')})
         save('runtime-contract', plan['adapterContract'])
@@ -237,13 +245,13 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
                       atlas_root: Path | None = None, imported_font_root: Path | None = None,
                       prefab_root: Path | None = None, atlas_output_root: Path | None = None,
                       lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
-                      preserve_hierarchy=False,
+                      preserve_hierarchy=False, drag_script: Path | None = None,
                       progress: Callable[[str], None] | None = None) -> ConversionResult:
     if out_root is not None and (prefab_root is not None or atlas_output_root is not None):
         raise ValueError('--out-root cannot be combined with final output directories')
     kwargs = dict(client_root=client_root, atlas_root=atlas_root, imported_font_root=imported_font_root,
                   lua_paths=lua_paths, identity_namespace=identity_namespace,
-                  preserve_hierarchy=preserve_hierarchy, progress=progress)
+                  preserve_hierarchy=preserve_hierarchy, drag_script=drag_script, progress=progress)
     if out_root is not None:
         if out_root.exists(): raise FileExistsError(out_root)
         if not ini.is_file(): raise FileNotFoundError(ini)
@@ -297,7 +305,8 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
                       atlas_asset_subdir=atlas_asset_subdir)
         result = _convert_package(ini, out_root=task / 'package', **kwargs)
         report.update({k: v for k, v in result.report.items() if k in
-                       {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications',
+                       {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications', 'visualBindings', 'localizationTables',
+                        'hdCapabilities', 'targetProject',
                         'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'resourceCache', 'layoutRefresh', 'sourceFrameCount', 'gameIndex', 'fontMappings', 'fallbackFont'}})
         if not result.ok:
             raise RuntimeError(result.report.get('error', 'Conversion failed'))

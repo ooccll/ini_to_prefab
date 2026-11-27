@@ -156,7 +156,8 @@ def bind_control_fonts(builder):
             if errors:
                 binding['unmappedStates'] = errors
                 raise ValueError('Unresolved state fonts would change the normal-state fallback')
-            _check_control_owner(builder, name, toggle)
+            legacy_owner = toggle and not capabilities.get('toggleFontOwnerIsToggle')
+            _check_control_owner(builder, name, legacy_owner)
             host = [c for c in _components(builder, owner_id) if c['__type__'] == 'cc.' + title]
             if len(host) != 1:
                 raise ValueError(f'Target requires one cc.{title}')
@@ -171,7 +172,7 @@ def bind_control_fonts(builder):
             binding['reason'] = str(exc)
             builder.report['warnings'].append({'code': f'hd_{title.lower()}_fonts_static', 'node': name, **binding})
             continue
-        state_owner = button_extension(builder, owner_id) if toggle else host[0]
+        state_owner = button_extension(builder, owner_id) if legacy_owner else host[0]
         state_owner.update(ids, labelTransTarget={'__id__': target_id})
         targets[target_id] = owner_id
         schemes = catalog['schemes']
@@ -187,5 +188,5 @@ def bind_control_fonts(builder):
             rgb = effective['color'] if effective else [initial_rgb[k] for k in 'rgb']
             state_owner[color_field] = _color(*rgb)
             colors[color_field] = list(rgb)
-        binding.update(mapped=True, sourceText=source_name, targetNode=builder.objects[target_id]['_name'],
+        binding.update(mapped=True, owner=state_owner['__type__'], sourceText=source_name, targetNode=builder.objects[target_id]['_name'],
                        schemeIds=ids, colors=colors)

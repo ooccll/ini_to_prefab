@@ -1,0 +1,254 @@
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+
+import pytest
+
+from ini_to_prefab import pipeline
+from ini_to_prefab.default_paths import DEFAULT_ASSETS_ROOT
+from ini_to_prefab.hd_hit_area import polygon_from_mask
+from ini_to_prefab.hd_rich_text import preview_runs
+from ini_to_prefab.planning import validate_localization_tables
+from ini_to_prefab.toolkit import call_json, tool
+from test_existing_components_only import build
+from test_hd_frame_drag import RECT
+
+
+def mask(rows):
+    bits = sum((pixel == '#') << i for i, pixel in enumerate(''.join(rows)))
+    w, h = len(rows[0]), len(rows)
+    return struct.pack('<II', w, h) + bits.to_bytes((w * h + 7) // 8, 'little')
+
+
+@pytest.mark.parametrize('rows', [
+    ['###', '#.#', '###'], ['#..', '..#'], ['#.', '.#'], ['...'], ['.' * 199 + '#' + '.' * 200],
+])
+def test_ineligible_mask_never_fills_holes_or_drops_islands(rows):
+    with pytest.raises(ValueError):
+        polygon_from_mask(mask(rows))
+
+
+def test_hit_area_bit_order_dimensions_and_quantized_y_axis():
+    polygon = polygon_from_mask(mask(['##..', '....', '....']))
+    assert {(p['x'], p['y']) for p in polygon} == {(0, 1), (.5, 1), (.5, .67), (0, .67)}
+    with pytest.raises(ValueError):
+        polygon_from_mask(mask(['###'])[:-1])
+
+
+def test_control_tip_state_precedence_and_missing_key():
+    fields = {'._WndType': 'WndCheckBox', '._Parent': 'Root', 'DisableCheck': '1', 'CheckedWhenCreate': '1',
+              'OrgTip': '2', '$Tip': 'any', '$TipChecked': 'checked', '$TipDisable': r'off\nnow\r',
+              'ShowTipType': '2', 'TipBgFrame': '3', 'TipRichText': '1'}
+    builder, objects, report = build({
+        'Check': fields, 'Placeholder': dict(fields, **dict.fromkeys(('$Tip', '$TipChecked', '$TipDisable'), 'TiP')),
+        'Missing': {'._WndType': 'WndButton', '._Parent': 'Root', '$Tip': 'absent'}},
+        visual_assets={'hdCapabilities': {'hoverTips': True}})
+    check, placeholder = [o for o in objects if o['__type__'] == 'cc.Toggle']
+    assert check['buttonTipsText'] == 'off\nnow\\r' and check['buttonTipsPosition'] == 3
+    assert 'buttonTipsEnabled' not in placeholder
+    binding = builder.visual_bindings['Check']['hoverTips']
+    assert binding['selectedField'] == '$TipDisable'
+    assert set(binding['differences']) == {'$TipDisable', '$TipChecked', 'TipRichText', 'TipBgFrame'}
+    assert any(w.get('node') == 'Missing' and not w['mapped'] for w in report['warnings'])
+
+
+def test_missing_checked_tip_uses_valid_common_key_in_same_table():
+    cfg = {'._WndType': 'WndCheckBox', '._Parent': 'Root', '$TipChecked': 'missing',
+           'CheckedWhenCreate': '1', '$Tip': 'base'}
+    table = 'Scheme/Case/string.txt'
+    assets = {'hdCapabilities': {'hoverTips': True}, 'localization': {'clientRoot': '.',
+              'tables': {table: {'tablePath': table, 'entries': {'base': {'value': 'common'}}}}}}
+    builder, objects, _ = build({'Check': cfg}, visual_assets=assets)
+    check = next(o for o in objects if o['__type__'] == 'cc.Toggle')
+    assert check['buttonTipsText'] == 'common' and check['buttonTipsKey'] == 'base'
+    assert '$TipChecked' in builder.visual_bindings['Check']['hoverTips']['differences']
+
+
+def test_root_binding_with_reserved_variable_falls_back(tmp_path, monkeypatch):
+    from ini_to_prefab import frame_drag
+    existing = tmp_path / 'Existing.prefab'
+    existing.touch()
+    records = {1: {'variables': [{'__id__': 2}]}, 2: {'name': '_dragTarget_9'}}
+    def read(_tool, op, *args):
+        if op == 'tree':
+            return {'root': {'components': [{'type': 'cc.LuaBind', 'id': 1}]}}
+        return {'object': records[int(args[2])]}
+    monkeypatch.setattr(frame_drag, 'call_json', read)
+    manifest = {'hdCapabilities': {'targetDrag': True, 'buttonTouch': True}}
+    frame_drag.prepare_drag_script(manifest, existing=existing)
+    _, objects, report = build({'Frame': {'._WndType': 'WndFrame', '._Parent': 'Root',
+                               'IsCustomDragable': '1', **RECT}}, visual_assets=manifest)
+    warning = next(w for w in report['warnings'] if w['code'] == 'frame_drag_target_unavailable')
+    assert '_dragTarget_9' in warning['reason'] and warning['areaNode'] == 'Frame__dragArea'
+    assert not any('_N$dragTarget' in obj for obj in objects)
+
+
+def test_final_graph_shares_five_tables_between_tips_labels_and_rich_text():
+    nodes = [{'key': str(i), 'name': f'Node{i}'} for i in range(7)]
+    def ref(i, table, kind):
+        attrs = ({'key': 'K', 'tablePath': table} if kind == 'cc.Localization' else
+                 {'buttonTipsEnabled': True, 'buttonTipsTable': table, 'buttonTipsKey': 'K'})
+        return {'node': str(i), 'type': kind, 'attrs': attrs}
+    refs = [ref(i, f'T{i}', 'cc.Localization') for i in range(4)]
+    refs.extend([ref(4, 'T4', 'cc.Toggle'), ref(5, 'T4', 'cc.Button'), ref(6, 'T5', 'cc.Button')])
+    graph = {'nodes': nodes, 'components': refs}
+    refs[-1]['attrs']['_enabled'] = False
+    assert len(validate_localization_tables(graph)) == 5
+    refs[-1]['attrs']['_enabled'] = True
+    with pytest.raises(ValueError, match=r'6 张.*T5（Node6）'):
+        validate_localization_tables(graph)
+
+
+def test_rich_run_keeps_escaping_newlines_and_only_verified_font_styles():
+    label = {'_spacingX': 0, '_N$file': {'__uuid__': 'font'}}
+    styles = {'5': {'stroke': 0, 'shadow': 0, 'uuid': 'font', 'color': [255, 0, 0], 'size': 17}}
+    raw = r'<text>text="A & <KEY Use>\n\"B\""font=5</text>'
+    assert preview_runs(raw, label, {}, styles) == '<color=#ff0000><size=17>A &amp; [Use]<br/>"B"</size></color>'
+    for invalid in (raw.replace('font=5', 'font=9'), raw.replace('font=5', 'image=5'), raw + '<img/>'):
+        with pytest.raises(ValueError):
+            preview_runs(invalid, label, {}, styles)
+
+
+DX = DEFAULT_ASSETS_ROOT.parent
+CLIENT = Path('G:/HD/sword3-products/client')
+
+
+def native_nodes(tree):
+    yield tree
+    for child in tree.get('children', []):
+        yield from native_nodes(child)
+
+
+def test_old_dx_and_vk_capabilities(tmp_path):
+    from ini_to_prefab.target_creator import load_hd_project
+    from test_hd_frame_drag import hd_assets
+    project = hd_assets(tmp_path).parent
+    ext = project.parent / 'engine/cocos2d/core/components/CCButtonExt.js'
+    with ext.open('a') as stream:
+        stream.write('checkedNormalFontSchemeId: labelTransTarget:')
+    parser = project / 'packages/creator-luacpp-support/core/parser'
+    (parser / 'Toggle.js').write_text('toggleStates(buttonExt) checkedNormalFontSchemeId buttonTransList')
+    manifest = {'inputs': []}
+    assert load_hd_project(project, manifest)
+    caps = manifest['hdCapabilities']
+    assert caps['buttonTouch'] and caps['toggleFonts'] and not caps['toggleFontOwnerIsToggle']
+    assert not any(caps[k] for k in ('targetDrag', 'buttonHitPolygon', 'hoverTips', 'globalAlpha', 'richLocalization'))
+    assert load_hd_project(project.with_name('project'), {'inputs': []}) is None
+
+
+@pytest.mark.skipif(not (DX / 'packages/creator-luacpp-support/bin/flatc.exe').exists() or not shutil.which('node'),
+                    reason='requires installed DX exporter')
+def test_current_dx_exports_old_buttonext_font_binding():
+    from test_hd_button_fonts import NORMAL
+    sections = {'Check': {'._WndType': 'WndCheckBox', '._Parent': 'Root', 'UncheckFont': '0',
+                          'MouseOverFont': '1', 'MouseDownFont': '2', 'DisableFont': '3', 'CheckFont': '4'},
+                'Handle': {'._WndType': 'Handle', '._Parent': 'Check'},
+                'Caption': {'._WndType': 'Text', '._Parent': 'Handle', '$Text': 'Title', 'OrgText': '1'}}
+    assets = {'hdCapabilities': {'toggleFonts': True},
+              'targetFontSchemes': {'schemes': {str(i): {'uuid': NORMAL, 'color': [240]*3, 'size': 16,
+                  'stroke': 0, 'shadow': 0} for i in range(5)}, 'colors': {}, 'rejected': {}}}
+    _, objects, _ = build(sections, visual_assets=assets, font_uuid=NORMAL)
+    assert next(o for o in objects if o['__type__'] == 'cc.ButtonExt')['checkedNormalFontSchemeId'] == 4
+    export = subprocess.run(['node', Path(__file__).with_name('verify_hd_export.js'), '-', DX],
+                            input=json.dumps(objects), capture_output=True, encoding='utf8', timeout=60)
+    assert export.returncode == 0, export.stderr
+    toggle = next(n['object'] for n in native_nodes(json.loads(export.stdout)['root']) if n['object_type'] == 'Toggle')
+    state, = toggle['buttonTransList']
+    assert state['labelTarget'] == 'Handle/Caption' and state['checkedNormalFontSchemeId'] == 4
+    assert state['fontSchemes'] == dict(normalId=0, hoverId=1, pressedId=2, disabledId=3)
+
+
+@pytest.mark.skipif(not (DX / 'packages/creator-luacpp-support/bin/flatc.exe').exists() or
+                    not (CLIENT / 'ui/Font/fzht_GBK.TTF').is_file() or not shutil.which('node'),
+                    reason='requires installed DX exporter and source font catalog')
+def test_auto_package_round_trips_new_dx_fields(tmp_path, monkeypatch):
+    from PIL import Image
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    client = tmp_path / 'client'
+    ui = client / 'ui'
+    for relative in ['Scheme/Elem/Font.ini', 'Scheme/Elem/fontlist.ini', 'Scheme/Elem/Color.txt', 'Font/fzht_GBK.TTF']:
+        destination = ui / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(CLIENT / 'ui' / relative, destination)
+    tables = ui / 'Scheme/Case'
+    tables.mkdir()
+    (tables / 'string.txt').write_bytes('ID\tLength\tString\nSTR_TONG_WAR_TIP\t0\t<text>text="帮会正在开战中" </text>\n'.encode('gbk'))
+    (tables / 'String_ActionBarBind.txt').write_bytes('ID\tLength\tString\nSTR_ABB_PLAN\t0\t命名\n'.encode('gbk'))
+    (ui / 'hit.bin').write_bytes(mask(['##..', '#...', '#...', '#...']))
+    artwork = ui / 'Image/Screen/Glass.png'
+    artwork.parent.mkdir(parents=True)
+    Image.new('RGBA', (8, 8), 'white').save(artwork)
+    frame = {'._WndType': 'WndFrame', 'IsCustomDragable': '1', 'Width': '100', 'Height': '80', **RECT}
+    sections = {'Panel': {**frame, 'Alpha': '128', 'StringTable': 'ui/Scheme/Case/String_ActionBarBind.txt'},
+                'Dialog': {**frame, '._Parent': 'Panel'},
+                'Action': {'._WndType': 'WndButton', '._Parent': 'Dialog', 'Width': '25', 'Height': '30',
+                           '$Tip': 'STR_ABB_PLAN', 'TipTableType': '1', 'ShowTipType': '1', 'AreaFile': 'ui/hit.bin'},
+                'Check': {'._WndType': 'WndCheckBox', '._Parent': 'Dialog', 'Width': '40', 'Height': '25',
+                          'UncheckFont': '0', 'MouseOverFont': '1', 'MouseDownFont': '2', 'DisableFont': '3', 'CheckFont': '4',
+                          '$Tip': 'normal', '$TipChecked': 'selected', 'CheckedWhenCreate': '1', 'OrgTip': '1'},
+                'TextHandle': {'._WndType': 'Handle', '._Parent': 'Check'},
+                'Caption': {'._WndType': 'Text', '._Parent': 'TextHandle', 'OrgText': '1', '$Text': 'Title', 'FontScheme': '0'},
+                'Art': {'._WndType': 'Handle', '._Parent': 'Dialog', 'Width': '90', 'Height': '70'},
+                'Message': {'._WndType': 'Text', '._Parent': 'Art', '$Text': 'STR_TONG_WAR_TIP', 'RichText': '1',
+                            'Width': '100', 'Height': '44', 'FontScheme': '0', 'EventID': '1'}}
+    for name, extra in [('Glass', {'ImageType': '16', 'CommonAlpha': '1', 'EventID': '1'}),
+                        ('Plain', {'CommonAlpha': '1'}), ('Neighbor', {'CommonAlpha': '0'})]:
+        sections[name] = {'._WndType': 'Image', '._Parent': 'Art', 'Image': 'ui/Image/Screen/Glass.png',
+                          'Frame': '0', 'Width': '20', 'Height': '20', 'Alpha': '61', **extra}
+    ini = ui / 'Config/Default/Panel.ini'
+    ini.parent.mkdir(parents=True)
+    batch = '\n'.join(f'set {n} {k} {v}' for n, cfg in sections.items() for k, v in cfg.items())
+    subprocess.run([tool('ini_tool'), 'batch', ini, '-', '--input-encoding', 'utf8'],
+                   input=batch.encode('utf8'), capture_output=True, check=True)
+    result = pipeline.automatic_convert(ini, client_root=client, imported_font_root=DEFAULT_ASSETS_ROOT / 'Fonts',
+                                        out_root=tmp_path / 'package', drag_script=Path('Lua/UI/Login/UILoginRole.lua'))
+    assert result.ok, result.report.get('error')
+    from ini_to_prefab.frame_drag import prepare_drag_script
+    manifest = {'hdCapabilities': {'targetDrag': True}, 'targetProject': str(DX), 'inputs': []}
+    prepare_drag_script(manifest, existing=result.prefab_path)
+    assert manifest['rootDragBinding']['scriptPath'] == 'Lua/UI/Login/UILoginRole.lua'
+    assert call_json('prefab_tool', 'validate', result.prefab_path, '--force')['errors'] == 0
+    assert set(result.report['localizationTables']) == {'Scheme/Case/string.txt', 'Scheme/Case/String_ActionBarBind.txt'}
+    graph = subprocess.run(['node', Path(__file__).with_name('verify_hd_export.js'), result.prefab_path,
+                            DX, tmp_path / 'package/project/assets'], capture_output=True, encoding='utf8', timeout=60)
+    assert graph.returncode == 0, graph.stderr
+    nodes = {t['object'].get('node', t['object'])['name']: t['object'] for t in native_nodes(json.loads(graph.stdout)['root'])}
+    action, check = nodes['Action'], nodes['Check']
+    assert action['tips']['textRef'] == {'tablePath': 'Scheme/Case/String_ActionBarBind.txt', 'key': 'STR_ABB_PLAN'}
+    assert action['tips']['content'] == '命名' and action['tips']['position'] == 'FollowMouse'
+    assert len(action['hitPolygon']) == 6
+    assert check['tips']['content'] == 'selected'
+    states, = [t for t in check['buttonTransList'] if t.get('fontSchemes')]
+    assert states['fontSchemes'] == dict(normalId=0, hoverId=1, pressedId=2, disabledId=3)
+    assert states['checkedNormalFontSchemeId'] == 4 and states['labelTarget'].endswith('Caption')
+    assert nodes['Message__text']['textRef']['key'] == 'STR_TONG_WAR_TIP'
+    assert nodes['Message__text']['text'] == '<font>帮会正在开战中</font>'
+    # Resolve the exported references through the DX editor's two-language
+    # preview contract using an isolated translation pack.
+    localized = client / 'i18n/en_US/ui/Scheme/Case'
+    localized.mkdir(parents=True)
+    (localized / 'string.txt').write_text('ID\tLength\tString\nSTR_TONG_WAR_TIP\t0\t<text>text="At war"</text>\n', encoding='utf8')
+    (localized / 'String_ActionBarBind.txt').write_text('ID\tLength\tString\nSTR_ABB_PLAN\t0\tRename\n', encoding='utf8')
+    probe = """
+const [plugin, ui, refs] = process.argv.slice(1);
+const tables = require(plugin + '/tables'), rich = require(plugin + '/rich-text');
+const values = JSON.parse(refs).map(ref => ['', 'en_US'].map(locale =>
+    rich.convert(tables.resolve(ui, ref.tablePath, ref.key, locale).value, null, locale, true)));
+console.log(JSON.stringify(values));
+"""
+    preview = subprocess.run(['node', '-e', probe, DX / 'packages/localization-editor', ui,
+                              json.dumps([nodes['Message__text']['textRef'], action['tips']['textRef']])],
+                             capture_output=True, encoding='utf8', check=True)
+    assert json.loads(preview.stdout) == [['帮会正在开战中', 'At war'], ['命名', 'Rename']]
+    assert nodes['Panel']['opacity'] == 128
+    assert nodes['Glass__background']['bBackgroundBlur']
+    for n in ('Glass__background', 'Plain'):
+        assert nodes[n]['node']['followGlobalUIAlpha'] and nodes[n]['node'].get('opacity', 255) == 255
+    assert nodes['Neighbor']['node']['opacity'] == 61 and not nodes['Neighbor']['node'].get('followGlobalUIAlpha')
+    bind = nodes['Panel']['luaBind']
+    assert bind['constVariables'] == [{'name': '_dragCount', 'value': '2'}]
+    pairs = {v['nodeName']: v['nodePath'] for v in bind['variables']}
+    assert pairs == {'_dragHandle_1': 'Panel__dragArea', '_dragTarget_1': '_r_o_o_t_',
+                     '_dragHandle_2': 'Dialog/Dialog__dragArea', '_dragTarget_2': 'Dialog'}

@@ -2,7 +2,7 @@
 
 文档索引：[HD 工程属性映射](hd-native-mapping.md) · [正式图集与单图转换](official-resource-conversion.md) · [历史图集同步说明](atlas-sync.md) · [UIEditor 属性映射](uieditor-prop-map.md) · [文档与源码入口](source-reference.md)
 
-为转换器接入 DX 新增功能时，先看[DX 新增 UI 功能接入 INI 转 Prefab](dx-feature-integration.md)，其中列出了现有映射、当前版本的兼容问题、待开发项和验收样例。
+DX 按钮提示、位图热区、拖窗根脚本、图片全局透明度、富文本词条和版本兼容规则见 [DX 新增 UI 功能接入 INI 转 Prefab](dx-feature-integration.md)。
 
 批量转换某个目录里的 UITex 图集和独立图片时，可以直接使用 [独立资源转换工具](atlas-batch.md)。
 

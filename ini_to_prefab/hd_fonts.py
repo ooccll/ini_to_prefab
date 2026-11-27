@@ -69,9 +69,11 @@ def prepare_schemes(hd, manifest, client_root, used_ids):
     parser = hd.project / 'packages/creator-luacpp-support/core/parser'
     if not hd.supports({
         hd.engine / 'cocos2d/core/components/CCLabelExt.js': ('fontSchemeId:', 'fontSchemeColorName:'),
-        parser / 'Label.js': ('cc.LabelExt', 'FontSchemes.labelReference', 'FontSchemes.labelColor'),
-        parser / 'FontSchemes.js': ('labelReference', 'getSchemeStyle'),
-    }):
+        parser / 'Label.js': ('cc.LabelExt', 'FontSchemes.labelColor'),
+        parser / 'FontSchemes.js': ('getSchemeStyle',),
+    }) or not any(hd.supports({parser / 'Label.js': ('FontSchemes.' + method,),
+                               parser / 'FontSchemes.js': (method,)})
+                  for method in ('labelConfiguration', 'labelReference')):
         manifest['targetFontSchemes'] = {'schemes': {}, 'colors': {}, 'rejected': {},
                                          'reason': 'Target does not expose the HD Label font contract'}
         return

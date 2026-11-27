@@ -1,45 +1,45 @@
 # DX 新增 UI 功能接入 INI 转 Prefab
 
-截至 2026-11-27，目标为 DX（`CocosCreator/project_hd`，本机 SVN r6191），对照为 VK（`CocosCreator/project`，本机 SVN r2006563）。两者均使用 Creator 2.4.9。转换器基线为 Git `3dedb79`。新增映射只使用目标已安装的组件和资源，无法等价转换时保留静态结果、源字段和告警。下面的“已接入”指可在转换器中找到生成路径，实际游戏表现按文末步骤验收。本页记录实施计划，已有转换规则和样例见[现行属性映射](hd-native-mapping.md)，本机工程与旧 KGUI 源码位置见[源码入口](source-reference.md)。
+目标为 DX（`CocosCreator/project_hd`，本机 SVN r6191），对照为 VK（`CocosCreator/project`，本机 SVN r2006563）。两者均使用 Creator 2.4.9。转换器按目标引擎、导出器和插件逐项选择已有组件及属性。以下说明适用于 GUI 一键转换和命令行自动转换。其它属性和本机工程位置见[现行属性映射](hd-native-mapping.md)与[源码入口](source-reference.md)。
 
-**建议先修两个已复现的能力误判，再开发目标拖动、按钮提示和不规则热区。** 文字、毛玻璃、跨节点布局、交互滚动条已有实现，后续主要补兼容和验收。
+`result.json` 的 `hdCapabilities` 给出目标工程的探测结果，`visualBindings` 按源节点记录绑定和回退原因。`localizationTables` 按表列出最终预制中引用它的节点。隔离包的 `visual-assets.json` 另有输入文件摘要。自动验证使用本机 DX 导出器和 FlatBuffers 编译器，覆盖范围见[新增功能回归](../tests/test_dx_integration.py)。
 
 ## 1. DX 的七个制作工具如何接入
 
 | DX 工具（位于 `project_hd/packages/`） | 转换器的交付内容 | 当前状态 |
 |---|---|---|
-| 字体方案 `font-scheme-editor` | 将旧字体编号和已验证的样式关联到 Label 或控件状态。在 Creator 中继续维护字体、描边、阴影。 | 普通 TTF Label 和 Button 已接入。Toggle 五态需修复版本探测。 |
+| 字体方案 `font-scheme-editor` | 将旧字体编号和已验证的样式关联到 Label 或控件状态。在 Creator 中继续维护字体、描边、阴影。 | 支持普通 TTF Label、Button 四态、Toggle 五态，按已安装版本选取字段持有者。 |
 | 公共颜色库 `color-library-editor` | 有显式 `FontColor`，且源、目标同名 RGB 一致时，写入字体方案的颜色覆盖。公共颜色的引用查询与修改由插件提供。 | 已有颜色核验和静态回退。 |
 | 六档字号 `font-scale-toolbar` | 用生成的 Label 在 −2、−1、0、+1、+2、+3 档检查换行、裁剪、遮挡。关闭后仍以原始字号保存。 | 复用 Creator 工具，无需在转换器生成六份样式。 |
-| 多语言字符串表 `localization-editor` | 保留表路径、词条和基础文案，便于在 Creator 中搜索、换绑与维护。 | 已支持普通 Label。RichText、提示绑定及整份预制的联合计数待补。 |
-| 按钮多边形热区 `button-hit-area` | 把旧窗口命中位图转换为可在 Inspector 编辑的轮廓。插件也可手绘或从透明底黑色 PNG 生成。 | 当前仅记录 `AreaFile`，自动转换待补。 |
-| 拖动区域 `drag-area-editor` | 生成热区和目标之间的有效引用，例如拖标题栏移动所属窗口。 | 已生成矩形热区，指定窗口与加载时自动绑定待补。 |
+| 多语言字符串表 `localization-editor` | 保留表路径、词条和基础文案，便于在 Creator 中搜索、换绑与维护。 | 支持 Label、可等价转换的 RichText 分段和控件提示，按单个预制联合计数。 |
+| 按钮多边形热区 `button-hit-area` | 把普通按钮的独立命中位图转换为 Inspector 可编辑的轮廓。 | 核对两位小数量化后所有源像素中心的命中结果。 |
+| 拖动区域 `drag-area-editor` | 生成热区与所属窗口之间的节点引用。 | 已验证根脚本时支持根窗口与嵌套窗口；条件不足时生成矩形热区并告警。 |
 | 层级引用定位 `hierarchy-reference-reveal` | 保留正确节点引用，使制作人员可点击字体目标、拖动目标、滚动条等字段，在树中定位。 | 复用 Creator 插件，验收引用经过节点精简、重排和重新保存后仍指向原目标。 |
 
-## 2. 优先修复能力探测
+## 2. 版本探测和字体兼容
 
-在本机对上述 DX 执行 [load_hd_project / HdCreator.capabilities](../ini_to_prefab/target_creator.py)，12 项中有 10 项为真，`buttonTouch` 和 `toggleFonts` 为假。两项均可在当前 DX 引擎和导出器中找到实现。VK 走原有转换路径。开发时保留逐项探测及输入文件摘要，使旧版 DX、当前 DX、VK 各自使用能实际导出的字段。
+Git 基线 `3dedb79` 在本机将 `buttonTouch` 和 `toggleFonts` 误判为假。新版探测兼容 r6191 与旧字段。字体目录核验还识别 Label 导出器的新入口 `labelConfiguration`，使已经匹配的字体编号与公共颜色能继续写入预制。VK 沿用原有转换路径。见[版本探测](../ini_to_prefab/target_creator.py)和[字体目录核验](../ini_to_prefab/hd_fonts.py)。
 
-| 能力 | 误判原因与改动位置 | 完成标准 |
+| 能力 | 转换规则 | 验收字段 |
 |---|---|---|
 | Button 触摸扩展 | 旧探针在 `Button.js` 中查找 `buttonExt.freedrag`。r6191 改用 `DragBindings.getNativeFreeDrag(buttonExt)`，并兼容读取 `_freedrag` 和 `freedrag`。在 `target_creator.py` 识别新旧读法，把“支持基础触摸扩展”和“能绑定目标拖动”分别判定。 | r6191 上恢复 `buttonTouch=true`。旧 DX 继续生成其支持的触摸字段，VK 保持原有序列化结果。 |
-| Toggle 五态字体 | 旧探针查找 `toggleStates(buttonExt)`。r6191 的 `Toggle.js` 改为 `toggleStates(source)`，`FontSchemes.stateSource` 优先用 Toggle，也能回读旧 ButtonExt 的有效引用。转换器目前把五态写在 ButtonExt。调整[字体状态绑定](../ini_to_prefab/hd_controls.py)及探针，按目标版本选择唯一持有者。 | 新产物、旧 ButtonExt 样例都能导出同一个文字目标和五个预期 ID。前四项在 `fontSchemes`，已选常态在 `checkedNormalFontSchemeId`。Creator 保存重开后保持一致。 |
+| Toggle 五态字体 | r6191 的 `FontSchemes.stateSource` 优先读取 Toggle，兼容旧 ButtonExt 的有效引用。转换器按目标版本把文字引用和五态写在同一个持有者上。见[字体状态绑定](../ini_to_prefab/hd_controls.py)。 | 导出结果的前四项在 `fontSchemes`，已选常态在 `checkedNormalFontSchemeId`。 |
 
-可复现的基线用例是 [test_hd_frame_drag.py](../tests/test_hd_frame_drag.py) 中的 `installed_hd_exporter`，当前停在 `buttonTouch` 断言。已有按钮和 Toggle 字体单测中有手工传入能力值的样例，修复时还需跑真实安装工程的探测和导出。
+[拖动热区回归](../tests/test_hd_frame_drag.py)同时覆盖旧触摸字段和真实安装工程。[DX 集成回归](../tests/test_dx_integration.py)还将新 Toggle 和旧 ButtonExt 字体绑定分别交给当前导出器。
 
-## 3. 待开发的四类属性映射
+## 3. 新增属性映射
 
 ### 3.1 窗口拖动目标
 
-[frame_drag.py](../ini_to_prefab/frame_drag.py) 已将 `WndFrame.IsCustomDragable` 和 `DragAreaLeft/Top/Width/Height` 转成无贴图的矩形 Button，保留左上偏移、尺寸和前景控件点击优先级。目前即使创建成功也会报告 `frame_drag_target_unavailable`。
+[窗口拖动转换](../ini_to_prefab/frame_drag.py)将 `WndFrame.IsCustomDragable` 和 `DragAreaLeft/Top/Width/Height` 转成无贴图的矩形 Button，保留左上偏移、尺寸和前景控件点击优先级。GUI 的“DX 拖窗根脚本（可选）”与 `auto --drag-script` 均可指定目标 `JX3Native/ui` 中已存在、供该窗口使用的 Lua 脚本。重复发布时可复用已有根 LuaBind 的脚本路径。已有变量、动画引用或保留名冲突会报告具体原因。当前转换器不会迁移手工添加的 Lua 变量和动画绑定；这类预制可先用 `--out-root` 输出候选，核对原有绑定。
 
 - 在热区节点保留普通 `cc.Button + cc.ButtonExt`。按当前 DX 序列化契约启用目标模式（`_targetDragMode=1`），关闭自身自由拖动，将 `_N$dragTarget`（导出器兼容旧字段 `dragTarget`）的节点引用指向源窗口。窗口就是预制根时可用默认根。嵌套窗口必须指向对应祖先。参见 DX 的 `CCButtonExt.js` 和 `core/parser/DragBindings.js`。
-- 绑定目标时，DX 要求独立导出的预制根有且只有一个带有效 `scriptPath` 的 `cc.LuaBind`。现有生成流程没有通用的根脚本绑定来源。有可验证的现成绑定才启用自动拖动。缺失绑定、目标不在同一祖先链、保留变量名冲突时，保留热区，记录具体原因。由 DX 导出器生成 `_dragHandle_N`、`_dragTarget_N`、`_dragCount`，客户端加载时自动绑定。
+- 绑定目标时，DX 要求独立导出的预制根有且只有一个带有效 `scriptPath` 的 `cc.LuaBind`。缺失绑定、导出时路径失效或保留变量名冲突时，保留热区并记录原因。DX 导出器生成 `_dragHandle_N`、`_dragTarget_N`、`_dragCount`，客户端加载时自动绑定。
 - 分别拖动根窗口和嵌套窗口，核对实际移动的对象。标题栏与关闭按钮重叠时关闭按钮可点。缺脚本时报告回退。核对 `visualBindings.<窗口>.frameDrag`、实际导出的根 LuaBind 配对和客户端拖动结果。
 
 ### 3.2 Button / Toggle 悬停提示
 
-旧 KGUI 的 `IniWndBuilder.cpp::AppendTipByKey` 读取通用 `$Tip`，Button 还可有 `$TipDisable`，Toggle 还可有 `$TipChecked` 和 `$TipDisable`。空值和忽略大小写的占位词 `tip` 表示无提示。当前转换器尚无 DX 提示字段的生成路径。
+旧 KGUI 的 `IniWndBuilder.cpp::AppendTipByKey` 读取通用 `$Tip`，Button 还可有 `$TipDisable`，Toggle 还可有 `$TipChecked` 和 `$TipDisable`。空值和忽略大小写的占位词 `tip` 表示无提示。转换器按初始禁用、勾选状态选择有效文案并映射位置，状态或外观差异逐项记录在 `hoverTips.differences`。详见[提示转换](../ini_to_prefab/hd_tips.py)。
 
 | 源数据 | DX 写入与限制 |
 |---|---|
@@ -52,7 +52,7 @@
 
 ### 3.3 普通按钮多边形命中区
 
-旧 `AreaFile` 指向独立命中位图。KGUI 的 `driver/Graphic/kareatest.h` 先读宽、高两个无符号整数，随后按 `ceil(宽×高/8)` 读数据。像素索引为 `x + y × 宽`，每字节从低位起。转换器目前只把该键列入运行时差异。[现有控件生成](../ini_to_prefab/core.py)
+旧 `AreaFile` 指向独立命中位图。KGUI 的 `driver/Graphic/kareatest.h` 先读宽、高两个无符号整数，随后按 `ceil(宽×高/8)` 读数据。像素索引为 `x + y × 宽`，每字节从低位起。[热区转换](../ini_to_prefab/hd_hit_area.py)沿像素边界构造轮廓，量化、检查自交并逐行比对源命中。失败时 `hd_hit_area_rectangular` 会列出资源路径和原因。
 
 - 仅在实际导出为普通 Button、尺寸有效且源位图可解析时自动提取轮廓。源坐标左上起算，DX 使用按钮矩形左下为原点、两轴 0～1 的坐标。将轮廓存入 `buttonHitPolygon` 的 JSON 字符串并启用 `buttonHitPolygonEnabled`。
 - 以 DX `button-hit-area/geometry.js::polygonForStorage` 为准，产出单一无自交轮廓、3～50 点，并复核保留两位小数后的形状。含孔、多岛、极窄部位、坏文件或精简后命中结果显著改变时，保留原始资源引用、矩形回退及原因。按钮显示图片的透明度不能证明源命中范围，Toggle 当前也没有对应的多边形导出入口。
@@ -60,15 +60,15 @@
 
 ### 3.4 图片跟随全局界面透明度
 
-旧 `Image.CommonAlpha` 默认关闭。开启时，KGUI 的 `KItemImage::GetComponentAlpha` 使用 **全局透明度 × 父级透明度 / 255**。普通的 `Alpha` 仍有自己的局部透明度语义。DX 支持 `cc.Widget.followGlobalUIAlpha`，导出在节点的 `followGlobalUIAlpha` 字段。当前转换器仅在部分图片限制中记录 CommonAlpha。
+旧 `Image.CommonAlpha` 默认关闭。开启时，KGUI 的 `KItemImage::GetComponentAlpha` 使用 **全局透明度 × 父级透明度 / 255**。转换器在实际绘图节点启用 `cc.Widget.followGlobalUIAlpha`，保留祖先透明度，并将图片自身的局部透明度恢复为 255。无绘图帧或级联影响其它子节点时记录 `hd_common_alpha_static`。见[透明度映射](../ini_to_prefab/hd_alpha.py)。
 
 实现时在真正负责绘图的 Sprite 节点复用或配置 Widget。检查节点精简、父级透明度、装饰子节点以及毛玻璃拆出的绘图节点。只在目标级联与源等价时启用。验收组合至少含源开/关、父级半透明、嵌套节点和全局透明度改变。普通图片与毛玻璃各取一例，检验重复衰减及相邻控件是否被误改。
 
 ## 4. 多语言扩展与现有映射回归
 
-**富文本与五表限制。** [hd_localization.py](../ini_to_prefab/hd_localization.py) 已为普通 Text 处理 `$Text`、`OrgText`、`TableType` 及根 `StringTable`，目标 TXT 优先、KBT 后备。现有生成路径把 `cc.Localization` 挂到实际显示的 Label。扩展 RichText 时，先核对源 `RichText` 开关、真实标记和 DX `localization-editor/rich-text.js` 支持的分段、转义、换行及字体样式。验证语义匹配后，在生成逻辑和允许列表中接入 DX 已有的 `cc.RichText`。见[组件允许列表](../ini_to_prefab/planning.py)。输入框、占位文字及无法还原的标记沿用静态文案与告警。
+**富文本与五表限制。** [词条解析](../ini_to_prefab/hd_localization.py)处理公共表、根节点私表以及目标 TXT 优先、KBT 后备的规则。普通文字绑定到实际显示的 Label；启用富文本且词条包含可验证的 `<text>…</text>` 分段时，生成 `cc.RichText + cc.Localization`。支持分段文字、换行、引号、`<KEY …>` 和可用同一 TTF 表达的字号与颜色。分段含未知属性、不匹配的字体、描边或阴影时保留静态文字并告警。输入框和占位文字沿用静态文案。见[富文本映射](../ini_to_prefab/hd_rich_text.py)。
 
-在**最终单个预制**上，按 DX `ConvertFireToJson.js` 统计启用的 Label/RichText 词条及 Button/Toggle 提示所引用的不同表，一张表重复引用只算一次。五张应成功，第六张应在发布前指出超限的表和节点，可让制作人员调整或明确选择静态回退。校验基础文本、`textRef.tablePath/key` 和两种语言下的实际显示。
+在**最终单个预制**上，按 DX `ConvertFireToJson.js` 统计启用的 Label/RichText 词条及 Button/Toggle 提示所引用的不同表，同一张表只计一次。使用五张表可通过校验；第六张会在生成或发布前停止，并列出表名及其引用节点。制作人员可据此合并表或将相应源文案改为字面文本。
 
 | 已有映射 | 保留的规则与新增验收重点 |
 |---|---|

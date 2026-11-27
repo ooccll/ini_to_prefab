@@ -15,11 +15,11 @@ from .workspace import filesystem_path
 # Only components already present in the target Cocos project may be generated.
 # Extend this set only after checking the target engine, never by shipping a script.
 EXISTING_COMPONENT_TYPES = {
-    'cc.Sprite', 'cc.SpriteExt', 'cc.Label', 'cc.LabelOutline', 'cc.LabelShadow', 'cc.LabelExt', 'cc.Localization', 'cc.Button',
+    'cc.Sprite', 'cc.SpriteExt', 'cc.Label', 'cc.RichText', 'cc.LabelOutline', 'cc.LabelShadow', 'cc.LabelExt', 'cc.Localization', 'cc.Button',
     'cc.Toggle', 'cc.ToggleGroupIndex', 'cc.ToggleGroup', 'cc.ToggleObject', 'cc.ButtonExt',
     'cc.EditBox', 'cc.ScrollView', 'cc.Layout', 'cc.Widget', 'cc.Mask',
     'cc.SFX', 'cc.MiniScene', 'cc.VideoPlayer', 'cc.WebView',
-    'cc.Animation', 'cc.Scrollbar',
+    'cc.Animation', 'cc.Scrollbar', 'cc.LuaBind',
 }
 
 
@@ -214,6 +214,28 @@ def symbolic_plan(objects: list[dict], identity: str) -> dict:
             'assetUuid': str(uuid.uuid5(uuid.NAMESPACE_URL, identity + '/prefab'))}
 
 
+def validate_localization_tables(graph):
+    names = {node['key']: node['name'] for node in graph.get('nodes', [])}
+    tables = {}
+    for component in graph.get('components', []):
+        attrs = component['attrs']
+        if attrs.get('_enabled') is False:
+            continue
+        if component['type'] == 'cc.Localization' and attrs.get('key'):
+            table = attrs.get('tablePath')
+        elif (component['type'] in {'cc.Button', 'cc.Toggle'} and attrs.get('buttonTipsEnabled') and
+              attrs.get('buttonTipsKey')):
+            table = (attrs.get('buttonTipsTable') or '').strip()
+        else:
+            continue
+        if table:
+            tables.setdefault(table, []).append(names[component['node']])
+    if len(tables) > 5:
+        details = '；'.join(f'{table}（{", ".join(nodes)}）' for table, nodes in tables.items())
+        raise ValueError(f'单个预制最多使用 5 张字符串表，当前 {len(tables)} 张：{details}')
+    return tables
+
+
 def check_snapshot(snapshot: list[dict]) -> None:
     for record in snapshot:
         path = filesystem_path(Path(record['path']))
@@ -236,6 +258,7 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
         raise ValueError('Only existing target components are allowed; regenerate plan: ' + ', '.join(unknown))
     check_snapshot(plan['inputs'])
     check_snapshot(plan.get('resources', []))
+    validate_localization_tables(plan['graphPlan'])
     checked_tools = verify_tools()
     if not checked_tools['ok']: raise ValueError('bundled tool hash mismatch')
     if plan['toolHashes'] != {r['path']: r['actual'] for r in checked_tools['files']}:
@@ -275,7 +298,7 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
                 'count': len(refresh['customComponentsNotExecuted']),
                 'reason': 'prefab_render does not execute generated JavaScript components; Creator runtime verification is required'})
     report = {'ok': validation_error is None and refresh_error is None, 'kind': 'ini-migration-result', 'output': str(output), 'dryRun': dry_run,
-        'layoutRefresh': refresh, 'animationAssets': animation_files,
+        'layoutRefresh': refresh, 'animationAssets': animation_files, 'localizationTables': plan.get('localizationTables', {}),
         'generation': result, 'validation': validation, 'simplifications': plan['simplifications'],
         'pageDefaults': plan.get('pageDefaults', []), 'bindings': plan['bindings'], 'positioning': plan.get('positioning', {}), 'layoutContract':plan.get('layoutContract'), 'visualBindings':plan.get('visualBindings',{}), 'controlProperties': plan.get('controlProperties', {}), 'warnings': warnings, 'adapterContract': plan['adapterContract'],
         'stages': {'generation': 'checked' if dry_run else 'success',

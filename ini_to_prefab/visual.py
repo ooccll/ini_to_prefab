@@ -614,7 +614,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     from .core import _load_colors
     elem=client/'ui/Scheme/Elem'
     colors=_load_colors(elem/'Color.txt')
-    from .hd_fonts import used_scheme_ids, prepare_schemes
+    from .hd_fonts import used_scheme_ids
     used_schemes=set()
     for audit in audits:
         used_schemes.update(used_scheme_ids(audit['sections']))
@@ -637,12 +637,6 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             'color':list(colors.get(scheme.get('Color','white').lower(),(240,240,240))),
             'stroke':int(scheme.get('BorderSize','0')),'strokeColor':list(colors.get(scheme.get('BorderColor','black').lower(),(0,0,0))),
             'shadow':int(scheme.get('ProjectionSize','0')),'shadowColor':list(colors.get(scheme.get('ProjectionColor','black').lower(),(0,0,0)))}
-    if hd and used_schemes:
-        prepare_schemes(hd, manifest, client, used_schemes)
-    if hd and manifest['hdCapabilities']['localization']:
-        from .hd_localization import prepare_localization
-        prepare_localization(hd, manifest, client, [audit['sections'] for audit in audits])
     if hd:
-        from .hd_toggle_images import prepare_transparent_page_frame
-        prepare_transparent_page_frame(hd, manifest, [audit['sections'] for audit in audits])
+        hd.prepare_bindings(client, [audit['sections'] for audit in audits], used_schemes)
     return manifest

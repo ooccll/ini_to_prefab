@@ -20,7 +20,7 @@ HD 普通按钮在 `cc.Button` 上保存文字目标、四态字体及状态特�
 
 `WndFrame` 设置 `IsCustomDragable=1` 且热区宽高均大于零时，转换器生成名为 `<窗口名>__dragArea` 的直接子节点。热区在该窗口的直接子节点中忽略大小写查重，每次冲突在末尾追加一个下划线。`DragAreaLeft`、`DragAreaTop` 是相对窗口左上角的偏移，`DragAreaWidth`、`DragAreaHeight` 是热区尺寸。例如 `NewPet` 的热区左距为 26，顶距为 0，尺寸为 1145 × 50，即使超过窗口右边缘也保留原值。
 
-热区使用无贴图、无点击过渡的 `cc.Button`，排在窗口已有子节点下层，使重叠的关闭按钮等控件优先接收点击。探测到目标支持按钮触摸扩展时，转换器会开启 `cc.ButtonExt.swallowTouches`，关闭热区自身的 `freedrag`。DX r6191 的导出器已支持目标拖动，当前转换器仍只生成矩形热区。报告的 `visualBindings.<窗口名>.frameDrag.areaNode` 给出实际按钮名，`frame_drag_target_unavailable` 表示整窗拖动仍待绑定。当前版本的能力误判、根 LuaBind 条件和接入步骤见 [DX 新功能实施说明](dx-feature-integration.md)。
+热区使用无贴图、无点击过渡的 `cc.Button`，排在窗口已有子节点下层，使重叠的关闭按钮等控件优先接收点击。在支持目标拖动的 DX 上，指定或复用经过核验的根 LuaBind 脚本后，热区的 `cc.ButtonExt._N$dragTarget` 指向所属窗口。报告的 `visualBindings.<窗口名>.frameDrag` 给出热区名、目标和映射状态；`frame_drag_target_unavailable` 给出仅生成矩形的原因。参见 [DX 拖动条件和用法](dx-feature-integration.md#31-窗口拖动目标)。
 
 ## 图片毛玻璃
 
@@ -41,13 +41,15 @@ HD 转换器为以下四种 `ImageType` 启用 `cc.SpriteExt` 的「实时背景
 
 `WndCheckBox` 使用 `cc.Toggle` 保存未勾选、已勾选两套常态、悬停、按下和禁用贴图。底图由单独的 Sprite 子节点承载，使导出器能把控件识别为 Toggle，同时保留原点击矩形。只有八个状态均有可解析的 SpriteFrame 时才启用八态切换。INI 中省略的组使用 UITex 的第 0 组。多帧组使用首帧并报告；独立的禁用悬停图与禁用图不同时也会报告。勾选框初始显示帧单独根据勾选及禁用状态选择。
 
-转换器的五态字体分支将字段写入同节点的 `cc.ButtonExt`，其中 `CheckFont` 是已选常态的字体。DX r6191 优先读取 `cc.Toggle` 并兼容旧载体，当前转换器在此版本误判能力，导致该分支未启用。修复与回归要求见 [DX 新功能实施说明](dx-feature-integration.md)。勾选框的状态特效由 `cc.Toggle` 引用。两个额外的禁用悬停特效只有与对应禁用态等价时才能合并。报告的 `visualBindings` 记录各状态来自哪个 INI 字段。
+DX r6191 的五态字体字段写在 `cc.Toggle`，仅支持旧字段的 DX 写在同节点的 `cc.ButtonExt`。`CheckFont` 对应已选常态，报告中的 `toggleFonts.owner` 标明实际持有者。勾选框的状态特效由 `cc.Toggle` 引用。两个额外的禁用悬停特效只有与对应禁用态等价时才能合并。报告的 `visualBindings` 记录各状态来自哪个 INI 字段。
 
 ## 字符串表和多语言
 
 查表文字在同一个 Label 节点上生成 `cc.Localization`。交互文字使用其实际显示文字的子节点。公共表来自 `TableType=0`，私表来自 `TableType=1` 和本界面的 `StringTable`。工具同时核对源表词条、目标基准表词条及本次转换显示的文案。导出结果包含基础文案及 `textRef.tablePath`、`textRef.key`，其它语种交给目标工程原有机制处理。
 
 字面文本、空文字保留原样。缺键、目标文案变化、无法等价显示的标记，以及导出时会被合并为静态字符串的 EditBox 输入和占位文字，保留静态结果。可在报告中查找 `hd_localization_static`。目标基准表优先使用 TXT，同名 TXT 缺失时按目标规则读取 KBT；生成计划也记录这项文件优先关系。
+
+可等价转换的富文本词条使用 `cc.RichText + cc.Localization`。Button 和 Toggle 的查表提示通过控件自身保存表和词条。三类引用在最终预制上合并计数，超过五张时生成前列出表和节点。普通按钮的位图热区、提示状态差异和图片全局透明度规则见 [DX 新增属性映射](dx-feature-integration.md#3-新增属性映射)。
 
 ## 跨节点挂靠
 

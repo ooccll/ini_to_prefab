@@ -52,6 +52,7 @@ class ConversionOptions:
     identity_namespace: str = "legacy-ui"
     work_root: Path | None = None
     texture_root: Path | None = None
+    drag_script: Path | None = None
 
     def resolve(self) -> "ConversionOptions":
         self.ini_path = Path(self.ini_path).resolve()
@@ -755,11 +756,11 @@ class PrefabBuilder:
         image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
         capabilities = self.visual_assets.get('hdCapabilities', {})
         hd_toggle = (cfg.get('._WndType') == 'WndCheckBox' and
-                     any(capabilities.get(k) for k in ('toggleImages', 'toggleFonts', 'toggleSfx')))
+                     any(capabilities.get(k) for k in ('toggleImages', 'toggleFonts', 'toggleSfx', 'hoverTips')))
         # Child type dispatch prefers Sprite over Toggle. At the prefab root the
         # reader takes the first supported component, including a Button's Sprite.
         hd_button_root = (name == self.root_name and cfg.get('._WndType') == 'WndButton' and
-                          any(capabilities.get(key) for key in ('buttonTouch', 'buttonFonts', 'buttonSfx')))
+                          any(capabilities.get(key) for key in ('buttonTouch', 'buttonFonts', 'buttonSfx', 'hoverTips', 'buttonHitPolygon')))
         separate_control_sprite = hd_toggle or hd_button_root
         if separate_control_sprite and not image:
             return []
@@ -784,6 +785,10 @@ class PrefabBuilder:
                 self._warn_missing_image(name, image, None, reason)
         native_blur = False
         separate_blur_sprite = False
+        from .item_events import MOUSE_EVENTS, event_mask
+        separate_alpha_sprite = (cfg.get('._WndType') == 'Image' and _int(cfg.get('CommonAlpha'))
+                                 and capabilities.get('globalAlpha') and
+                                 (event_mask(cfg.get('EventID')) & MOUSE_EVENTS or self.children.get(name)))
         blur_note = None
         if background_blur:
             native_blur, blur_note = self._background_blur_support(image_type, cfg, data, capabilities)
@@ -793,7 +798,6 @@ class PrefabBuilder:
             else:
                 # The exporter serializes a node with a button as a Button.
                 # Give an interactive Image its own Sprite render node.
-                from .item_events import MOUSE_EVENTS, event_mask
                 separate_blur_sprite = bool(event_mask(cfg.get('EventID')) & MOUSE_EVENTS)
         owner_id=node_id
         # A distinct background paint rectangle needs an internal renderer, while the original node keeps the hit rectangle.
@@ -809,7 +813,7 @@ class PrefabBuilder:
             current = ancestor.get('._Parent')
         # Filled/rotated paint bounds have already been cropped/transformed by
         # the source renderer. Reconstruct their uncropped drawing rectangle.
-        if (image_type in {1,2,3,4,6,7,8,9} or transformed or separate_blur_sprite or
+        if (image_type in {1,2,3,4,6,7,8,9} or transformed or separate_blur_sprite or separate_alpha_sprite or
                 (separate_control_sprite and not (paint and fact_rect))):
             w,h = self.objects[node_id]['_contentSize']['width'], self.objects[node_id]['_contentSize']['height']
             base = fact_rect or {'x':0, 'y':0, 'w':w, 'h':h}
@@ -819,7 +823,7 @@ class PrefabBuilder:
                     w=_num(cfg.get('ImageWidth')) if _num(cfg.get('ImageWidth'))>0 else w,
                     h=_num(cfg.get('ImageHeight')) if _num(cfg.get('ImageHeight'))>0 else h)
             fact_rect = base
-        if (separate_control_sprite or separate_blur_sprite or image_only_transform or
+        if (separate_control_sprite or separate_blur_sprite or separate_alpha_sprite or image_only_transform or
                 (paint and fact_rect and paint!=fact_rect and cfg.get("._WndType") in {"WndButton","WndCheckBox"})):
             child=copy.deepcopy(self.objects[node_id])
             child["_name"] = self.internal_child_name(node_id, name + "__background")
@@ -890,7 +894,7 @@ class PrefabBuilder:
             }
             if _int(cfg.get('Gray')):
                 limitations.append('Gray grayscale rendering')
-            if _int(cfg.get('CommonAlpha')):
+            if _int(cfg.get('CommonAlpha')) and not capabilities.get('globalAlpha'):
                 limitations.append('CommonAlpha global opacity')
             if separate_blur_sprite and cfg.get('StretchAnchorDst') and name not in self.size_anchors:
                 limitations.append('render child stretch after initial HD Widget alignment')
@@ -900,7 +904,7 @@ class PrefabBuilder:
                     'reason': 'Background blur is mapped with the listed source behavior differences',
                     'limitations': limitations,
                 })
-        if separate_blur_sprite:
+        if separate_blur_sprite or separate_alpha_sprite:
             component_ids.append(self._content_widget(owner_id))
         if owner_id!=node_id:
             self.objects[owner_id]["_components"].extend({"__id__": cid} for cid in component_ids)
@@ -960,8 +964,6 @@ class PrefabBuilder:
                     text = cfg.get('$Text', '')
                 if metadata.get("raw") and not metadata.get("found") and not literal:
                     self.report["warnings"].append({"code":"string_missing","node":name,"source":metadata.get("source"),"key":metadata.get("lookupKey")})
-            if metadata.get("vertical") or re.search(r"<[^>]+>",text):
-                self.report["warnings"].append({"code":"text_special_layout_requires_adapter","node":name})
         scheme = cfg.get("FontScheme", "")
         spacing_scale = max(0,_num(self.font_schemes.get(_int(scheme),{}).get('FontScale'),
             self.visual_assets.get('fontStyles',{}).get(scheme,{}).get('fontScale',1)))
@@ -984,6 +986,12 @@ class PrefabBuilder:
         # carries alpha; set RGB here without changing its alpha.
         owner = self.objects[node_id]
         owner["_color"] = _color(*text_color, owner.get("_opacity", 255))
+        localization, rich = self._localized_text(name, node_id, cfg, text, metadata, obj)
+        if rich:
+            self.text_effect_ids[node_id] = [self.add(localization)]
+            return self.add(rich)
+        if metadata and (metadata.get('vertical') or re.search(r'<[^>]+>', text)):
+            self.report['warnings'].append({'code': 'text_special_layout_requires_adapter', 'node': name})
         effects=[]
         if metadata.get("stroke",0)>0:
             effects.append(self.add({"__type__":"cc.LabelOutline","_name":"","_objFlags":0,"node":{"__id__":node_id},
@@ -996,36 +1004,52 @@ class PrefabBuilder:
         extension = label_extension(self, name, node_id, cfg, obj, metadata)
         if extension:
             effects.append(self.add(extension))
-        localization = self._localized_text(name, node_id, cfg, text, metadata)
         if localization:
             effects.append(self.add(localization))
         self.text_effect_ids[node_id]=effects
         return self.add(obj)
 
-    def _localized_text(self, name, node_id, cfg, text, metadata):
+    def _localized_text(self, name, node_id, cfg, text, metadata, label):
         catalog = self.visual_assets.get('localization')
-        if catalog is None or cfg.get('._WndType') != 'Text':
-            return None
+        if (catalog is None or not self.visual_assets.get('hdCapabilities', {}).get('localization', True)
+                or cfg.get('._WndType') != 'Text'):
+            return None, None
         from .hd_localization import localization_request
         request = localization_request(self.sections[self.root_name], cfg, Path(catalog['clientRoot']))
         if request is None:
-            return None
+            return None, None
         table = catalog.get('tables', {}).get(request.get('tablePath'), {})
         entry = table.get('entries', {}).get(request['key'], {})
         reason = request.get('reason') or entry.get('reason') or table.get('reason')
         if not reason and metadata.get('found') is False:
             reason = 'Source text probe did not resolve this table key'
-        if not reason and entry.get('value') != text:
+        rich = None
+        raw = entry.get('value', '')
+        markup = re.search(r'<[^>]+>', raw)
+        if not reason and markup:
+            try:
+                if (not self.visual_assets.get('hdCapabilities', {}).get('richLocalization') or
+                        not _literal_text_flag(cfg.get('RichText', '1'))):
+                    raise ValueError('源富文本开关关闭或目标未支持 RichText 词条')
+                from .hd_rich_text import preview_runs, rich_component
+                preview = preview_runs(raw, label, metadata, self.visual_assets.get('targetFontSchemes', {}).get('schemes', {}))
+                width = self.objects[node_id]['_contentSize']['width'] if metadata.get('multiLine', _bool(cfg.get('MultiLine'))) else 0
+                rich = rich_component(label, preview, width)
+            except ValueError as exc:
+                reason = str(exc)
+        elif not reason and entry.get('value') != text:
             reason = 'Target base text does not match the generated Label'
         table_path = table.get('tablePath', request.get('tablePath'))
         binding = dict(request, tablePath=table_path, mapped=not bool(reason))
+        if markup:
+            binding.update(sourceValue=raw, richText=cfg.get('RichText', '1'), renderer='cc.RichText' if rich else 'cc.Label')
         self.visual_bindings.setdefault(name, {})['localization'] = binding
         if reason:
             binding['reason'] = reason
             self.report['warnings'].append({'code': 'hd_localization_static', 'node': name, **binding})
-            return None
+            return None, None
         return {'__type__': 'cc.Localization', '_name': '', '_objFlags': 0, '_enabled': True,
-                'node': {'__id__': node_id}, 'tablePath': table_path, 'key': request['key'], '_id': ''}
+                'node': {'__id__': node_id}, 'tablePath': table_path, 'key': request['key'], '_id': ''}, rich
 
     def _text_style(self, cfg: dict[str, str]) -> tuple[int, tuple[int, int, int]]:
         scheme = self.font_schemes.get(_int(cfg.get("FontScheme")), {})
@@ -1582,6 +1606,13 @@ class PrefabBuilder:
         bind_control_fonts(self)
         bind_control_sfx(self)
         bind_toggle_images(self)
+        from .hd_tips import bind_hover_tips
+        for name, cfg in self.sections.items():
+            if cfg.get('._WndType') in {'WndButton', 'WndCheckBox', 'WndPage'}:
+                for ref in self.objects[self.node_ids[name]]['_components']:
+                    control = self.objects[ref['__id__']]
+                    if control['__type__'] in {'cc.Button', 'cc.Toggle'}:
+                        bind_hover_tips(self, name, cfg, control)
         from .frame_drag import add_frame_drag_areas
         add_frame_drag_areas(self)
         if self.script_scrolls:
@@ -2093,19 +2124,18 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     resolver = AtlasResolver(options, report)
     visual_assets = options.visual_assets
     if visual_assets is None:
-        from .hd_fonts import used_scheme_ids, prepare_schemes
+        from .hd_fonts import used_scheme_ids
         from .target_creator import load_hd_project
         project = next((p.parent for p in options.prefab_root.parents if p.name.casefold() == 'assets'), None)
         visual_assets = {'images': {}, 'fonts': {}, 'inputs': []}
         hd = load_hd_project(project, visual_assets)
         if hd:
-            prepare_schemes(hd, visual_assets, options.client_root, used_scheme_ids(sections))
-            from .hd_toggle_images import prepare_transparent_page_frame
-            prepare_transparent_page_frame(hd, visual_assets, [sections])
-            if visual_assets['hdCapabilities']['localization']:
-                from .hd_localization import prepare_localization
-                prepare_localization(hd, visual_assets, options.client_root, [sections])
-        resources.extend(visual_assets['inputs'])
+            hd.prepare_bindings(options.client_root, [sections], used_scheme_ids(sections))
+    if options.drag_script:
+        from .frame_drag import prepare_drag_script
+        visual_assets = dict(visual_assets, inputs=list(visual_assets.get('inputs', [])))
+        prepare_drag_script(visual_assets, options.drag_script)
+    resources.extend(visual_assets.get('inputs', []))
     lua_referenced_sections = {name for evidence in audit['lua']['evidence'] for name in evidence['sections']}
     script_scrolls = audit.get('scriptScrolls')
     if script_scrolls is None:
@@ -2130,7 +2160,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
             report["warnings"].append({"code": "button_state_mapping_partial", "section": name,
                 "reason": "source group/frame state semantics retained in controlProperties; target mapping requires review"})
     if len(builder.node_ids) != len(sections): raise ValueError("source sections were omitted from output")
-    runtime_keys = {"DataBinding", "ExportToLua", "RefPath", "RefNode", "AreaFile", "MousePenetrable",
+    runtime_keys = {"DataBinding", "ExportToLua", "RefPath", "RefNode", "MousePenetrable",
                     "FollowMouse", "FollowMouseOffset", "EnableClearZ", "PopupMethod", "StateCount", "ViewMutexKey"}
     supported = {"WndFrame", "WndWindow", "WndContainer", "Handle", "Image", "Animate", "Text", "WndButton", "WndCheckBox",
                  "WndPage", "WndPageSet", "WndEdit", "WndScroll", "WndList", "WndTreeList", "WndFlexContainer", "FlexHandle", "WndNewScrollBar", "Mask", "WndMask"}
@@ -2140,7 +2170,6 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         if cfg.get("._WndType") not in supported:
             report["warnings"].append({"code": "runtime_semantics_partial", "section": name, "type": cfg.get("._WndType")})
     if options.visual_assets:
-        resources.extend(options.visual_assets["inputs"])
         resources.extend(options.visual_assets.get("outputs", []))
         for entry in options.visual_assets["fonts"].values():
             for path in (Path(entry["path"]),Path(entry["path"]+".meta")):
@@ -2171,6 +2200,10 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
                 row['source'] = match
         auto_review['scrolls'] = scroll_review
     objects, changes, bindings = simplify(objects, audit, decisions)
+    from .frame_drag import bind_drag_targets
+    from .hd_hit_area import bind_hit_areas
+    bind_drag_targets(objects, builder)
+    bind_hit_areas(objects, builder)
     positioning = add_position_widgets(objects, sections, root, report)
     if specs:
         from .hd_widget_graph import bind_cross_widgets
@@ -2179,6 +2212,8 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         from .hd_size_widget_graph import bind_size_widgets
         bind_size_widgets(objects, sections, report, builder.size_anchors)
     capabilities = visual_assets.get('hdCapabilities', {})
+    from .hd_alpha import bind_global_alpha
+    bind_global_alpha(objects, builder, capabilities)
     if capabilities.get('spriteExt', capabilities.get('spriteBackgroundBlur', False)):
         # Button background simplification expects the source image to have only a Sprite.
         for node_id in range(len(objects)):
@@ -2193,6 +2228,8 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     report['warnings'].extend(lua_simplification_warnings(audit, changes))
     source_identity=logical_identity(options.identity_namespace,options.ini_path,options.client_root)
     graph_plan = symbolic_plan(objects, source_identity)
+    from .planning import validate_localization_tables
+    localization_tables = validate_localization_tables(graph_plan)
     resources.extend({"path": path, **({"absent": True} if digest is None else {"sha256": digest})}
                      for path, digest in report.get("resourceInputs", {}).items())
     check_snapshot(inputs); check_snapshot(resources)
@@ -2208,7 +2245,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     return {"kind": "ini-migration-plan", "inputs": inputs, "resources": resources,
             "toolHashes": {r["path"]:r["actual"] for r in tools["files"]}, "decisions": decisions, "automaticReview": auto_review,
             "graphPlan": graph_plan, "simplifications": changes, "bindings": bindings, "controlProperties": control_properties,
-            "positioning": positioning,
+            "positioning": positioning, "localizationTables": localization_tables,
             "animationAssets": builder.animation_assets,
             "warnings": report["warnings"], "adapterContract": adapter,
             "sourceIdentity":source_identity,"sourceNodeCount": len(sections), "targetNodeCount": len(graph_plan["nodes"]),

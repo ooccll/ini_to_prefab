@@ -45,6 +45,13 @@ class HdCreator:
         self.record_inputs({path: hashlib.sha256(raw).hexdigest() for path, raw in data.items()})
         return data
 
+    def record_absence(self, path):
+        if path.exists() or (self.publication and self.publication.watch(path) is not None):
+            raise RuntimeError(f'资源输入在转换期间发生变化: {path}')
+        absence = {'path': str(path), 'absent': True, 'sha256': None}
+        if absence not in self.manifest['inputs']:
+            self.manifest['inputs'].append(absence)
+
     def supports(self, required):
         """Check the fields actually read by this installed engine/exporter pair."""
         if not all(path.is_file() for path in required):
@@ -53,10 +60,43 @@ class HdCreator:
         return all(all(token.encode() in sources[path.resolve()] for token in tokens)
                    for path, tokens in required.items())
 
+    def prepare_bindings(self, client, sections_by_root, scheme_ids):
+        from .hd_fonts import prepare_schemes
+        from .hd_hit_area import prepare_hit_areas
+        from .hd_localization import prepare_localization
+        from .hd_rich_text import rich_scheme_ids
+        from .hd_toggle_images import prepare_transparent_page_frame
+        prepare_localization(self, self.manifest, client, sections_by_root)
+        if scheme_ids:
+            prepare_schemes(self, self.manifest, client, scheme_ids | rich_scheme_ids(self.manifest))
+        prepare_hit_areas(self, self.manifest, client, sections_by_root)
+        prepare_transparent_page_frame(self, self.manifest, sections_by_root)
+
     def capabilities(self):
         components = self.engine / 'cocos2d/core/components'
         exporter = self.project / 'packages/creator-luacpp-support'
         parser = exporter / 'core/parser'
+        schema = exporter / 'CreatorReader.fbs'
+        drag_reader = self.supports({
+            parser / 'Button.js': ('getNativeFreeDrag(buttonExt)',),
+            parser / 'DragBindings.js': ('extension._freedrag', 'extension.freedrag'),
+        })
+        toggle_owner = self.supports({
+            components / 'CCToggle.js': ("extends: require('./CCButton')", 'checkedNormalFontSchemeId:'),
+            components / 'CCButton.js': ('labelTransTarget:', 'normalFontSchemeId:'),
+            parser / 'Toggle.js': ('FontSchemes.stateSource(', 'toggleStates(source)', 'checkedNormalFontSchemeId', 'buttonTransList'),
+            parser / 'FontSchemes.js': ('toggle.labelTransTarget', 'ext.labelTransTarget', 'return toggle'),
+        })
+        tip_fields = self.supports({
+            components / 'CCButton.js': ('buttonTipsEnabled:', 'buttonTipsText:', 'buttonTipsPosition:', 'buttonTipsKey:', 'buttonTipsTable:'),
+            parser / 'HoverTips.js': ("'MouseSide', 'FollowMouse', 'Fixed'", 'tips.textRef', 'tips.content'),
+            schema: ('tips:ButtonTips;',),
+        })
+        button_tips = tip_fields and self.supports({parser / 'Button.js': ('exportHoverTips(but_component',)})
+        toggle_tips = tip_fields and self.supports({
+            components / 'CCToggle.js': ("extends: require('./CCButton')",),
+            parser / 'Toggle.js': ('exportHoverTips(toggle_component',),
+        })
         return {
             'spriteExt': self.supports({
                 components / 'CCSpriteExt.js': ("name: 'cc.SpriteExt'", 'sync:', 'flippedX:', 'flippedY:',
@@ -70,8 +110,32 @@ class HdCreator:
             }),
             'buttonTouch': self.supports({
                 components / 'CCButtonExt.js': ('freedrag:', 'swallowTouches:', 'touchDownHideTips:', 'clickSound:'),
-                parser / 'Button.js': ('buttonExt.freedrag', 'buttonExt.swallowTouches',
+                parser / 'Button.js': ('buttonExt.swallowTouches',
                                        'buttonExt.touchDownHideTips', 'buttonExt.clickSound'),
+            }) and (drag_reader or self.supports({parser / 'Button.js': ('buttonExt.freedrag',)})),
+            'targetDrag': drag_reader and self.supports({
+                components / 'CCButtonExt.js': ('_targetDragMode:', 'dragTarget:'),
+                components / 'CCLuaBind.js': ('scriptPath:', 'variables:', 'variablesTable:'),
+                parser / 'DragBindings.js': ('extension._N$dragTarget', 'appendLuaBind', '_dragHandle_', '_dragTarget_', '_dragCount'),
+                parser / 'ConvertFireToJson.js': ("require('./DragBindings').prepare", 'validateExport'),
+                parser / 'Node.js': ("require('./DragBindings').appendLuaBind",),
+                self.resources / 'Lua/Framework/UIMgr.lua': ('UIHelper.BindFreeDragFromConfig(scriptView)',),
+                self.resources / 'Lua/Helper/UIHelper.lua': ('_dragCount', '_dragHandle_', '_dragTarget_', 'UIHelper.BindFreeDrag('),
+            }),
+            'hoverTips': button_tips or toggle_tips,
+            'buttonHoverTips': button_tips,
+            'toggleHoverTips': toggle_tips,
+            'buttonHitPolygon': self.supports({
+                components / 'CCButton.js': ('buttonHitPolygonEnabled:', 'buttonHitPolygon:'),
+                parser / 'Button.js': ('polygonForStorage(but_component.buttonHitPolygon)',),
+                self.project / 'packages/button-hit-area/geometry.js': ('polygonForStorage', 'MAX_POINTS = 50'),
+                schema: ('hitPolygon:[Vec2]',),
+            }),
+            'globalAlpha': self.supports({
+                components / 'CCWidget.js': ('followGlobalUIAlpha:',),
+                parser / 'Widget.js': ('data.followGlobalUIAlpha',),
+                parser / 'Node.js': ('this._properties.followGlobalUIAlpha',),
+                schema: ('followGlobalUIAlpha:bool',),
             }),
             'buttonFonts': self.supports({
                 components / 'CCButton.js': ('labelTransTarget:', 'normalFontSchemeId:', '_labelTextColor_normal:'),
@@ -85,7 +149,8 @@ class HdCreator:
                 components / 'CCToggle.js': ('enableCheckedSprites:', 'checkedPressedSprite:', 'checkedHoverSprite:'),
                 parser / 'Toggle.js': ('enableCheckedSprites', 'checkedDisabledSprite', 'Toggle missing state image'),
             }),
-            'toggleFonts': self.supports({
+            'toggleFontOwnerIsToggle': toggle_owner,
+            'toggleFonts': toggle_owner or self.supports({
                 components / 'CCButtonExt.js': ('checkedNormalFontSchemeId:', 'labelTransTarget:'),
                 parser / 'Toggle.js': ('toggleStates(buttonExt)', 'checkedNormalFontSchemeId', 'buttonTransList'),
             }),
@@ -97,6 +162,12 @@ class HdCreator:
                 components / 'CCLocalization.js': ('cc.Localization', 'tablePath:', 'key:'),
                 parser / 'Label.js': ('cc.Localization', 'textRef = localized.ref', 'labelText = localized.value'),
                 self.project / 'packages/localization-editor/binding.js': ('tables.resolve', 'tablePath', 'cc.ClearFlag'),
+            }),
+            'richLocalization': self.supports({
+                components / 'CCRichText.js': ('cc.RichText', 'horizontalAlign:', 'lineHeight:'),
+                parser / 'RichText.js': ('textRef = localized.ref', "rich-text').convert", 'component._N$string'),
+                self.project / 'packages/localization-editor/rich-text.js': ('function convert(', 'const runs =', 'getSchemeStyle'),
+                schema: ('table RichText', 'textRef:LocalizedTextRef;'),
             }),
             'crossWidgets': self.supports({
                 components / 'CCWidget.js': ('_descendantBaseline',),

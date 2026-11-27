@@ -15,21 +15,28 @@ REPLACEMENTS = {'n': '\n', 'r': '\r', 't': '\t', '\\': '\\', '"': '"'}
 TEXT_ROW = re.compile(r'([^\t]+)\t[^\t]*\t([^\r\n\u2028\u2029]*)')
 
 
-def localization_request(root_cfg, cfg, client_root):
+TIP_KEYS = ('$Tip', '$TipDisable', '$TipChecked')
+
+
+def localization_request(root_cfg, cfg, client_root, field='$Text'):
     """Return the original table/key pair, or a reason it cannot be exported."""
     from .core import _literal_text_flag
 
-    key = cfg.get('$Text')
-    if cfg.get('._WndType') != 'Text' or not key or _literal_text_flag(cfg.get('OrgText')):
+    tip = field in TIP_KEYS
+    key = cfg.get(field)
+    if not key or _literal_text_flag(cfg.get('OrgTip' if tip else 'OrgText')):
         return None
+    if (tip and key.casefold() == 'tip') or (not tip and cfg.get('._WndType') != 'Text'):
+        return None
+    type_field = 'TipTableType' if tip else 'TableType'
     try:
-        table_type = int(cfg.get('TableType') or '0')
+        table_type = int(cfg.get(type_field) or '0')
     except ValueError:
         table_type = -1
     if table_type == 0:
         return {'tablePath': GLOBAL_TABLE, 'key': key}
     if table_type != 1:
-        return {'key': key, 'reason': 'TableType 必须为 0 或 1'}
+        return {'key': key, 'reason': type_field + ' 必须为 0 或 1'}
 
     configured = root_cfg.get('StringTable', '')
     if not configured.strip():
@@ -143,7 +150,7 @@ def _normalize_case(path):
 def _global_source_table(hd, ui):
     filepath = ui / 'filepath.txt'
     if not filepath.is_file():
-        _watch_absence(hd, filepath)
+        hd.record_absence(filepath)
         return ui / GLOBAL_TABLE
     if not filepath.resolve().is_relative_to(ui.resolve()):
         raise ValueError('源 filepath.txt 位于客户端 UI 目录之外')
@@ -158,16 +165,9 @@ def _global_source_table(hd, ui):
     return ui / GLOBAL_TABLE
 
 
-def _watch_absence(hd, path):
-    if path.exists() or (hd.publication and hd.publication.watch(path) is not None):
-        raise RuntimeError(f'字符串表来源在转换期间发生变化: {path}')
-    absence = {'path': str(path), 'absent': True, 'sha256': None}
-    if absence not in hd.manifest['inputs']:
-        hd.manifest['inputs'].append(absence)
-
-
 def prepare_localization(hd, manifest, client_root, sections_by_root):
-    if not manifest.get('hdCapabilities', {}).get('localization'):
+    caps = manifest.get('hdCapabilities', {})
+    if not (caps.get('localization') or caps.get('hoverTips')):
         return
     client = Path(client_root).resolve()
     ui = client / 'ui'
@@ -177,12 +177,21 @@ def prepare_localization(hd, manifest, client_root, sections_by_root):
     for sections in sections_by_root:
         root_cfg = _root_cfg(sections)
         for cfg in sections.values():
-            request = localization_request(root_cfg, cfg, client)
-            if request and 'tablePath' in request:
-                requests[request['tablePath']].add(request['key'])
+            kind = cfg.get('._WndType')
+            fields = []
+            if kind == 'Text' and caps.get('localization'):
+                fields = ['$Text']
+            if kind in {'WndButton', 'WndCheckBox', 'WndPage'} and caps.get('hoverTips'):
+                fields = TIP_KEYS if kind != 'WndButton' else TIP_KEYS[:2]
+            for field in fields:
+                request = localization_request(root_cfg, cfg, client, field)
+                if request and 'tablePath' in request:
+                    requests[request['tablePath']].add(request['key'])
     for table, keys in sorted(requests.items()):
         entry = {'entries': {}}
         result['tables'][table] = entry
+        source_rows = {}
+        target_rows = {}
         try:
             source = _normalize_case(_global_source_table(hd, ui) if table.casefold() == GLOBAL_TABLE.casefold() else ui / table)
             txt = _normalize_case(hd.resources / table)
@@ -193,22 +202,26 @@ def prepare_localization(hd, manifest, client_root, sections_by_root):
             if not source.resolve().is_relative_to(ui.resolve()) or not target.resolve().is_relative_to(hd.resources.resolve()):
                 raise ValueError('字符串表实际路径位于所属客户端 UI 目录之外')
             if not source.is_file():
+                if not source.exists():
+                    hd.record_absence(source)
                 raise ValueError('缺少源 TXT 字符串表')
+            source_rows = _source_rows(hd.read_inputs([source])[source.resolve()])
             if not target.is_file():
+                for missing in dict.fromkeys((txt, target)):
+                    if not missing.exists():
+                        hd.record_absence(missing)
                 raise ValueError('缺少目标基准字符串表')
             # A TXT created after reading a KBT would change exporter precedence.
             if target != txt:
-                _watch_absence(hd, target.with_suffix('.txt'))
-            snapshots = hd.read_inputs([source, target])
-            source_rows = _source_rows(snapshots[source.resolve()])
+                hd.record_absence(target.with_suffix('.txt'))
             binary = target.suffix.casefold() == '.kbt'
-            target_rows = (_target_binary_rows if binary else _target_text_rows)(snapshots[target.resolve()])
+            target_rows = (_target_binary_rows if binary else _target_text_rows)(hd.read_inputs([target])[target.resolve()])
         except (OSError, ValueError) as exc:
             entry['reason'] = str(exc)
-            entry['entries'] = dict.fromkeys(sorted(keys), {'reason': str(exc)})
-            continue
         for key in sorted(keys):
-            if key not in source_rows:
+            if 'reason' in entry:
+                record = {'reason': entry['reason']}
+            elif key not in source_rows:
                 record = {'reason': '源字符串表缺少此键'}
             elif key not in target_rows:
                 record = {'reason': '目标字符串表缺少此键'}
@@ -216,4 +229,6 @@ def prepare_localization(hd, manifest, client_root, sections_by_root):
                 record = {'reason': '源和目标字符串表文案不同'}
             else:
                 record = {'value': target_rows[key]}
+            if 'reason' in record and key in source_rows:
+                record['sourceValue'] = source_rows[key][0]
             entry['entries'][key] = record

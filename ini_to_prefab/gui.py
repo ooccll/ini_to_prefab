@@ -25,6 +25,8 @@ class App(tk.Tk):
         self.ini = tk.StringVar(value=saved['ini'])
         self.output = tk.StringVar(value=saved['prefab_root'])
         self.atlas = tk.StringVar(value=saved['atlas_output_root'])
+        self.drag_script = tk.StringVar()
+        self.ini.trace_add('write', lambda *_: self.drag_script.set(''))
         # 保留原层级目前是工具的固定策略，不允许 GUI 配置覆盖。
         self.preserve = tk.BooleanVar(value=True)
         self.generation_time = tk.StringVar(value='生成耗时：未生成')
@@ -41,7 +43,7 @@ class App(tk.Tk):
         root = ttk.Frame(self, padding=12)
         root.pack(fill='both', expand=True)
         fields = [('源 INI', self.ini, 'file'), ('Prefab 输出目录', self.output, 'dir'),
-                  ('图集输出目录', self.atlas, 'dir')]
+                  ('图集输出目录', self.atlas, 'dir'), ('DX 拖窗根脚本（可选）', self.drag_script, 'lua')]
         for row, (label, var, kind) in enumerate(fields):
             ttk.Label(root, text=label, width=27).grid(row=row, column=0, sticky='w', pady=5)
             entry = ttk.Entry(root, textvariable=var)
@@ -71,7 +73,11 @@ class App(tk.Tk):
         ttk.Label(root, textvariable=self.generation_time).grid(row=actions_row + 5, column=0, columnspan=3, sticky='w')
 
     def _browse(self, var, kind):
-        value = filedialog.askopenfilename(filetypes=[('INI', '*.ini')]) if kind == 'file' else filedialog.askdirectory()
+        if kind == 'dir':
+            value = filedialog.askdirectory()
+        else:
+            pattern = ('Lua', '*.lua') if kind == 'lua' else ('INI', '*.ini')
+            value = filedialog.askopenfilename(filetypes=[pattern])
         if value:
             var.set(value)
             self._save_settings()
@@ -88,6 +94,7 @@ class App(tk.Tk):
             messagebox.showerror('缺少输出目录', '请填写 Prefab 和图集输出目录。')
             return
         kwargs = dict(prefab_root=Path(self.output.get().strip()),
+                      drag_script=Path(self.drag_script.get().strip()) if self.drag_script.get().strip() else None,
                       atlas_output_root=Path(self.atlas.get().strip()),
                       preserve_hierarchy=True,
                       progress=lambda message: self.events.put(('log', message)))
