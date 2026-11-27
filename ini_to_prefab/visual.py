@@ -64,6 +64,8 @@ def image_key(raw: str) -> str:
 
 
 def icon_reference(cfg: dict, fact: dict) -> tuple[str | None, int, int] | None:
+    if cfg.get('._WndType') == 'WndButton':
+        return None
     raw = cfg.get('Image', '')
     alias = raw.casefold() == 'fromiconid'
     if not alias and (raw or cfg.get('._WndType') != 'Box'):
@@ -109,6 +111,7 @@ def slice_borders(width: int,height: int,image_type: int) -> tuple[int,int,int,i
 
 def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]], *, checkbox_defaults=False) -> dict:
     resource=fact.get('resource',{})
+    kind = cfg.get('._WndType')
     def group(key, default=None):
         raw=cfg.get(key) or default
         if raw is None or raw=='':return None
@@ -118,17 +121,20 @@ def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]], *, chec
             return []
         return copy.deepcopy(frames) if frames else []
     states={}
-    if cfg.get('._WndType') == 'Animate':
+    if kind == 'Animate':
         # The probe's selectedFrame is only the current image, not the animation.
         raw = cfg.get('Group', '0')
         if int(raw) >= 0:
             frames = groups.get(int(raw), [])
             if frames: return {'normal': copy.deepcopy(frames)}
     for state,key in [('normal','NormalGroup'),('hover','MouseOverGroup'),('pressed','MouseDownGroup'),('disabled','DisableGroup')]:
-        default = '0' if state == 'hover' and cfg.get('._WndType') == 'WndButton' and 0 in groups else None
+        default = '0' if kind == 'WndButton' and state in {'normal', 'hover'} and 0 in groups else None
         frames=group(key, default)
         if frames is not None:states[state]=frames
-    if cfg.get('._WndType')=='WndCheckBox':
+    if kind == 'WndButton':
+        # The legacy button reads state groups. The probe can fall back to the unused Frame field.
+        return states
+    if kind == 'WndCheckBox':
         for state,key in [('unchecked','UnCheckAndEnable'),('checked','CheckAndEnable'),
             ('unchecked_disabled','UnCheckAndDisable'),('checked_disabled','CheckAndDisable'),
             ('hover_unchecked','UnCheckedAndEnableWhenMouseOver'),('hover_checked','CheckedAndEnableWhenMouseOver'),
@@ -147,7 +153,7 @@ def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]], *, chec
             if grouped:states['normal']=grouped
             elif 'Frame' in cfg:
                 selected = int(cfg['Frame'])
-            elif cfg.get('._WndType') == 'Image':
+            elif kind == 'Image':
                 mode = str(resource.get('imageType', cfg.get('ImageType', ''))).strip()
                 if mode.isdecimal() and int(mode) in BACKGROUND_BLUR_TYPES:
                     selected = 0  # KItemImage's default must also receive its slice borders.
@@ -172,7 +178,7 @@ def _missing_source(manifest, publication, source, uses, direct, details):
     for name, cfg, fact in uses:
         warning = {'code': 'missing_image_reference', 'node': name, 'image': cfg['Image'], 'reason': reason}
         resource = fact.get('resource', {})
-        if not direct:
+        if not direct and cfg.get('._WndType') != 'WndButton':
             frame = resource.get('selectedFrame')
             if frame is None and cfg.get('Frame'):
                 frame = int(cfg['Frame'])

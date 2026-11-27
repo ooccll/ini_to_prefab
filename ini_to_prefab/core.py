@@ -614,8 +614,10 @@ class PrefabBuilder:
 
     def _node(self, name: str, parent_id: int | None, parent_name: str | None) -> int:
         cfg = self.sections[name]
+        typ = cfg.get("._WndType", "")
         width, height = self._node_size(name)
-        if (width <= 0 or height <= 0) and not (self.layout_facts and self.layout_facts["nodes"][name]["status"] == "final"):
+        if (typ != 'WndButton' and (width <= 0 or height <= 0) and
+                not (self.layout_facts and self.layout_facts['nodes'][name]['status'] == 'final')):
             image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
             if image and image.casefold() != 'fromiconid' and frame >= 0 and not self._missing_image_reason(image, frame):
                 frame_data = self._resolve_frame(name, image, frame)
@@ -663,7 +665,6 @@ class PrefabBuilder:
         node_id = self.add(node)
         self.node_ids[name] = node_id
         component_ids: list[int] = []
-        typ = cfg.get("._WndType", "")
         sprite_cfg = self._icon_sprite_cfg(name, cfg)
         if typ in {"Image", "Animate", "WndButton", "WndCheckBox"} or (typ=="Box" and sprite_cfg is not cfg):
             component_ids.extend(self._sprite(name, node_id, sprite_cfg))
@@ -805,14 +806,16 @@ class PrefabBuilder:
         return self.control_groups[key]
 
     def _sprite(self, name: str, node_id: int, cfg: dict[str, str]) -> list[int]:
-        image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
+        kind = cfg.get('._WndType')
+        image = cfg.get('Image', '')
+        frame = -1 if kind == 'WndButton' else _int(cfg.get('Frame'), -1)
         capabilities = self.visual_assets.get('hdCapabilities', {})
-        hd_toggle = (cfg.get('._WndType') == 'WndCheckBox' and
+        hd_toggle = (kind == 'WndCheckBox' and
                      any(capabilities.get(k) for k in ('toggleImages', 'toggleFonts', 'toggleSfx', 'hoverTips',
                                                        'toggleHoverFrameAnim')))
         # Child type dispatch prefers Sprite over Toggle. At the prefab root the
         # reader takes the first supported component, including a Button's Sprite.
-        hd_button_root = (name == self.root_name and cfg.get('._WndType') == 'WndButton' and
+        hd_button_root = (name == self.root_name and kind == 'WndButton' and
                           any(capabilities.get(key) for key in ('buttonTouch', 'buttonFonts', 'buttonSfx', 'hoverTips',
                                                                'buttonHitPolygon', 'buttonHoverFrameAnim')))
         separate_control_sprite = hd_toggle or hd_button_root
@@ -825,7 +828,7 @@ class PrefabBuilder:
         sliced_blur = background_blur and image_type != 16
         states=self._visual_states(name,cfg)
         if states.get("normal"):frame=states["normal"][0]["frame_index"]
-        if cfg.get("._WndType") == "Animate":
+        if kind == 'Animate':
             self.visual_bindings[name] = {"defaultFrames": states.get("normal", []), "playbackImplemented": False}
             self.report["warnings"].append({"code": "animate_static_frame_only", "node": name,
                 "reason": "Default frame is rendered; animation timing and playback require runtime adaptation"})
@@ -837,6 +840,8 @@ class PrefabBuilder:
                 data = self._resolve_frame(name, image, frame, image_type)
             elif (reason := self._missing_image_reason(image, None)):
                 self._warn_missing_image(name, image, None, reason)
+        if kind == 'WndButton' and not any(states.values()):
+            return []
         native_blur = False
         separate_blur_sprite = False
         from .item_events import MOUSE_EVENTS, event_mask
@@ -856,6 +861,8 @@ class PrefabBuilder:
         owner_id=node_id
         # A distinct background paint rectangle needs an internal renderer, while the original node keeps the hit rectangle.
         paint=resource.get("stablePaintRect");fact_rect=self.layout_facts["nodes"].get(name,{}).get("rect") if self.layout_facts else None
+        # A negative state group lets ini_render derive its paint rectangle from Frame.
+        rebuild_button_paint = kind == 'WndButton' and _int(resource.get('group'), 0) < 0
         image_only_transform = image_type in {6,7,8,9}
         transformed = False
         current = name
@@ -868,17 +875,17 @@ class PrefabBuilder:
         # Filled/rotated paint bounds have already been cropped/transformed by
         # the source renderer. Reconstruct their uncropped drawing rectangle.
         if (image_type in {1,2,3,4,6,7,8,9} or transformed or separate_blur_sprite or separate_alpha_sprite or
-                (separate_control_sprite and not (paint and fact_rect))):
+                rebuild_button_paint or (separate_control_sprite and not (paint and fact_rect))):
             w,h = self.objects[node_id]['_contentSize']['width'], self.objects[node_id]['_contentSize']['height']
             base = fact_rect or {'x':0, 'y':0, 'w':w, 'h':h}
             paint = dict(base)
-            if cfg.get('._WndType') in {'WndButton','WndCheckBox'}:
+            if kind in {'WndButton', 'WndCheckBox'}:
                 paint.update(x=base['x']+_num(cfg.get('ImageRelX')), y=base['y']+_num(cfg.get('ImageRelY')),
                     w=_num(cfg.get('ImageWidth')) if _num(cfg.get('ImageWidth'))>0 else w,
                     h=_num(cfg.get('ImageHeight')) if _num(cfg.get('ImageHeight'))>0 else h)
             fact_rect = base
         if (separate_control_sprite or separate_blur_sprite or separate_alpha_sprite or image_only_transform or
-                (paint and fact_rect and paint!=fact_rect and cfg.get("._WndType") in {"WndButton","WndCheckBox"})):
+                (paint and fact_rect and paint != fact_rect and kind in {'WndButton', 'WndCheckBox'})):
             child=copy.deepcopy(self.objects[node_id])
             child["_name"] = self.internal_child_name(node_id, "Image_Bg")
             child["_parent"]={"__id__":node_id};child["_children"]=[];child["_components"]=[]
@@ -1137,7 +1144,7 @@ class PrefabBuilder:
         from .single_image import IMAGE_EXTENSIONS
         if (record and record.get("directImage")) or Path(image).suffix.lower() in IMAGE_EXTENSIONS:
             return {"normal":[{"frame_index":0,"interval_ms":0}]}
-        if cfg.get('._WndType') == 'WndButton' and self.visual_assets.get('hdCapabilities', {}).get('buttonHoverFrameAnim'):
+        if cfg.get('._WndType') == 'WndButton':
             groups, _ = self._control_image_groups(image)
         else:
             groups={int(k):v for k,v in record.get("groups", {}).items()} if record else {}

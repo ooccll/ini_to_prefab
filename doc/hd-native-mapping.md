@@ -12,6 +12,8 @@
 
 目标工程支持 ButtonExt 时，源 `WndButton` 在同一交互节点生成 `cc.Button` 和 `cc.ButtonExt`。由 Item 的 `EventID` 生成的独立热区继续持有自己的按钮和命中矩形。
 
+转换忽略 `WndButton` 的「标准帧」`Frame`。按钮背景使用独立图片或 UITex 状态组。仅靠 `Frame` 提供帧号的按钮仍会保留交互，且不会为该帧生成 `cc.Sprite`。
+
 HD 普通按钮在 `cc.Button` 上保存文字目标、四态字体及状态特效。旧 INI 的 `NormalFont`、`MouseOverFont`、`MouseDownFont`、`DisableFont` 分别对应常态、悬停、按下和禁用。旧客户端会修改按钮自身 Handle 里每个直接文字项，而 HD 按钮只有一个文字目标。因此，仅在能确定唯一文字项及其 TTF Label 时绑定。转换后可检查导出数据的 `transObject.labelTarget` 和 `fontSchemes`。
 
 `SfxNormal`、`SfxMouseOver`、`SfxMouseDown`、`SfxDisable` 的值是 Handle 内的特效项名称。特效文件仍由原来生成的 `cc.SFX` 持有。按钮通过节点引用指定每个状态使用的特效。目标不明确或缺少特效资源路径时，该槽留空并记录原因。旧客户端进入未配置状态时可能继续显示上一个特效，游戏端对空槽的播放表现需实机核对。

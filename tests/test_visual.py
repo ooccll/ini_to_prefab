@@ -19,6 +19,17 @@ def test_empty_explicit_group_does_not_fall_back_to_an_unrelated_frame():
     assert resource_frames({'NormalGroup':'104','Frame':'17'},{}, {})=={'normal':[]}
 
 
+@pytest.mark.parametrize('frame,resource', [
+    ('17', {'frameKnown': True, 'selectedFrame': 17, 'frame': 17, 'groupKey': 'DisableGroup', 'group': -1}),
+    ('invalid', {}),
+], ids=['probe-fallback', 'invalid-frame'])
+def test_button_resource_frames_ignore_standard_frame(frame, resource):
+    cfg = {'._WndType': 'WndButton', 'Frame': frame, 'ButtonDisable': '1', 'DisableGroup': '-1'}
+    fact = {'resource': resource, 'state': {'disabled': True}}
+
+    assert not any(resource_frames(cfg, fact, {}).values())
+
+
 def test_checkbox_state_matrix_preserves_checked_and_disabled_groups():
     cfg={'._WndType':'WndCheckBox','UnCheckAndEnable':'1','CheckAndEnable':'2',
          'UnCheckAndDisable':'3','CheckAndDisable':'4','CheckedAndEnableWhenMouseOver':'5'}
@@ -44,7 +55,7 @@ class Resolver:
 def test_background_paint_rect_does_not_change_button_hit_rect():
     s=OrderedDict({'Root':{'._WndType':'WndFrame','Width':'200','Height':'100'},
       'Btn':{'._WndType':'WndButton','._Parent':'Root','Width':'90','Height':'24','Left':'0','Top':'0',
-             'Image':'ui/Image/Test.UITex','NormalGroup':'104','MouseOverGroup':'105'}})
+             'Image':'ui/Image/Test.UITex','Frame':'999','NormalGroup':'104','MouseOverGroup':'105'}})
     visual={'nodes':{'Btn':{'resource':{'imageType':10,'stablePaintRect':{'x':0,'y':-3,'w':88,'h':24}},'state':{}}}}
     layout={'snapshots':[{'nodes':[]}],'nodes':{'Root':{'status':'final','rect':{'x':0,'y':0,'w':200,'h':100},'parentRect':None},
        'Btn':{'status':'final','rect':{'x':0,'y':0,'w':90,'h':24},'parentRect':{'x':0,'y':0,'w':200,'h':100}}},'clipOwners':[]}
@@ -55,10 +66,33 @@ def test_background_paint_rect_does_not_change_button_hit_rect():
     assert btn['_contentSize']['width']==90
     bg=next(o for o in objects if o.get('_name')=='Image_Bg')
     assert bg['_contentSize']['width']==88 and bg['_trs']['array'][:2]==[-1,3]
+    assert objects[bg['_components'][0]['__id__']]['_spriteFrame']=={'__uuid__':'frame-100-slice-10'}
     button=next(o for o in objects if o.get('__type__')=='cc.Button')
     assert objects[button['_N$target']['__id__']] is bg
     assert button['_N$normalSprite']['__uuid__']=='frame-100-slice-10'
     assert button['_N$hoverSprite']['__uuid__']=='frame-101-slice-10'
+
+
+def test_button_hover_group_ignores_standard_frame_paint_rect():
+    image = 'ui/Image/Test.UITex'
+    sections = {'Button': {'._WndType': 'WndButton', 'Width': '90', 'Height': '24',
+                           'Image': image, 'Frame': '17', 'NormalGroup': '-1', 'MouseOverGroup': '105'}}
+    rect = {'x': 0, 'y': 0, 'w': 90, 'h': 24}
+    layout = {'snapshots': [{'nodes': []}], 'clipOwners': [],
+              'nodes': {'Button': {'status': 'final', 'rect': rect, 'parentRect': None}}}
+    visual = {'nodes': {'Button': {'resource': {'group': -1, 'frame': 17, 'selectedFrame': 17,
+                'frameKnown': True, 'stablePaintRect': {'x': 0, 'y': 0, 'w': 44, 'h': 24}}}}}
+    assets = {'images': {image: {'rawPath': image, 'groups': {'105': [{'frame_index': 101, 'interval_ms': 100}]}}}}
+    builder = PrefabBuilder('Button', sections, {'warnings': [], 'errors': []}, Resolver(),
+                            layout_facts=layout, visual_facts=visual, visual_assets=assets)
+
+    objects = builder.build()
+    sprite, = (obj for obj in objects if obj['__type__'] == 'cc.Sprite')
+    button, = (obj for obj in objects if obj['__type__'] == 'cc.Button')
+    assert sprite['node'] == button['_N$target'] == {'__id__': builder.node_ids['Button']}
+    assert sprite['_spriteFrame'] is None
+    assert button['_N$normalSprite'] is None
+    assert button['_N$hoverSprite'] == {'__uuid__': 'frame-101-slice-0'}
 
 
 def test_text_uses_resolved_source_table_font_and_effects(tmp_path):

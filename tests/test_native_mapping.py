@@ -27,6 +27,27 @@ def node(objects,name):return next(o for o in objects if o.get('__type__')=='cc.
 def component(objects,typ):return next(o for o in objects if o.get('__type__')==typ)
 
 
+@pytest.fixture
+def button_visual_assets():
+    return {'images': {'a': {'rawPath': 'a', 'groups': {
+        '1': [{'frame_index': 0, 'interval_ms': 100}],
+    }}}}
+
+
+@pytest.mark.parametrize('visual_facts', [None, {'nodes': {'B': {'resource': {
+    'frameKnown': True, 'selectedFrame': 17, 'frame': 17, 'groupKey': 'NormalGroup', 'group': -1,
+}}}}], ids=['without-probe', 'probe-fallback'])
+def test_button_standard_frame_does_not_create_sprite_or_supply_size(visual_facts):
+    builder, objects, _ = build({'B': {
+        '._WndType': 'WndButton', '._Parent': 'Root', 'Image': 'a', 'Frame': '17', 'NormalGroup': '-1',
+    }}, visual_facts=visual_facts)
+
+    button = node(objects, 'B')
+    assert button['_contentSize'] == {'__type__': 'cc.Size', 'width': 0, 'height': 0}
+    assert component(objects, 'cc.Button')['node'] == {'__id__': builder.node_ids['B']}
+    assert not any(obj['__type__'] == 'cc.Sprite' for obj in objects)
+
+
 @pytest.mark.parametrize('mode,axis,start',[(1,0,0),(2,0,.75),(3,1,.75),(4,1,0)])
 def test_percentage_crop_uses_native_filled_sprite_without_resizing_hit_rect(mode,axis,start):
     _,objs,_=build({'Image':{'._WndType':'Image','._Parent':'Root','Width':'100','Height':'40',
@@ -48,12 +69,13 @@ def test_flip_is_isolated_from_source_node_and_its_children(mode,sx,sy):
     assert child['_parent']=={'__id__':b.node_ids['Image']}
 
 
-def test_button_crop_does_not_crop_already_cropped_paint_rect_twice():
+def test_button_crop_does_not_crop_already_cropped_paint_rect_twice(button_visual_assets):
     r={'x':0,'y':0,'w':100,'h':40}
     facts={'clipOwners':[],'snapshots':[{'nodes':[]}],'nodes':{
         'Root':{'status':'final','rect':r,'parentRect':None},'B':{'status':'final','rect':r,'parentRect':r}}}
-    b,objs,_=build({'B':{'._WndType':'WndButton','._Parent':'Root','Image':'a','Frame':'0','ImagePercent':'.25'}},
-        layout_facts=facts,visual_facts={'nodes':{'B':{'resource':{'imageType':1,'stablePaintRect':{'x':0,'y':0,'w':25,'h':40}}}}})
+    b,objs,_=build({'B':{'._WndType':'WndButton','._Parent':'Root','Image':'a','NormalGroup':'1','ImagePercent':'.25'}},
+        layout_facts=facts,visual_facts={'nodes':{'B':{'resource':{'imageType':1,'stablePaintRect':{'x':0,'y':0,'w':25,'h':40}}}}},
+        visual_assets=button_visual_assets)
     assert objs[b.sprite_targets['B']]['_contentSize']['width']==100
     assert component(objs,'cc.Sprite')['_fillRange']==.25
 
@@ -165,12 +187,13 @@ def test_unrepresentable_or_stopped_animation_does_not_generate_clip(loop,interv
 
 
 @pytest.mark.parametrize('resize,page,mapped',[('1','10',True),('0','10',False),('1','0',False)])
-def test_native_scrollbar_uses_component_refs_only_when_thumb_geometry_matches(resize,page,mapped):
+def test_native_scrollbar_uses_component_refs_only_when_thumb_geometry_matches(resize,page,mapped,button_visual_assets):
     _,objs,r=build({'Scroll':{'._WndType':'WndScroll','._Parent':'Root','Width':'100','Height':'100','ScrollHandle':'Content','VerScrollBar':'Bar'},
         'Content':{'._WndType':'Handle','._Parent':'Scroll','Width':'100','Height':'200'},
         'Bar':{'._WndType':'WndNewScrollBar','._Parent':'Scroll','Width':'10','Height':'100','Type':'1','SlideBtn':'Thumb',
                'AutoResizeSlideButton':resize,'AutoHideSlideButton':'1','PageStepCount':page},
-        'Thumb':{'._WndType':'WndButton','._Parent':'Bar','Width':'10','Height':'50','Image':'a','Frame':'0'}})
+        'Thumb':{'._WndType':'WndButton','._Parent':'Bar','Width':'10','Height':'50','Image':'a','NormalGroup':'1'}},
+        visual_assets=button_visual_assets)
     bars=[o for o in objs if o.get('__type__')=='cc.Scrollbar']
     assert bool(bars)==mapped
     if mapped:
@@ -211,13 +234,13 @@ def test_native_renderer_pixels_for_crop_and_flip(tmp_path,mode):
         if mode==8: assert p.getpixel((1,1))==(0,0,255,255) and p.getpixel((6,1))==(255,0,0,255)
 
 
-def test_transformed_button_does_not_reapply_transformed_paint_bounds():
+def test_transformed_button_does_not_reapply_transformed_paint_bounds(button_visual_assets):
     rect={'x':0,'y':0,'w':100,'h':40}
     layout={'clipOwners':[],'snapshots':[{'nodes':[]}],'nodes':{
         'Root':{'status':'final','rect':rect,'parentRect':None},'B':{'status':'final','rect':rect,'parentRect':rect}}}
-    b,objs,_=build({'B':{'._WndType':'WndButton','._Parent':'Root','Image':'a','Frame':'0','PivotScaleX':'2'}},
+    b,objs,_=build({'B':{'._WndType':'WndButton','._Parent':'Root','Image':'a','NormalGroup':'1','PivotScaleX':'2'}},
         layout_facts=layout,visual_facts={'nodes':{'B':{'resource':{'imageType':0,
-            'stablePaintRect':{'x':-50,'y':0,'w':200,'h':40}}}}})
+            'stablePaintRect':{'x':-50,'y':0,'w':200,'h':40}}}}},visual_assets=button_visual_assets)
     render=objs[b.sprite_targets['B']]
     assert render['_contentSize']['width']==100
     assert node(objs,'B')['_trs']['array'][7]==2
