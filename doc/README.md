@@ -136,7 +136,7 @@ python -m pytest -q
 
 content 比较对齐可见内容，不判断原位置；canvas 比较必须明确双方坐标原点。空白样本单独标记，结构校验和静态 PNG 不代表 Lua 运行通过。
 
-UITex 通过正式工具生成 PNG、PLIST、含 `animates` 的游戏 JSON，本工具补充三份 `.meta`；不生成或要求 `.ktx`、`.ktx.meta`。icon、item_pic 目录另按帧数处理：1 帧直接裁为独立 PNG 和 PNG META，多帧继续生成图集；输出分别保持在 `Resource/icon`、`Resource/item_pic`。独立 TGA 通过正式工具按同名 CFG 的 PreSize 缩放还原尺寸，仅输出 PNG 和 `.meta`；无 CFG 时使用 TGA 实际尺寸，工具回退警告记录到报告。PNG 直接使用，其余已支持普通图片转独立 PNG。单图 SpriteFrame 覆盖最终整图，`_atlas` 为空。发布前校验产物完整性和资源引用，失败不发布部分结果。
+UITex 通过正式工具生成 PNG、PLIST、含 `animates` 的游戏 JSON，本工具补充三份 `.meta`。`.ktx` 和 `.ktx.meta` 无需提供。`icon` 和 `item_pic` 的单帧 UITex 裁为独立 PNG 并生成 PNG META，写入 `Texture`。这两个目录的多帧 UITex 和其他目录的 UITex 以图集格式写入 `UIAtlas`。独立 TGA 通过正式工具按同名 CFG 的 PreSize 缩放还原尺寸，仅输出 PNG 和 `.meta`。无 CFG 时使用 TGA 实际尺寸，工具回退警告记录到报告。PNG 直接使用，其余已支持普通图片转独立 PNG。单图 SpriteFrame 覆盖最终整图，`_atlas` 为空。发布前校验产物完整性和资源引用，失败不发布部分结果。
 
 PLIST 的 `textureFileName` / `realTextureFileName` 必须指向最终 PNG 文件名，图集及所有 SpriteFrame 的 `rawTextureUuid` 必须匹配 `.png.meta`。`prepare-visual` 为分阶段流程在暂存副本准备资源，`plan` 校验纹理关联。图集的 6 个文件、单图的 2 个文件参与计划快照校验。
 

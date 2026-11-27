@@ -15,12 +15,16 @@ from .atlas_publication import AtlasMutex
 from .batch_atlas_asset import build_atlas
 from .batch_atlas_packing import companion_texture
 from .batch_single_image import build_image
-from .default_paths import (DEFAULT_ATLAS_ROOT, texture_root_for_atlas,
-                            resource_root_for_atlas, image_root_for_atlas, ISOLATED_RESOURCE_DIRECTORIES)
+from .default_paths import DEFAULT_ATLAS_ROOT, texture_root_for_atlas
 from .publication import Publication, digest, filename_on_disk
-from .icon_single_image import is_single_icon, OBSOLETE_SUFFIXES, remove_icon_companions
+from .icon_single_image import (is_icon_uitex, is_single_icon, installed_icon_base,
+                                OBSOLETE_SUFFIXES, remove_icon_companions)
 from .toolkit import read_json
 from .workspace import filesystem_path, safe_remove_task
+
+
+IMAGE_SOURCE_DIRECTORIES = frozenset({'icon', 'active', 'adventure', 'chapterstga', 'item_pic'})
+ICON_OUTPUT_SUFFIXES = (*SUFFIXES, '.ktx', '.ktx.meta')
 
 
 @dataclass
@@ -42,10 +46,6 @@ def texture_destination_for(atlas_destination: Path) -> Path:
         return atlas / 'Texture'
     relative = atlas.relative_to(directory.parent)
     return directory.parent / texture_root_for_atlas(relative)
-
-
-def resource_destination_for(atlas_destination: Path) -> Path | None:
-    return resource_root_for_atlas(Path(atlas_destination).expanduser().absolute())
 
 
 def slice_destination_for(atlas_destination: Path) -> Path:
@@ -127,32 +127,49 @@ def _recover(work: Path, targets: list[Path], slice_directory: Path | None = Non
 
 
 def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[str], None], *,
-                 slice_directory: Path | None, protected_pngs: set[Path]) -> bool:
-    suffixes = SUFFIXES if slice_directory is not None else single_image.SUFFIXES
+                 slice_directory: Path | None, protected_pngs: set[Path],
+                 icon: bool = False, alternate: Path | None = None) -> bool:
+    atlas = slice_directory is not None and not icon
+    suffixes = SUFFIXES if atlas else single_image.SUFFIXES
     targets = [asset_file(existing, suffix) for suffix in suffixes]
     work_root = Path(tempfile.gettempdir()).resolve() / 'uitex-atlas-batch'
-    key = hashlib.sha256(os.path.normcase(str(existing)).encode('utf-8')).hexdigest()
+    atlas_base = alternate if icon and alternate is not None else existing
+    key = hashlib.sha256(os.path.normcase(str(atlas_base)).encode('utf-8')).hexdigest()
     work = work_root / key
-    with AtlasMutex(existing):
+    with AtlasMutex(atlas_base):
         if work.exists():
-            recovery_suffixes = (*SUFFIXES, *OBSOLETE_SUFFIXES) if is_single_icon(source) else SUFFIXES
-            _recover(work, [asset_file(existing, suffix) for suffix in recovery_suffixes], slice_directory)
+            recovery = [asset_file(existing, suffix) for suffix in (ICON_OUTPUT_SUFFIXES if icon else SUFFIXES)]
+            if alternate is not None:
+                recovery = [asset_file(base, suffix) for base in (existing, alternate) for suffix in ICON_OUTPUT_SUFFIXES]
+            _recover(work, recovery, slice_directory)
             safe_remove_task(work, work_root)
         work.mkdir(parents=True)
         try:
             destinations = [existing.parent]
-            if slice_directory is not None:
+            if atlas:
                 destinations.append(slice_directory)
+            if alternate is not None:
+                destinations.append(alternate.parent)
             publication = Publication(work, work / 'journal', destinations)
             publication.watch(source)
-            for path in targets:
+            if icon != is_single_icon(source):
+                raise RuntimeError(f'源 UITex 帧数在转换期间发生变化：{source}')
+            watched = targets if alternate is None else [
+                asset_file(base, suffix) for base in (existing, alternate) for suffix in ICON_OUTPUT_SUFFIXES]
+            for path in watched:
                 publication.watch(path)
                 publication.add_lock(path)
-            if slice_directory is not None:
+            previous = existing
+            if alternate is not None:
+                installed = installed_icon_base(existing, alternate, present=lambda path: publication.watch(path) is not None)
+                if installed == alternate:
+                    (check_texture_links if icon else single_image.validate)(alternate)
+                    previous = alternate
+            if atlas:
                 baseline = {os.path.normcase(cut.name): digest(cut)
                             for cut in filesystem_path(slice_directory, descendants=True).glob('*.png')
                             if cut.is_file() and not cut.is_symlink()}
-                bundle = build_atlas(source, root, work, existing, warn=progress)
+                bundle = build_atlas(source, root, work, previous, warn=progress)
                 if bundle is None:
                     return False
                 staged, cuts = bundle
@@ -168,21 +185,25 @@ def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[s
                     publication.add_lock(target)
                     publication.add(cut, target, preserve_filename=True)
             else:
-                icon = is_single_icon(source)
                 for suffix in (OBSOLETE_SUFFIXES if icon else ('.plist', '.plist.meta')):
                     old = publication.watch(asset_file(existing, suffix))
-                    if old is not None and not icon:
+                    if old is not None and (not icon or alternate is not None):
                         raise ValueError(f'已有同名图集，无法写入单图：{existing}')
                 if source.suffix.casefold() == '.tga':
                     publication.watch(source.with_suffix('.cfg'))
-                staged = build_image(source, work, existing, warn=progress, publication=publication)
+                staged = build_image(source, work, previous, warn=progress, publication=publication)
                 if staged is None:
                     return False
-                if icon:
+                if icon and alternate is None:
                     remove_icon_companions(publication, existing)
+            if previous != existing:
+                for suffix in ICON_OUTPUT_SUFFIXES:
+                    target = asset_file(previous, suffix)
+                    if publication.watch(target) is not None:
+                        publication.remove(target)
             for path, suffix in zip(targets, suffixes):
                 publication.add(asset_file(staged, suffix), path)
-            validate = check_texture_links if slice_directory is not None else single_image.validate
+            validate = check_texture_links if atlas else single_image.validate
             publication.commit(lambda: validate(existing))
             return True
         finally:
@@ -199,9 +220,7 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
     destination = selected.resolve()
     texture = texture_destination_for(selected).resolve()
     slices = slice_destination_for(selected).resolve()
-    resource = resource_destination_for(selected)
-    isolated = {resource / name for name in ISOLATED_RESOURCE_DIRECTORIES} if resource is not None else set()
-    outputs = {destination, texture, slices} | {path.resolve() for path in isolated}
+    outputs = {destination, texture, slices}
     if not source.is_dir():
         raise ValueError(f'找不到源目录：{source}')
     for directory in outputs:
@@ -209,19 +228,20 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
             raise ValueError(f'输出路径不是目录：{directory}')
     root = source
     atlas_directory = _atlas_directory(selected)
-    if atlas_directory and atlas_directory.name.casefold() == 'uiatlas':
+    hd_layout = atlas_directory is not None and atlas_directory.name.casefold() == 'uiatlas'
+    if hd_layout:
+        outputs.add(atlas_directory.resolve().with_name('Resource').resolve())
         root = next((p for p in (source, *source.parents)
                      if p.name.casefold() == 'image' and p.parent.name.casefold() == 'ui'), source)
         if root == source:
-            isolated_source = next((p for p in (source, *source.parents)
-                                    if p.name.casefold() in ISOLATED_RESOURCE_DIRECTORIES), None)
-            if isolated_source is not None:
-                root = isolated_source.parent
+            known_directory = next((p for p in (source, *source.parents)
+                                    if p.name.casefold() in IMAGE_SOURCE_DIRECTORIES), None)
+            if known_directory is not None:
+                root = known_directory.parent
     inputs, companions = _scan(source, outputs)
     # An in-place atlas from an earlier batch can appear in the source scan as a PNG.
-    sheets = {image_root_for_atlas(selected, path.relative_to(root)).resolve()
-              / path.relative_to(root).with_suffix('.png') for path in inputs
-              if path.suffix.casefold() == '.uitex'}
+    uitex = {path for path in inputs if path.suffix.casefold() == '.uitex'}
+    sheets = {destination / path.relative_to(root).with_suffix('.png') for path in uitex}
     inputs = [path for path in inputs if path not in sheets or not path.with_suffix('.plist').is_file()]
     if not inputs:
         raise ValueError(f'源目录及其子目录中没有 UITex 或支持的独立图片：{source}')
@@ -231,40 +251,49 @@ def convert_directory(source: Path, destination: Path = DEFAULT_ATLAS_ROOT, *,
     planned = []
     for path in inputs:
         relative = path.relative_to(root)
-        parent = image_root_for_atlas(selected, relative, single=path.suffix.casefold() != '.uitex',
-                                      texture_root=texture).resolve()
+        icon = is_single_icon(path)
+        parent = texture if path not in uitex or (hd_layout and icon) else destination
         target = (parent / relative.parent).resolve() / relative.stem
-        planned.append((path, parent, target))
+        other_parent = destination if icon else texture
+        alternate = ((other_parent / relative.parent).resolve() / relative.stem
+                     if hd_layout and destination != texture and is_icon_uitex(path) else None)
+        planned.append((path, parent, target, icon, alternate, other_parent))
         by_target.setdefault(target, []).append(path)
+        if alternate is not None and alternate != target:
+            by_target.setdefault(alternate, []).append(path)
     protected = {p.resolve() for p in inputs} | companions
     protected_pngs = protected | {asset_file(target, '.png').resolve() for target in by_target}
-    atlas_count = len(sheets)
-    icons = sum(is_single_icon(path) for path in inputs)
+    atlas_count = len(uitex)
+    icons = sum(icon for _, _, _, icon, _, _ in planned)
     progress(f'找到 {atlas_count} 个 UITex（其中 {icons} 个 icon/item_pic 转单图）、{len(inputs) - atlas_count} 张独立图片。')
-    for index, (path, parent, existing) in enumerate(planned, 1):
+    for index, (path, parent, existing, icon, alternate, other_parent) in enumerate(planned, 1):
         relative = path.relative_to(root)
         label = f'[{index}/{len(inputs)}] {relative}'
         progress(f'{label}  正在转换')
         try:
-            if len(by_target[existing]) > 1:
-                names = '、'.join(str(p.relative_to(root)) for p in by_target[existing])
-                raise ValueError(f'输出文件名冲突：{names} → {existing}.png')
-            if not existing.is_relative_to(parent):
-                raise ValueError(f'输出目录链接指向所选目录之外：{existing}')
-            atlas = path.suffix.casefold() == '.uitex' and not is_single_icon(path)
-            suffixes = (*SUFFIXES, *OBSOLETE_SUFFIXES) if is_single_icon(path) else SUFFIXES if atlas else single_image.SUFFIXES
-            if any(asset_file(existing, s).is_symlink() for s in suffixes):
-                raise ValueError(f'输出文件指向符号链接：{existing}')
-            png = asset_file(existing, '.png').resolve()
-            if png in protected and png != path.resolve():
-                raise ValueError(f'输出会覆盖源图片：{png}')
-            slice_directory = slices / relative.with_suffix('') if atlas else None
+            paths = [(existing, parent)]
+            if alternate is not None:
+                paths.append((alternate, other_parent))
+            for base, output_root in paths:
+                if len(by_target[base]) > 1:
+                    names = '、'.join(str(p.relative_to(root)) for p in by_target[base])
+                    raise ValueError(f'输出文件名冲突：{names} → {base}.png')
+                if not base.is_relative_to(output_root) or (base == alternate and base == existing):
+                    raise ValueError(f'输出目录链接指向所选目录之外：{base}')
+                suffixes = (ICON_OUTPUT_SUFFIXES if icon or alternate is not None else
+                            SUFFIXES if path in uitex else single_image.SUFFIXES)
+                if any(asset_file(base, suffix).is_symlink() for suffix in suffixes):
+                    raise ValueError(f'输出文件指向符号链接：{base}')
+                png = asset_file(base, '.png').resolve()
+                if png in protected and png != path:
+                    raise ValueError(f'输出会覆盖源图片：{png}')
+            slice_directory = slices / relative.with_suffix('') if path in uitex else None
             if slice_directory is not None:
                 folder = filesystem_path(slice_directory, descendants=True)
                 if folder.resolve() != folder:
                     raise ValueError(f'散图目录指向链接：{slice_directory}')
             converted = _convert_one(path, root, existing, progress, slice_directory=slice_directory,
-                                     protected_pngs=protected_pngs)
+                                     protected_pngs=protected_pngs, icon=icon, alternate=alternate)
         except Exception as exc:
             result.failed += 1
             progress(f'{label}  失败：{exc}')

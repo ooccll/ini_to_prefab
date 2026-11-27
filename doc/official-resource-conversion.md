@@ -2,7 +2,7 @@
 
 一键转 Prefab 优先绑定目标工程已有的图集和单图。文件齐全且资源关联有效即可复用，已有帧、UUID、宫格边距和文件内容均以目标工程为准。只有目标资源缺失时才转换。分阶段准备和独立资源转换的入口见 [工具使用说明](README.md) 和 [批量资源转换](atlas-batch.md)。
 
-生成 icon、item_pic 资源时按 UITex 帧数分流。1 帧按原帧矩形裁出独立 PNG 并补齐 PNG META，多帧走正式图集流程。资源分别位于 `Resource/icon` 和 `Resource/item_pic`，保持与 Creator assets 隔离。一键转 Prefab 时以目标中已安装的格式为准。独立资源转换工具支持格式切换并保留能匹配的第 0 帧身份。
+生成 `icon`、`item_pic` 资源时按 UITex 帧数分流。1 帧按原帧矩形裁出独立 PNG 并补齐 PNG META，写到 `Texture`。多帧走正式图集流程，写到 `UIAtlas`。一键转 Prefab 会查找两个目录并沿用目标中已安装的格式。独立资源转换工具支持在这两个目录间切换格式，并保留可匹配的第 0 帧身份。
 
 本工具调用源客户端对应 Cocos 工程下 `Tools/TexUnpacker/TexUnpackerCode/` 中的正式 Python 工具拆帧和打包，并通过 `MergeTgaCli` 读取源帧、动画和校验源数据。
 

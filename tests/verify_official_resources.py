@@ -61,6 +61,7 @@ async function verifyExport(request) {
   const assets = path.join(Editor.remote.Project.path, 'assets');
   return {
     output, errors, texture, frame: nodes.Atlas.spriteFrameName,
+    singleItem: nodes.SingleItem.spriteFrameName, atlasItem: nodes.AtlasItem.spriteFrameName,
     font: {name: font.fontName, type: font.fontType, text: font.labelText},
     spriteFrames: data.spriteFrames || [],
     spriteAtlas: data.spriteAtlas || [],
@@ -111,7 +112,9 @@ def main():
     production = [game / 'ui/Image/EYaSha/EYSLogo.tga', game / 'ui/Image/EYaSha/EYSLogo.cfg',
                   game / 'ui/Image/UItimate/UICommon/RevivePanel.UITex',
                   game / 'ui/Image/UItimate/UICommon/RevivePanel.Tga',
-                  *[game / ('ui/Image/UItimate/UICommon/Button_Paper' + suffix) for suffix in ('.UITex', '.Tga', '.txt')]]
+                  *[game / ('ui/Image/UItimate/UICommon/Button_Paper' + suffix) for suffix in ('.UITex', '.Tga', '.txt')],
+                  *[game / f'ui/Image/item_pic/{name}{suffix}' for name in ('100668', '234820')
+                    for suffix in ('.UITex', '.Tga', '.txt')]]
     protected = {p: sha256(p) for p in production}
     protected.update({p: sha256(p) for p in [*OFFICIAL.glob('*.py'), *(OFFICIAL / 'lib').glob('*.py')]})
     protected.update({p: sha256(p) for p in DEFAULT_FONT_ROOT.glob('*') if p.is_file()})
@@ -131,6 +134,8 @@ def main():
         'ProductionSingle': {'._WndType': 'Image', 'Image': 'ui/Image/EYaSha/EYSLogo.tga', 'Width': '349', 'Height': '162'},
         'ProductionAtlas': {'._WndType': 'Image', 'Image': 'ui/Image/UItimate/UICommon/RevivePanel.UITex', 'Frame': '0'},
         'NamedProductionAtlas': {'._WndType': 'Image', 'Image': 'ui/Image/UItimate/UICommon/Button_Paper.UITex', 'Frame': '58', 'ImageType': '11'},
+        'SingleItem': {'._WndType': 'Image', 'Image': 'ui/Image/item_pic/100668.UITex', 'Frame': '0'},
+        'AtlasItem': {'._WndType': 'Image', 'Image': 'ui/Image/item_pic/234820.UITex', 'Frame': '0'},
         'MouseHandle': {'._WndType': 'Handle', 'EventID': '273', 'Width': '207', 'Height': '29'},
         'HoverText': {'._WndType': 'Text', 'EventID': '256', '$Text': 'Hover label', 'OrgText': '1', 'Width': '100', 'Height': '24'},
     }
@@ -151,6 +156,9 @@ def main():
         mapping = read_frame_mapping(base, packed['frames'])
         assert len(mapping) == len(packed['frames'])
     atlas_root = Path(manifest['atlasAssetRoot'])
+    assert (project / 'assets/Texture/item_pic/100668.png').is_file()
+    assert (atlas_root / 'item_pic/234820.plist').is_file()
+    assert not (project / 'assets/Resource').exists()
     named_entries = read_json(atlas_root / 'Panel/Frames.json')
     assert {e['frame']: e['name'] for e in named_entries if e['name'] != 'animates'} == {
         0: 'Panel_Frames_beijingtiao.png', 2: 'Panel_Frames_anniu_99.png'}
@@ -299,6 +307,11 @@ def main():
     assert exported['frame'] == 'Panel_Frames_anniu_99.png', exported
     assert 'UIAtlas/Panel/Frames.json' in exported['spriteAtlas'], exported
     assert exported['texture'] == 'Texture/Panel/Background.png', exported
+    assert exported['singleItem'] == 'Texture/item_pic/100668.png', exported
+    assert any(frame['texturePath'] == exported['singleItem'] for frame in exported['spriteFrames']), exported
+    assert 'UIAtlas/item_pic/234820.json' in exported['spriteAtlas'], exported
+    item_atlas = read_json(atlas_root / 'item_pic/234820.json')
+    assert exported['atlasItem'] in {frame['name'] for frame in item_atlas if frame.get('frame') == 0}, exported
     assert exported['hasStandaloneFrame'] and not exported['missingAtlasJson'], exported
     result = {'ok': True, 'metaCount': len(before), 'nativeSingleMetaEquivalent': True,
               'coldImportAndRestartStable': True, 'productionSourcesUnchanged': True,

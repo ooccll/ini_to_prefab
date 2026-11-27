@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from .atlas import asset_file
+from .atlas import SUFFIXES, asset_file
 from .toolkit import read_json
 
 
@@ -27,6 +27,16 @@ def is_single_icon(source: Path) -> bool:
     except OSError:
         return False  # The ordinary conversion path reports missing/unreadable inputs.
     return len(header) == 16 and header[:2] == b'UI' and int.from_bytes(header[12:16], 'little') == 1
+
+
+def installed_icon_base(atlas: Path, texture: Path, *, present=Path.exists) -> Path | None:
+    """Find the installed format in split HD directories, detecting conflicting bundles."""
+    if atlas == texture:
+        return None
+    found = [base for base in (atlas, texture) if any(present(asset_file(base, suffix)) for suffix in SUFFIXES)]
+    if len(found) > 1:
+        raise ValueError(f'图集和独立图片目录同时存在同名资源：{atlas}、{texture}')
+    return found[0] if found else None
 
 
 def crop_icon(source: Path, output: Path, *, publication=None) -> bool:

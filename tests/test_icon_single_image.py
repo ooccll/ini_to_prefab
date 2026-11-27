@@ -10,7 +10,7 @@ from ini_to_prefab.atlas import SUFFIXES, asset_file
 from ini_to_prefab.batch_atlas_asset import build_atlas
 from ini_to_prefab.core import ConversionOptions, AtlasResolver, prepare_atlases
 from ini_to_prefab.creator_atlas import write_meta
-from ini_to_prefab.publication import Publication, digest
+from ini_to_prefab.publication import digest
 from ini_to_prefab.toolkit import read_json, write_json
 from test_atlas_batch import _make_atlas
 
@@ -49,7 +49,7 @@ def test_icon_outputs_exact_frame_pixels_and_only_png_and_meta(tmp_path, directo
     source, pixels = make_icon(tmp_path, directory=directory)
     output = tmp_path / destination
     assert batch.convert_directory(source.parent, output) == batch.BatchResult(1, 0, 0)
-    base = (output.parent / f'Resource/{directory}/skill/Frames' if output.name == 'UIAtlas' else output / 'Frames')
+    base = output.with_name('Texture') / directory / 'skill/Frames' if output.name == 'UIAtlas' else output / 'Frames'
     assert {p.name for p in base.parent.iterdir()} == {'Frames.png', 'Frames.png.meta'}
     with Image.open(asset_file(base, '.png')) as actual:
         assert actual.size == (2, 2)
@@ -60,31 +60,37 @@ def test_icon_outputs_exact_frame_pixels_and_only_png_and_meta(tmp_path, directo
 @pytest.mark.parametrize('directory', ['icon', 'item_pic'])
 def test_existing_icon_migrates_uuid_borders_and_removes_atlas_companions(tmp_path, directory):
     source, _ = make_icon(tmp_path, directory=directory)
-    target = tmp_path / f'JX3Native/ui/Resource/{directory}/skill/Frames'
-    texture, frame = legacy_icon(source, target, tmp_path)
+    output = tmp_path / 'JX3Native/ui/UIAtlas'
+    old = output / directory / 'skill/Frames'
+    target = output.with_name('Texture') / directory / 'skill/Frames'
+    texture, frame = legacy_icon(source, old, tmp_path)
     for _ in range(2):
-        assert batch.convert_directory(source.parent, target.parents[3] / 'UIAtlas') == batch.BatchResult(1, 0, 0)
+        assert batch.convert_directory(source.parent, output) == batch.BatchResult(1, 0, 0)
         meta = single_image.validate(target)
         assert meta['uuid'] == texture['uuid']
         assert meta['subMetas']['Frames']['uuid'] == frame['uuid']
         assert meta['subMetas']['Frames']['borderLeft'] == 1
         assert {p.name for p in target.parent.iterdir()} == {'Frames.png', 'Frames.png.meta'}
+        assert not list(old.parent.iterdir())
 
 
 @pytest.mark.parametrize('directory', ['icon', 'item_pic'])
 def test_failed_icon_migration_restores_all_prior_files(tmp_path, directory, monkeypatch):
     source, _ = make_icon(tmp_path, directory=directory)
-    target = tmp_path / f'JX3Native/ui/Resource/{directory}/skill/Frames'
-    legacy_icon(source, target, tmp_path)
-    before = {p: p.read_bytes() for p in target.parent.iterdir()}
+    output = tmp_path / 'JX3Native/ui/UIAtlas'
+    old = output / directory / 'skill/Frames'
+    target = output.with_name('Texture') / directory / 'skill/Frames'
+    legacy_icon(source, old, tmp_path)
+    before = {p: p.read_bytes() for p in old.parent.iterdir()}
     validate = single_image.validate
     def reject(base):
         if base == target:
             raise ValueError('injected validation failure')
         return validate(base)
     monkeypatch.setattr(single_image, 'validate', reject)
-    assert batch.convert_directory(source.parent, target.parents[3] / 'UIAtlas') == batch.BatchResult(0, 0, 1)
-    assert {p: p.read_bytes() for p in target.parent.iterdir()} == before
+    assert batch.convert_directory(source.parent, output) == batch.BatchResult(0, 0, 1)
+    assert {p: p.read_bytes() for p in old.parent.iterdir()} == before
+    assert not list(target.parent.glob('*'))
 
 
 @pytest.mark.parametrize('widths,expected', [((0,), batch.BatchResult(0, 1, 0))])
@@ -104,7 +110,7 @@ def test_multiframe_icons_remain_atlases(tmp_path, directory, destination):
     source, _ = make_icon(tmp_path, (2, 3), directory=directory)
     output = tmp_path / destination
     assert batch.convert_directory(source.parent, output) == batch.BatchResult(1, 0, 0)
-    base = output.parent / f'Resource/{directory}/skill/Frames' if output.name == 'UIAtlas' else output / 'Frames'
+    base = output / directory / 'skill/Frames' if output.name == 'UIAtlas' else output / 'Frames'
     assert all(asset_file(base, suffix).is_file() for suffix in SUFFIXES)
     assert len(batch.check_texture_links(base)['subMetas']) == 2
     assert read_json(asset_file(base, '.png.meta'))['type'] == 'raw'
@@ -114,19 +120,47 @@ def test_multiframe_icons_remain_atlases(tmp_path, directory, destination):
 def test_icon_switches_between_single_and_atlas_preserving_frame_zero_uuid(tmp_path, directory):
     source, _ = make_icon(tmp_path, directory=directory)
     output = tmp_path / 'JX3Native/ui/UIAtlas'
-    base = output.parent / f'Resource/{directory}/skill/Frames'
+    base = output / directory / 'skill/Frames'
+    texture = output.with_name('Texture') / directory / 'skill/Frames'
     assert batch.convert_directory(source.parent, output) == batch.BatchResult(1, 0, 0)
-    previous = single_image.validate(base)
+    previous = single_image.validate(texture)
     frame_uuid = previous['subMetas']['Frames']['uuid']
     _make_atlas(source.parent, (2, 3))
     assert batch.convert_directory(source.parent, output) == batch.BatchResult(1, 0, 0)
     atlas = batch.check_texture_links(base)
     assert atlas['subMetas'][f'{directory}_skill_Frames_0.png']['uuid'] == frame_uuid
-    assert not read_json(asset_file(base, '.png.meta'))['subMetas']
+    packed = read_json(asset_file(base, '.png.meta'))
+    assert packed['uuid'] == previous['uuid'] and not packed['subMetas']
+    assert not list(texture.parent.iterdir())
     _make_atlas(source.parent, (2,))
     assert batch.convert_directory(source.parent, output) == batch.BatchResult(1, 0, 0)
-    assert single_image.validate(base)['subMetas']['Frames']['uuid'] == frame_uuid
-    assert {p.name for p in base.parent.iterdir()} == {'Frames.png', 'Frames.png.meta'}
+    assert single_image.validate(texture)['subMetas']['Frames']['uuid'] == frame_uuid
+    assert {p.name for p in texture.parent.iterdir()} == {'Frames.png', 'Frames.png.meta'}
+    assert not list(base.parent.iterdir())
+
+
+def test_batch_and_prefab_reject_conflicting_icon_formats_without_touching_existing_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
+    source, _ = make_icon(tmp_path, directory='item_pic')
+    output = tmp_path / 'live/UIAtlas'
+    legacy = output.with_name('Resource') / 'item_pic/skill/Frames.png'
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b'historical')
+    assert batch.convert_directory(source.parent, output) == batch.BatchResult(1, 0, 0)
+    atlas = output / 'item_pic/skill/Frames'
+    legacy_icon(source, atlas, tmp_path)
+    texture = output.with_name('Texture') / 'item_pic/skill/Frames'
+    before = {p: p.read_bytes() for folder in (atlas.parent, texture.parent) for p in folder.iterdir()}
+    log = []
+    assert batch.convert_directory(source.parent, output, progress=log.append) == batch.BatchResult(0, 0, 1)
+    assert any('同时存在同名资源' in line for line in log)
+    raw = source.relative_to(tmp_path / 'client').as_posix()
+    audit = {'sections': {'Item': {'._WndType': 'Image', 'Image': raw}}, 'visual': {'nodes': {}}}
+    with pytest.raises(ValueError, match='同时存在同名资源'):
+        visual.prepare_visual_assets([audit], tmp_path / 'client', output, tmp_path / 'candidate/assets',
+                                     atlas_destination=output, reuse_target_assets=True)
+    assert {p: p.read_bytes() for p in before} == before
+    assert legacy.read_bytes() == b'historical'
 
 
 def test_recovery_restores_deleted_atlas_companions(tmp_path):
@@ -154,31 +188,24 @@ def test_low_level_icon_preparation_and_resolver_use_single_png(tmp_path, direct
     assert not report['warnings'], report
     result = AtlasResolver(options, report).resolve(raw, 0)
     assert result['atlas_uuid'] is None
-    assert Path(result['path']) == tmp_path / f'JX3Native/ui/Resource/{directory}/skill/Frames.png'
+    assert Path(result['path']) == tmp_path / f'JX3Native/ui/Texture/{directory}/skill/Frames.png'
 
 
 @pytest.mark.parametrize('directory', ['icon', 'item_pic'])
-def test_visual_icon_preparation_migrates_existing_atlas_without_game_index(tmp_path, directory, monkeypatch):
+def test_visual_icon_preparation_reuses_existing_atlas_for_single_frame_source(tmp_path, directory, monkeypatch):
     monkeypatch.setattr(toolkit, 'read_ini', lambda _: {})
     source, _ = make_icon(tmp_path, directory=directory)
     client = tmp_path / 'client'
-    existing = tmp_path / f'live/Resource/{directory}/skill/Frames'
+    existing = tmp_path / f'live/UIAtlas/{directory}/skill/Frames'
     _, original = legacy_icon(source, existing, tmp_path)
     raw = source.relative_to(client).as_posix()
     audit = {'sections': {'Icon': {'._WndType': 'Image', 'Image': raw, 'Frame': '0'}}, 'visual': {'nodes': {}}}
     work = tmp_path / 'work'
-    publication = Publication(work, tmp_path / 'journals', [tmp_path / 'live'])
     manifest = visual.prepare_visual_assets([audit], client, tmp_path / 'live/UIAtlas', tmp_path / 'candidate/assets',
-        atlas_destination=tmp_path / 'live/UIAtlas', work_root=work, state_root=tmp_path / 'state', publication=publication)
+        atlas_destination=tmp_path / 'live/UIAtlas', work_root=work, state_root=tmp_path / 'state', reuse_target_assets=True)
     record = manifest['images'][visual.path_key(source)]
-    assert record['directImage'] and 'gameIndex' not in manifest
+    assert not record['directImage'] and record['packingStatus'] == 'reused' and 'gameIndex' not in manifest
     staged = Path(record['target'])
-    for suffix in single_image.SUFFIXES:
-        publication.add(asset_file(staged, suffix), asset_file(existing, suffix))
-    from ini_to_prefab.asset_identity import verify_project_identities
-    with pytest.raises(ValueError):
-        verify_project_identities(publication.files, tmp_path / 'live')
-    verify_project_identities(publication.files, tmp_path / 'live', removed=publication.removals)
-    publication.commit(lambda: single_image.validate(existing))
-    assert single_image.validate(existing)['subMetas']['Frames']['uuid'] == original['uuid']
-    assert {p.name for p in existing.parent.iterdir()} == {'Frames.png', 'Frames.png.meta'}
+    assert staged == tmp_path / f'candidate/assets/UIAtlas/{directory}/skill/Frames'
+    assert next(iter(batch.check_texture_links(staged)['subMetas'].values()))['uuid'] == original['uuid']
+    assert not (tmp_path / 'candidate/assets/Texture').exists()

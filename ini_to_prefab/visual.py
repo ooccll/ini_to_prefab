@@ -10,10 +10,9 @@ from pathlib import Path
 
 from .toolkit import call_json,read_json,sha256,tool,write_json
 from .atlas import publish_atlas, asset_file, SUFFIXES
-from .default_paths import (DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_FONT_ROOT, texture_root_for_atlas,
-                            resource_root_for_atlas, image_root_for_atlas)
+from .default_paths import DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_FONT_ROOT, texture_root_for_atlas
 from .workspace import filesystem_path
-from .icon_single_image import is_single_icon
+from .icon_single_image import installed_icon_base, is_icon_uitex, is_single_icon
 
 
 BACKGROUND_BLUR_TYPES = {16, 17, 18, 19}
@@ -40,9 +39,6 @@ def resource_directories(atlas_subdir: Path, destination: Path) -> dict[Path, Pa
         for _ in atlas_subdir.parts[1:]:
             atlas_root = atlas_root.parent
         destinations[texture_subdir] = atlas_root.parent / texture_subdir
-        resource_subdir = resource_root_for_atlas(atlas_subdir)
-        if resource_subdir is not None:
-            destinations[resource_subdir] = atlas_root.parent / resource_subdir
     return destinations
 
 
@@ -331,13 +327,13 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
     from .toolkit import PROJECT_ROOT
     from .atlas import frame_catalog
     from .single_image import IMAGE_EXTENSIONS, SUFFIXES as SINGLE_SUFFIXES, prepare as prepare_image
-    from .icon_single_image import is_icon_uitex
     from .publication import digest as file_digest
     from .official_resources import convert_atlas, report_warnings
     from .resource_slices import slice_requirements, apply_atlas_slices
     state_root = state_root or PROJECT_ROOT / 'state/atlases'
     target_project = project_root or client.parent / 'tools/CocosCreator/project'
     destinations = resource_directories(atlas_asset_subdir, atlas_destination or atlas_stage_root)
+    observe = publication.watch if publication else file_digest
     output_roots = {}
     for subdir, destination in destinations.items():
         root = destination.resolve()
@@ -356,19 +352,30 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
         direct = source.suffix.lower() in IMAGE_EXTENSIONS
         icon = is_icon_uitex(source)
         single = direct or is_single_icon(source)
-        subdir = image_root_for_atlas(atlas_asset_subdir, relative, single=single)
+        subdir = texture_subdir if single else atlas_asset_subdir
         existing = destinations[subdir] / relative if atlas_destination else None
-        if reuse_target_assets and existing:
+        installed = None
+        if icon and atlas_destination:
+            installed = installed_icon_base(destinations[atlas_asset_subdir] / relative,
+                                            destinations[texture_subdir] / relative,
+                                            present=lambda path: observe(path) is not None)
+        if existing and (reuse_target_assets or installed is not None and installed != existing):
+            if installed is not None:
+                existing = installed
+                single = existing == destinations[texture_subdir] / relative
+                subdir = texture_subdir if single else atlas_asset_subdir
             expected_suffixes = SINGLE_SUFFIXES if direct else SUFFIXES
             files = {}
             for suffix in expected_suffixes:
                 path = asset_file(existing, suffix)
-                digest = publication.watch(path) if publication else file_digest(path)
+                digest = observe(path)
                 if digest is not None:
                     files[suffix] = (path, digest)
             if files:
-                # The two icon formats share a directory and stem. Prefer the installed format.
-                single = direct or icon and files.keys() <= set(SINGLE_SUFFIXES)
+                if icon and texture_subdir == atlas_asset_subdir:
+                    single = files.keys() <= set(SINGLE_SUFFIXES)
+                if single and files.keys() - set(SINGLE_SUFFIXES):
+                    raise ValueError(f'独立图片目录内存在同名图集文件：{existing}')
                 required = SINGLE_SUFFIXES if single else SUFFIXES
                 missing = [suffix for suffix in required if suffix not in files]
                 if missing:
@@ -439,7 +446,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
             manifest['cacheSummary']['metadataRefreshed'] += int(record['metadataRefreshed'])
             prepare_folders(dest)
             continue
-        base = image_root_for_atlas(atlas_root, relative) / relative
+        base = atlas_root / relative
         cut_directory = assets_root.parent / atlas_asset_subdir / relative
         final_cuts = target_project / atlas_asset_subdir / relative
         if publication:

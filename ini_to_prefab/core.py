@@ -23,7 +23,7 @@ from .atlas import SUFFIXES, asset_file, check_texture_links, publish_atlas, png
 from .default_paths import (DEFAULT_ASSETS_ROOT, DEFAULT_ATLAS_ASSET_SUBDIR, DEFAULT_ATLAS_ROOT,
                             LEGACY_ATLAS_ASSET_SUBDIR, texture_root_for_atlas)
 from .resource_identity import inspect_image_source
-from .icon_single_image import is_single_icon
+from .icon_single_image import installed_icon_base, is_icon_uitex, is_single_icon
 from .node_identity import available_child_name, source_node_ids, source_section
 
 
@@ -259,11 +259,20 @@ class AtlasResolver:
         if key in self.frames:
             return self.frames[key]
         record = self.image_records.get(image_key(image), {})
-        base = Path(record['target']) if record.get('target') else _atlas_base(self.options, image)
         from .single_image import IMAGE_EXTENSIONS, resolve as resolve_image
-        direct = record.get('directImage')
-        if direct is None:
-            direct = Path(image).suffix.lower() in IMAGE_EXTENSIONS or is_single_icon(_source_uitex(self.options.client_root, image))
+        source = _source_uitex(self.options.client_root, image)
+        if record.get('target'):
+            base = Path(record['target'])
+            direct = record.get('directImage')
+            if direct is None:
+                direct = source.suffix.casefold() in IMAGE_EXTENSIONS or is_single_icon(source)
+        else:
+            try:
+                base, direct = _image_output(self.options, image, source)
+            except ValueError as exc:
+                self.report['warnings'].append({'code': 'image_output_conflict', 'image': image, 'error': str(exc)})
+                self.frames[key] = {}
+                return None
         if direct:
             try:
                 result = resolve_image(base, image_type)
@@ -331,14 +340,22 @@ def _source_uitex(client_root: Path, image: str) -> Path:
     return client_root / 'ui/Image' / fallback
 
 
-def _atlas_base(options: ConversionOptions, image: str) -> Path:
+def _image_output(options: ConversionOptions, image: str, source: Path) -> tuple[Path, bool]:
     from .single_image import IMAGE_EXTENSIONS
-    from .default_paths import image_root_for_atlas
-    relative = _image_relative_path(image)
-    root = image_root_for_atlas(options.atlas_root, relative,
-                                single=relative.suffix.casefold() in IMAGE_EXTENSIONS,
-                                texture_root=options.texture_root)
-    return root / relative.with_suffix("")
+    relative = _image_relative_path(image).with_suffix('')
+    atlas = options.atlas_root / relative
+    texture = (options.texture_root or texture_root_for_atlas(options.atlas_root)) / relative
+    if source.suffix.casefold() in IMAGE_EXTENSIONS:
+        return texture, True
+    if is_icon_uitex(source):
+        installed = installed_icon_base(atlas, texture)
+        if installed is not None:
+            if installed == texture and any(asset_file(texture, suffix).exists() for suffix in SUFFIXES[2:]):
+                raise ValueError(f'独立图片目录内存在同名图集文件：{texture}')
+            return installed, installed == texture
+        if is_single_icon(source):
+            return texture, True
+    return atlas, False
 
 
 def _write_atlas_meta(base: Path, plist_data: dict[str, Any], identity: str) -> None:
@@ -354,18 +371,22 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
                     *, naming_root: Path | None = None) -> None:
     from .atlas import frame_catalog
     from .official_resources import convert_atlas, report_warnings
-    from .single_image import IMAGE_EXTENSIONS, prepare as prepare_image, validate as validate_image
+    from .single_image import prepare as prepare_image, validate as validate_image
     from .resource_slices import prepare_bundle_slices, slice_requirements
     images = sorted({cfg['Image'] for cfg in sections.values()
                      if cfg.get('Image') and cfg['Image'].casefold() != 'fromiconid'})
     for image in images:
         uses = [(name, cfg, {}) for name, cfg in sections.items() if cfg.get('Image') == image]
-        base = _atlas_base(options, image)
         source = _source_uitex(options.client_root, image)
         if inspect_image_source(source, merge_tga=options.merge_tga).get('missingReason'):
             report['resources'].append({'image': image, 'source': str(source), 'status': 'missing'})
             continue
-        if is_single_icon(source):
+        try:
+            base, direct = _image_output(options, image, source)
+        except ValueError as exc:
+            report['warnings'].append({'code': 'image_output_conflict', 'image': image, 'error': str(exc)})
+            continue
+        if direct and is_single_icon(source):
             try:
                 from .publication import Publication
                 from .workspace import scratch_directory
@@ -388,7 +409,6 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
             except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
                 report['warnings'].append({'code': 'icon_generation_failed', 'image': image, 'error': str(exc)})
             continue
-        direct = Path(image).suffix.lower() in IMAGE_EXTENSIONS
         files = [asset_file(base, suffix) for suffix in (('.png', '.png.meta') if direct else SUFFIXES)]
         if all(path.is_file() for path in files):
             try:

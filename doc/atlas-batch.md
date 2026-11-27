@@ -4,22 +4,11 @@
 
 默认将图集写入 `M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas`，图集散图写入 `M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/UIAtlas`，独立图片写入 `JX3Native/ui/Texture`。HD 工程通过 `project_hd/assets/UIAtlas` 和 `project_hd/assets/Texture` 导入打包图集和独立图片。若源目录在客户端的 `ui/Image` 下，工具按 `ui/Image` 保留源层级和图素名前缀。例如只选择 `ui/Image/Login`，输出仍包含 `Login/`。其他素材以及旧工程和普通导出目录按所选源目录保留层级。
 
-使用 `UIAtlas` 布局时，源目录中 `icon/` 下的资源统一写入同级 `Resource/icon/`，默认位置为 `M:/jx3ue/JX3Client/JX3Native/ui/Resource/icon`。单独选择 `icon` 或其子目录也保留 `icon/` 层级。icon UITex 只有 1 帧时按原帧矩形无损裁出 PNG，仅输出 PNG 和 PNG META，不生成 PLIST、JSON 或图集散图；多帧 UITex 继续输出图集及散图，散图仍位于 `project_hd/UIAtlas/icon/`。`item_pic` 也按相同帧数规则处理，其他目录中的单帧 UITex 继续按图集处理。
+使用 `UIAtlas` 布局时，`icon` 和 `item_pic` 的单帧 UITex 按原帧矩形裁出 PNG，和 PNG META 一起写入 `Texture`。这两个目录的多帧 UITex 和其他目录的 UITex 都输出到 `UIAtlas`，散图写入 Creator 工程根目录的 `UIAtlas`。单独选择 `icon`、`item_pic`、`Active`、`Adventure`、`ChaptersTga` 或其中的子目录时，仍保留源目录层级和图素名前缀。
 
-重新转换已有 icon 时，单帧图集转单图会保留可匹配的纹理 UUID、第 0 帧 SpriteFrame UUID 和九宫格设置，并在同一发布事务中清理同名旧 PLIST、JSON、KTX 及其 META；失败或中断可以恢复原文件。单图变为多帧图集时同样保留第 0 帧身份。单帧为空帧时跳过并保留已有产物；帧表损坏或裁切越界时报错并保留已有产物。此规则也适用于旧 `UIAtlas2` 和普通输出目录中的 icon 素材。
+重新转换 `icon` 或 `item_pic` 时，可在 `Texture` 下的单图和 `UIAtlas` 下的图集之间切换。转换保留可匹配的纹理 UUID、第 0 帧 SpriteFrame UUID 及其九宫格设置，并在同一发布事务中清理另一目录的同名旧资源文件。失败或中断可以恢复原文件。如果两个目录已有同名产物，工具报告冲突。单帧为空帧时跳过并保留已有产物，帧表损坏或裁切越界时报错。
 
-`Active/`、`Adventure/`、`ChaptersTga/` 与 `icon/` 使用相同的隔离规则。原始素材位于 `ui/Image` 下；此前输出在 `ui/Texture` 下的这三个目录，今后统一输出到以下位置，并保留各目录内部层级。单独选择这些源目录或其子目录转换时也保持相同路径及图素名前缀。窗口的“隔离资源输出目录”显示 `Resource` 根目录。
-
-| 此前的输出目录 | 现在的输出目录 |
-| --- | --- |
-| `ui/Texture/Active` | `ui/Resource/Active` |
-| `ui/Texture/Adventure` | `ui/Resource/Adventure` |
-| `ui/Texture/ChaptersTga` | `ui/Resource/ChaptersTga` |
-| `ui/UIAtlas/item_pic` | `ui/Resource/item_pic` |
-
-`item_pic/` 同样使用上述隔离和帧数规则：源素材 `ui/Image/item_pic` 中的资源统一输出到 `ui/Resource/item_pic`；1 帧 UITex 输出 PNG 和 PNG META，多帧 UITex 继续输出图集。保留目录层级及可匹配的 UUID；多帧图集保留原图素名前缀。已迁移的目录 META 一并保留；多帧图集的散图仍位于工程根目录的 `UIAtlas/item_pic` 下，单帧 UITex 不生成散图。
-
-Prefab 转换的资源路径同步按上述隔离规则定位。`Resource` 是有意隔离的游戏资源目录，不创建 `project_hd/assets/Resource` 链接，也不将整个目录导入 Creator；转换输出到该目录不代表 Creator 已导入这些资源。游戏图素索引配置仍需扫描 `Resource`。独立图片会输出 PNG 和 META；当前目标导出器仅将 `Texture` 前缀识别为独立图片，放在 `Resource` 的独立图片用于游戏导出前需确认目标导出器支持，UITex 图集不受此限制。
+一键转 Prefab 会沿用 `Texture` 或 `UIAtlas` 中已安装的格式。历史 `Resource` 文件由游戏继续使用。若手工迁移旧图集，需检查游戏索引中的同名图素，同时迁移图集和 META。迁移旧图标时还需检查游戏 Lua 中对 `Resource/icon` 的直接读取。
 
 以 `client/ui/Image` 为素材源目录时，默认输出如下。
 

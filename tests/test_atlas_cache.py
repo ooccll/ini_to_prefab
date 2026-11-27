@@ -295,7 +295,7 @@ def test_target_first_packs_only_the_missing_atlas(cached_atlas, tmp_path, monke
 
 
 @pytest.mark.parametrize('raw, target', [('ui/Image/Common/Existing.tga', 'Texture/Common/Existing'),
-                                         ('ui/Image/item_pic/Existing.UITex', 'Resource/item_pic/Existing')])
+                                         ('ui/Image/item_pic/Existing.UITex', 'Texture/item_pic/Existing')])
 def test_target_first_uses_existing_single_image_format(tmp_path, monkeypatch, raw, target):
     from ini_to_prefab.core import AtlasResolver, ConversionOptions
     from ini_to_prefab.single_image import image_meta
