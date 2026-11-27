@@ -1,11 +1,8 @@
-import copy
 import math
 from collections import OrderedDict
-from pathlib import Path
 
 import pytest
 
-from ini_to_prefab.animations import materialize_clips
 from ini_to_prefab.core import PrefabBuilder
 from ini_to_prefab.planning import symbolic_plan
 from ini_to_prefab.toolkit import call_json, read_json
@@ -157,33 +154,28 @@ def test_text_show_all_preserves_full_render_and_unchecked_clips(tmp_path, show_
         assert visible_width > 72
 
 
-@pytest.mark.parametrize('loop,reverse,values,duration,wrap',[
-    (-1,False,[1,2,3,1],.6,2),(1,False,[1,2,3,3],.6,1),(2,False,[1,2,3,1,2,3,3],1.2,1),
-    (1,True,[1,1],.1,1),(2,True,[1,3,2,1,1],.7,1),(-1,True,[1,3,2,1],.6,2)])
-def test_native_animation_curve_timing_and_looping(tmp_path,loop,reverse,values,duration,wrap):
-    b,objs,_=build({'A':{'._WndType':'Animate','._Parent':'Root','Image':'a','Group':'1','LoopCount':str(loop),'Reverse':str(int(reverse))}},
-        visual_assets={'fonts':{},'images':{'a':{'rawPath':'a','groups':{'1':[
-            {'frame_index':i,'interval_ms':i*100} for i in (1,2,3)]}}}})
-    c=component(objs,'cc.Animation');spec=b.animation_assets[0];data=spec['data']
-    keys=data['curveData']['comps']['cc.Sprite']['spriteFrame']
-    assert [k['value']['__uuid__'] for k in keys]==[f'frame-{i}' for i in values]
-    assert data['_duration']==pytest.approx(duration) and data['wrapMode']==wrap
-    assert c['_defaultClip']=={'__uuid__':spec['uuid']} and data['events']==[]
-    output=tmp_path/'assets/Prefab/A.prefab'
-    materialize_clips(b.animation_assets,output,dry_run=True)
-    assert not (tmp_path/'assets').exists()
-    files=materialize_clips(b.animation_assets,output)
-    assert read_json(Path(files[0]))['__type__']=='cc.AnimationClip'
-    assert not list(tmp_path.rglob('*.js'))
-    bad=copy.deepcopy(spec);bad['path']='Scripts/bad.js'
-    with pytest.raises(ValueError,match='Invalid native animation'):materialize_clips([bad],output)
+@pytest.mark.parametrize('loop_count', ['1', '0'])
+def test_authored_animation_binding_respects_stopped_source(loop_count):
+    clip = {'uuid': '77f88c26-6cee-59ef-a4d5-0f72b1a22a54',
+            'asset': 'Animation/Login/LoginPassword/Animate_OptionQuit.anim'}
+    builder, objects, _ = build({'Animate_OptionQuit': {
+        '._WndType': 'Animate', '._Parent': 'Root', 'Image': 'a', 'Group': '1', 'LoopCount': loop_count,
+    }}, visual_assets={'images': {'a': {'rawPath': 'a', 'groups': {'1': [
+        {'frame_index': 1, 'interval_ms': 0},
+    ]}}}, 'existingAnimationClips': {'Animate_OptionQuit': clip}})
 
-
-@pytest.mark.parametrize('loop,interval',[(0,100),(-1,0),(10001,100)])
-def test_unrepresentable_or_stopped_animation_does_not_generate_clip(loop,interval):
-    b,objs,_=build({'A':{'._WndType':'Animate','._Parent':'Root','Image':'a','Group':'1','LoopCount':str(loop)}},
-        visual_assets={'fonts':{},'images':{'a':{'rawPath':'a','groups':{'1':[{'frame_index':1,'interval_ms':interval}]}}}})
-    assert not b.animation_assets and not any(o.get('__type__')=='cc.Animation' for o in objs)
+    binding = builder.visual_bindings['Animate_OptionQuit']
+    assert component(objects, 'cc.Sprite')['_spriteFrame'] == {'__uuid__': 'frame-1'}
+    if loop_count == '0':
+        assert binding['playbackMode'] == 'stopped'
+        assert not any(obj.get('__type__') == 'cc.Animation' for obj in objects)
+    else:
+        animation = component(objects, 'cc.Animation')
+        reference = {'__uuid__': clip['uuid']}
+        assert animation['_defaultClip'] == reference and animation['_clips'] == [reference]
+        assert animation['playOnLoad'] is True
+        assert binding['playbackImplemented'] is True and binding['animationSource'] == 'existing'
+        assert binding['animationClip'] == clip['uuid'] and binding['animationAsset'] == clip['asset']
 
 
 @pytest.mark.parametrize('resize,page,mapped',[('1','10',True),('0','10',False),('1','0',False)])
@@ -247,13 +239,13 @@ def test_transformed_button_does_not_reapply_transformed_paint_bounds(button_vis
 
 
 def test_animation_dependency_check_detects_missing_frames_inside_clip(tmp_path):
-    from ini_to_prefab.animations import clip_dependencies, clip_spec
+    from ini_to_prefab.animations import clip_dependencies
     from ini_to_prefab.toolkit import write_json
     assets=tmp_path/'assets';out=assets/'Prefab/A.prefab'
-    spec=clip_spec({'__type__':'cc.AnimationClip','events':[],
+    clip = 'Animation/A/Animate.anim'
+    write_json(assets / clip, {'__type__':'cc.AnimationClip','events':[],
         'curveData':{'comps':{'cc.Sprite':{'spriteFrame':[{'frame':0,'value':{'__uuid__':'frame-1'}}]}}}})
-    materialize_clips([spec],out)
-    refs=[{'uuid':spec['uuid'],'asset':spec['path']}]
+    refs=[{'uuid':'existing-clip','asset':clip}]
     result=clip_dependencies(out,refs)
     assert not result['ok'] and result['missing'][0]['uuid']=='frame-1'
     write_json(assets/'Atlas/a.plist.meta',{'uuid':'atlas','subMetas':{'frame':{'uuid':'frame-1'}}})

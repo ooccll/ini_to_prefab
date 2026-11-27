@@ -3,6 +3,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import uuid
 
 import pytest
 from PIL import Image
@@ -11,7 +12,7 @@ from ini_to_prefab import official_resources as official, single_image, toolkit,
 from ini_to_prefab.atlas import asset_file, check_texture_links
 from ini_to_prefab.core import AtlasResolver, ConversionOptions, PrefabBuilder, prepare_atlases
 from ini_to_prefab.creator_atlas import IdentityStore
-from ini_to_prefab.planning import check_snapshot
+from ini_to_prefab.planning import check_snapshot, symbolic_plan
 from ini_to_prefab.publication import Publication
 from ini_to_prefab.toolkit import read_json, write_json, sha256
 from ini_to_prefab.workspace import filesystem_path, safe_remove_task
@@ -48,6 +49,19 @@ def make_uitex(client, name='Panel/Frames', sizes=((4, 4), (0, 0), (6, 3))):
                       + source.with_suffix('.Tga').name.encode().ljust(64, b'\0') + frames + groups)
     Image.new('RGBA', (12, 8), (50, 100, 150, 190)).save(source.with_suffix('.Tga'))
     return source
+
+
+def write_authored_animation(prefab, name, frame_ids):
+    clip = prefab.parent.parent / 'Animation' / prefab.stem / f'{name}.anim'
+    keys = [{'frame': t, 'value': {'__uuid__': frame_uuid}}
+            for t, frame_uuid in zip((0, .1, .35), frame_ids, strict=True)]
+    write_json(clip, {'__type__': 'cc.AnimationClip', '_name': name, '_duration': .35,
+                      'sample': 60, 'speed': 1, 'wrapMode': 2, 'events': [],
+                      'curveData': {'comps': {'cc.Sprite': {'spriteFrame': keys}}}})
+    clip_uuid = str(uuid.uuid4())
+    write_json(clip.with_suffix('.anim.meta'), {'ver': '2.1.2', 'uuid': clip_uuid,
+                                              'importer': 'animation-clip', 'subMetas': {}})
+    return clip, clip_uuid
 
 
 @pytest.mark.parametrize('mode', ['RGB', 'RGBA'])
@@ -114,22 +128,28 @@ def test_official_atlas_sparse_frames_animations_and_slices(installed, tmp_path)
     for image_type in (10, 11, 12):
         frame = resolver.resolve('ui/Image/Panel/Frames.UITex', 2, image_type)
         assert frame['uuid'] == sub['uuid'] and 'embeddedFrame' not in frame
-    from ini_to_prefab.animations import materialize_clips, clip_dependencies
+    from ini_to_prefab.animations import clip_dependencies, find_existing_clips
     sections = {'Root': {'._WndType': 'WndFrame'}, 'Animated': {
         '._WndType': 'Animate', '._Parent': 'Root', 'Image': 'ui/Image/Panel/Frames.UITex',
         'Group': '0', 'ImageType': '11'}}
     assets = {'fonts': {}, 'images': {'frames': {'rawPath': 'ui/Image/Panel/Frames.UITex',
         'groups': {0: [{'frame_index': 0, 'interval_ms': 100}, {'frame_index': 2, 'interval_ms': 250}]}}}}
+    prefab = options.prefab_root / 'Screen.prefab'
+    frames = [meta['subMetas'][f'Panel_Frames_{i}.png']['uuid'] for i in (0, 2, 0)]
+    clip, clip_uuid = write_authored_animation(prefab, 'Animated', frames)
+    before = clip.read_bytes()
+    assets['existingAnimationClips'], warnings = find_existing_clips(prefab, sections)
+    assert not warnings
     builder = PrefabBuilder('Root', sections, report, resolver, visual_assets=assets)
     objects = builder.build()
-    prefab = options.prefab_root / 'Animated.prefab'
-    materialize_clips(builder.animation_assets, prefab)
-    write_json(prefab, objects)
+    prefab.parent.mkdir(parents=True, exist_ok=True)
+    toolkit.call_json('prefab_tool', 'create', prefab, '--plan', '-', '--force', '--allow-unknown',
+                      request=symbolic_plan(objects, 'official-sparse-atlas-test'))
     refs = toolkit.call_json('prefab_tool', 'uuid', prefab, '--resolve')['refs']
-    assert clip_dependencies(prefab, refs)['ok']
-    values = builder.animation_assets[0]['data']['curveData']['comps']['cc.Sprite']['spriteFrame']
-    assert [f['value'] for f in values] == [{'__uuid__': meta['subMetas'][f'Panel_Frames_{i}.png']['uuid']}
-                                           for i in (0, 2, 0)]
+    assert clip_dependencies(prefab, refs) == {'ok': True, 'clips': 1, 'references': 3, 'missing': []}
+    assert {ref['field'] for ref in refs if ref['uuid'] == clip_uuid} == {'_defaultClip', '_clips.0'}
+    assert clip.read_bytes() == before
+    assert not (clip.parents[1] / 'IniConverted').exists()
     texture_meta = asset_file(base, '.plist.meta')
     original = texture_meta.read_bytes()
     texture = read_json(texture_meta); texture['subMetas']['Panel_Frames_2.png']['uuid'] = 'missing-frame-for-test'
@@ -142,7 +162,7 @@ def test_official_atlas_sparse_frames_animations_and_slices(installed, tmp_path)
     assert rendered.get('missingSpriteFrames', 0) == 0
 
 
-def test_out_of_range_animation_frame_is_null_at_its_source_timestamp(installed, tmp_path, monkeypatch):
+def test_unbound_animation_keeps_source_timing_evidence_and_static_frame(installed, tmp_path, monkeypatch):
     source = make_uitex(installed, sizes=((4, 4), (6, 3)))
     raw = source.relative_to(installed).as_posix()
     frame_table_end = 88 + 20 * 2
@@ -172,12 +192,12 @@ def test_out_of_range_animation_frame_is_null_at_its_source_timestamp(installed,
     report = {'warnings': list(manifest['warnings']), 'errors': []}
     builder = PrefabBuilder('Root', sections, report, AtlasResolver(options, report), visual_assets=manifest,
                             visual_facts=facts)
-    builder.build()
+    objects = builder.build()
     frame0 = builder.resolver.resolve(raw, 0)['uuid']
-    frame1 = builder.resolver.resolve(raw, 1)['uuid']
-    keys = builder.animation_assets[0]['data']['curveData']['comps']['cc.Sprite']['spriteFrame']
-    assert [key['frame'] for key in keys] == [0, .1, .35, .5]
-    assert [key['value'] for key in keys] == [{'__uuid__': frame0}, None, {'__uuid__': frame1}, {'__uuid__': frame0}]
+    sprite = next(obj for obj in objects if obj['__type__'] == 'cc.Sprite')
+    assert sprite['_spriteFrame'] == {'__uuid__': frame0}
+    assert not any(obj['__type__'] == 'cc.Animation' for obj in objects)
+    assert builder.visual_bindings['Animation']['defaultFrames'] == record['groups'][0]
 
 
 def test_single_cache_cfg_changes_and_rollback(installed, tmp_path, monkeypatch):

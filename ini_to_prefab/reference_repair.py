@@ -19,7 +19,7 @@ def missing_references(prefab: Path):
     refs = include_embedded_textures(prefab, call_json('prefab_tool', 'uuid', prefab, '--resolve'))['refs']
     from .animations import clip_dependencies
     if not clip_dependencies(prefab, refs)['ok']:
-        raise ValueError('动画资源内部帧引用已失效；请完整重新转换界面以重新生成原生动画资源')
+        raise ValueError('动画资源内部帧引用已失效；请在目标工程修复相应的动画片段。')
     return [r for r in refs if r.get('asset') == '(未找到)' and r['uuid'] != SPRITE_MATERIAL_UUID]
 
 

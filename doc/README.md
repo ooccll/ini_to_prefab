@@ -12,7 +12,7 @@ DX 按钮提示、位图热区、ButtonExt 窗口拖动、图片全局透明度�
 
 双击 `start_gui.cmd`，运行 `python -m ini_to_prefab`，或直接运行完整项目中的 `ini_to_prefab/gui.py` 打开图形界面。选择 INI 后点击“一键转换”。
 
-“生成meta”每次打开界面时默认不勾选。未勾选时，Prefab 只输出 `.prefab` 文件，已有的 `.prefab.meta` 留在原处，缺少的可由 Cocos Creator 导入时生成。勾选后工具会生成缺少的 `.prefab.meta`，已有的则沿用原 UUID。图集、图片和动画资源的元数据仍随各自资源处理。
+“生成meta”每次打开界面时默认不勾选。未勾选时，Prefab 只输出 `.prefab` 文件，已有的 `.prefab.meta` 留在原处，缺少的可由 Cocos Creator 导入时生成。勾选后工具会生成缺少的 `.prefab.meta`，已有的则沿用原 UUID。图集和图片资源的元数据仍随各自资源处理。
 
 如果 INI 引用的图片文件不存在，或帧号超出源图集的范围，工具会将对应的图片引用留空，继续转换。界面日志逐项列出节点名、图片路径、相关帧号和缺失原因。转换后可在 `result.json` 中搜索 `missing_image_reference` 查看明细。
 
@@ -50,7 +50,7 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --prefab-root '<project>/a
 
 **自动精简边界：** 工具逐项检查结构、变换、显隐、组件和引用；发现节点的直接 Lua 引用时保留节点并说明原因。仅发现关联 Lua、未发现该节点直接引用时，允许通过全部静态检查的 Handle 折叠和按钮背景合并，并在精简审查及转换报告中记录 `lua_indirect_access_unverified` 告警。不调用模型、不伪造 `luaReviewed=true`；“保留原层级”、最终布局、INI/组件引用、父 Layout 等检查继续生效。动态 Lookup、Lua 移植和引擎交互验收仍需人工处理。
 
-显式传入 `--out-root <尚不存在的目录>` 时，Prefab、资源和完整中间报告保存在独立结果包内。该参数不能与 `--prefab-root` / `--atlas-output-root` 同用。此模式的 `--atlas-root` 和 `--imported-font-root` 指定复用来源。
+显式传入 `--out-root <尚不存在的目录>` 时，Prefab、资源和完整中间报告保存在独立结果包内。该参数不能与 `--prefab-root` / `--atlas-output-root` 同用。此模式的 `--atlas-root` 和 `--imported-font-root` 指定复用来源。已绑定的动画仍由目标工程提供，引用路径记录在 `result.json` 的 `resourceReferences.external` 中。
 
 运行环境包括 Python 3.12+、Pillow，完整项目内的 EXE 和工具清单，源客户端关联 Creator 工程的 TexturePacker，以及目标 Creator 工程的 SpriteNameToFile 索引工具。单独运行 `validate` 还需要 NumPy。
 
@@ -93,7 +93,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 | Handle / WndContainer | 使用已有 cc.Layout 映射排列方向、Grid、间距和尺寸模式；显式滚动 content 布局覆盖自动 Layout，避免重复组件；保留 Layout 直接子节点，避免折叠后改变排版单位 | 行高限制、复杂对齐、隐藏项占位、树行为等记录近似告警；混合装饰子节点的 WndContainer 保留静态布局 |
 | 锚点 / 大小关联 | 使用现有 Widget 表达挂靠。HD 工程支持独立的尺寸目标、宽高开关及各轴增量，详见 [Widget 尺寸跟随](hd-native-mapping.md#widget-尺寸跟随) | 目标不唯一、同轴成环或无法等价表达时保留静态结果并报告原因 |
 | 按钮 / 复选框 | HD 支持普通按钮四态字体和特效、勾选框八态图和特效及五项字体。分页继续使用 ToggleObject/ToggleGroup | 多帧状态组、独立禁用悬停和无法唯一绑定的文字或特效保留源证据及告警 |
-| Animate | 复用现有 cc.Animation，生成原生 .anim 序列帧资源；按毫秒间隔生成离散 SpriteFrame 关键帧，支持无限循环、有限次数和从源起始帧反向播放；LoopCount=0 保持静止 | 缺帧、零间隔或展开超过 10000 帧时保留静态图并告警；原生连续时间/隐藏时暂停与旧引擎时钟不同，仍需运行验收 |
+| Animate | 在目标工程 `assets/Animation` 下查找与 INI 同名的界面目录，按节点名匹配 `.anim`，并用原有 UUID 设置 `cc.Animation` 的默认片段和片段列表。多个同名候选优先匹配 Prefab 的相对目录。LoopCount=0 保持静止 | 缺少可唯一匹配的有效片段时保留静态图，在生成日志中提示节点名 |
 | Text | 使用 Label；`ShowAll=1` 或缺省时设为 `Overflow.NONE`，`ShowAll=0` 时设为 `CLAMP`；有布局快照时保留序列化初始矩形，NONE 刷新后的自动尺寸变化记录在 layoutRefresh | 动态尺寸、省略号、AutoTip、竖排和富文本片段没有等价原生映射时告警，不添加行为组件 |
 | WndEdit | 按目标工程实际存储格式使用 _N$textLabel/_N$placeholderLabel/_N$background 组件引用及 _N$inputFlag/_N$inputMode；保留独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox，不能等价的设置告警 |
 | WndNewScrollBar | HD 工程把直属轨道、滑块及方向按钮绑定到 `cc.Scrollbar` 和 `cc.ScrollView`，按源步长换算滚轮与按钮位移。满足迁移条件的同级方向按钮移入轨道 | 无法迁移的方向按钮、不能等价的翻页距离、双轴滚轮和滚动动画在报告中说明。旧工程沿用已有的显示同步映射 |
@@ -113,9 +113,9 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 PivotX/Y、PivotScaleX/Y、PivotRotate 使用 Node 已有的锚点、坐标、缩放、四元数、角度和 skew 属性；转换补偿 KGUI 与 Cocos 的嵌套变换顺序，并用原生状态工具核对世界顶点。祖先矩阵退化时告警；嵌套补偿是转换时的静态结果，修改祖先变换后需要重新验证。遇到与 Pivot 冲突的 Widget 会禁用并记录原因。文本探针缺少信息时回退到源文字/字体方案，应用 FontScale 后只计算一次字号和字间距，不把未测文字清空。
 
-此前试验性 Legacy* 脚本、Yoga 依赖和脚本发布逻辑已移除。带 runtimeAssets 或非允许组件类型的旧计划在 dry-run/生成前即被拒绝，需用当前工具重新 plan/转换；不能继续使用旧暂存样例来验证当前转换结果。原生动画是数据资源，不是新组件或代码：保存到 assets/Animation/IniConverted，按内容生成路径和 UUID，元数据沿用目标工程 animation-clip 格式，随图集/字体/Prefab 一起事务发布；内容或 UUID 冲突时停止。带动画资源的输出须位于 Creator assets 内；dry-run 不写资源。不创建 Scripts 目录。
+此前试验性 Legacy* 脚本、Yoga 依赖和脚本发布逻辑已移除。包含 runtimeAssets、非允许组件类型或旧版生成动画的计划需用当前工具重新执行 plan。已有动画的 `.anim` 和 `.meta` 作为只读输入，发布前检查其内容和 UUID。
 
-资源校验会检查原生动画内部的 SpriteFrame 引用，防止只找到 .anim 文件却遗漏坏帧。动画帧 UUID 在 Creator 导入后发生漂移时，“检查/修复资源引用”会要求重新完整转换，不直接改写按内容命名的动画资源。布局静态工具不执行动画时间轴或滚动交互；原生组件配置和资源校验通过不代表已完成游戏运行验收。
+发布校验会检查原生动画内部的 SpriteFrame 引用。动画帧 UUID 失效时，“检查/修复资源引用”会提示在目标工程修复对应片段。布局静态工具不执行动画时间轴或滚动交互；原生组件配置和资源校验通过不代表已完成游戏运行验收。
 
 完整回归使用 `python -m pytest -q`，不再依赖 Node.js 或 npm 包。新增能力前应先核实目标引擎已有组件；禁止用新组件或运行时脚本补齐。
 

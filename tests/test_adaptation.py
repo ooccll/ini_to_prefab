@@ -59,13 +59,12 @@ def test_explicit_scroll_layout_replaces_automatic_layout_and_keeps_children():
 def test_animate_uses_group_frame_and_preserves_playback_evidence():
     assets = {'fonts': {}, 'images': {'a': {'rawPath': 'ui/Image/A.UITex',
         'groups': {'7': [{'frame_index': 13, 'interval_ms': 80}, {'frame_index': 18, 'interval_ms': 90}]}}}}
-    builder, objects, report = build({'A': {'._WndType': 'Animate', '._Parent': 'Root',
+    builder, objects, _ = build({'A': {'._WndType': 'Animate', '._Parent': 'Root',
         'Image': 'ui/Image/A.UITex', 'Group': '7'}}, visual_facts={'nodes': {}}, visual_assets=assets)
     assert component(objects, 'cc.Sprite')['_spriteFrame'] == {'__uuid__': 'frame-13'}
     assert builder.visual_bindings['A']['defaultFrames'][1]['interval_ms'] == 90
-    assert builder.visual_bindings['A']['playbackImplemented'] is True
-    assert component(objects, 'cc.Animation')['playOnLoad']
-    assert not any(w['code'] == 'animate_static_frame_only' for w in report['warnings'])
+    assert builder.visual_bindings['A']['playbackImplemented'] is False
+    assert not any(o.get('__type__') == 'cc.Animation' for o in objects)
 
 
 def anchor_fixture(anchor='TOPLEFT', dx=4, dy=6, stretch=False):

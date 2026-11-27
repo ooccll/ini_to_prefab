@@ -80,17 +80,14 @@ def test_empty_image_keeps_node_and_sprite_with_null_bindings(image_type):
     assert not report['errors']
 
 
-def test_empty_state_and_animation_keep_sequence_and_timing():
+def test_empty_state_and_unbound_animation_preserve_source_frames():
     sequence = [{'frame_index': i, 'interval_ms': 100*(i+1)} for i in (0, 1, 2)]
     assets = {'fonts': {}, 'images': {'a': {'rawPath': 'a', 'emptyFrames': [0, 1],
                                                    'groups': {'1': sequence}}}}
     b, objects, report = build({'A': {'._WndType': 'Animate', '._Parent': 'Root',
         'Image': 'a', 'Group': '1'}}, visual_assets=assets, visual_facts={'nodes': {}})
     assert component(objects, 'cc.Sprite')['_spriteFrame'] is None
-    clip = b.animation_assets[0]['data']
-    keys = clip['curveData']['comps']['cc.Sprite']['spriteFrame']
-    assert [k['frame'] for k in keys] == [0, .1, .3, .6]
-    assert [k['value'] for k in keys] == [None, None, {'__uuid__': 'frame-2'}, None]
+    assert not any(obj['__type__'] == 'cc.Animation' for obj in objects)
     assert b.visual_bindings['A']['defaultFrames'] == sequence
     b, objects, report = build({'B': {'._WndType': 'WndButton', '._Parent': 'Root',
         'Image': 'a', 'NormalGroup': '1'}}, visual_assets=assets, visual_facts={'nodes': {}})

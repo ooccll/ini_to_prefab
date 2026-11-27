@@ -33,7 +33,7 @@ def test_missing_images_have_null_references_but_preserve_nodes_and_valid_frames
     assert warnings['Standalone']['reason'] == 'source_missing'
 
 
-def test_missing_animation_frame_keeps_its_timing_and_button_state_is_null():
+def test_unbound_animation_keeps_static_frame_and_missing_button_state_is_null():
     image = 'ui/Image/Shared.UITex'
     frames = [{'frame_index': 1, 'interval_ms': 150}, {'frame_index': 9, 'interval_ms': 250}]
     assets = {'fonts': {}, 'images': {image: {'rawPath': image, 'missingFrames': [9],
@@ -43,17 +43,17 @@ def test_missing_animation_frame_keeps_its_timing_and_button_state_is_null():
         'Button': {'._WndType': 'WndButton', '._Parent': 'Root', 'Image': image,
                    'NormalGroup': '0', 'MouseOverGroup': '1'},
     }, visual_assets=assets, visual_facts={'nodes': {}})
-    clip = builder.animation_assets[0]['data']
-    assert clip['curveData']['comps']['cc.Sprite']['spriteFrame'] == [
-        {'frame': 0, 'value': {'__uuid__': 'frame-1'}},
-        {'frame': .15, 'value': None},
-        {'frame': .4, 'value': {'__uuid__': 'frame-1'}},
-    ]
+    animation_node = objects[builder.sprite_targets['Animation']]
+    sprite = next(objects[ref['__id__']] for ref in animation_node['_components']
+                  if objects[ref['__id__']]['__type__'] == 'cc.Sprite')
+    assert sprite['_spriteFrame'] == {'__uuid__': 'frame-1'}
+    assert not any(obj['__type__'] == 'cc.Animation' for obj in objects)
+    assert builder.visual_bindings['Animation']['defaultFrames'] == frames
     button = component(objects, 'cc.Button')
     assert button['_N$normalSprite'] == {'__uuid__': 'frame-1'}
     assert button['_N$hoverSprite'] is None
     warnings = [w for w in report['warnings'] if w['code'] == 'missing_image_reference']
-    assert [(w['node'], w['frame']) for w in warnings] == [('Button', 9), ('Animation', 9)]
+    assert [(w['node'], w['frame']) for w in warnings] == [('Button', 9)]
 
 
 def test_hd_toggle_preserves_available_references_without_enabling_incomplete_transition():

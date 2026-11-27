@@ -504,7 +504,6 @@ class PrefabBuilder:
         self.component_ids: dict[tuple[str, str], int] = {}
         self.children: dict[str, list[str]] = defaultdict(list)
         self.page_defaults: list[dict] = []
-        self.animation_assets: list[dict] = []
         self.page_groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for owner, cfg in sections.items():
             for key, value in cfg.items():
@@ -830,8 +829,6 @@ class PrefabBuilder:
         if states.get("normal"):frame=states["normal"][0]["frame_index"]
         if kind == 'Animate':
             self.visual_bindings[name] = {"defaultFrames": states.get("normal", []), "playbackImplemented": False}
-            self.report["warnings"].append({"code": "animate_static_frame_only", "node": name,
-                "reason": "Default frame is rendered; animation timing and playback require runtime adaptation"})
             if resource.get('frameKnown') and resource.get('selectedFrame') is not None:
                 frame = int(resource['selectedFrame'])
         data = None
@@ -2140,9 +2137,11 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
     return positioning
 
 
-def create_migration_plan(options: ConversionOptions, audit: dict, decisions: dict | None = None, *, automatic=False, preserve_hierarchy=False) -> dict:
+def create_migration_plan(options: ConversionOptions, audit: dict, decisions: dict | None = None, *,
+                          automatic=False, preserve_hierarchy=False, animation_target_prefab: Path | None = None) -> dict:
     from .planning import check_snapshot, simplify, symbolic_plan, logical_identity
     from .automatic import lua_simplification_warnings
+    from .animations import find_existing_clips
     options = options.resolve()
     decisions = decisions or {}
     auto_review = None
@@ -2198,6 +2197,14 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         if hd:
             hd.prepare_bindings(options.client_root, [sections], used_scheme_ids(sections))
     resources.extend(visual_assets.get('inputs', []))
+    if animation_target_prefab is None:
+        project = visual_assets.get('targetProject') if options.visual_assets else None
+        prefab_root = Path(project) / 'assets/Prefab' if project else options.prefab_root
+        animation_target_prefab = prefab_root / options.ini_path.with_suffix('.prefab').name
+    animation_clips, animation_warnings = find_existing_clips(animation_target_prefab, sections)
+    resources.extend(resource for clip in animation_clips.values() for resource in clip['inputs'])
+    report['warnings'].extend(animation_warnings)
+    visual_assets = dict(visual_assets, existingAnimationClips=animation_clips)
     lua_referenced_sections = {name for evidence in audit['lua']['evidence'] for name in evidence['sections']}
     script_scrolls = audit.get('scriptScrolls')
     if script_scrolls is None:
@@ -2306,13 +2313,13 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
             "toolHashes": {r["path"]:r["actual"] for r in tools["files"]}, "decisions": decisions, "automaticReview": auto_review,
             "graphPlan": graph_plan, "simplifications": changes, "bindings": bindings, "controlProperties": control_properties,
             "positioning": positioning, "localizationTables": localization_tables,
-            "animationAssets": builder.animation_assets,
+            "existingAnimationClips": animation_clips,
             "warnings": report["warnings"], "adapterContract": adapter,
             "sourceIdentity":source_identity,"sourceNodeCount": len(sections), "targetNodeCount": len(graph_plan["nodes"]),
             "layoutContract":layout,"visualBindings":builder.visual_bindings,"visualFacts":visual,"pageDefaults":builder.page_defaults,"fontStyles":(options.visual_assets or {}).get("fontStyles",{})}
 
 
-def convert_ini(options: ConversionOptions) -> ConversionResult:
+def convert_ini(options: ConversionOptions, *, progress=None) -> ConversionResult:
     from .audit import audit_ini
     from .planning import execute_plan
     options = options.resolve()
@@ -2337,5 +2344,5 @@ def convert_ini(options: ConversionOptions) -> ConversionResult:
     plan_path = report_path.with_suffix(".plan.json")
     report_store = ReportStore()
     write_report(plan_path, plan, store=report_store)
-    report = execute_plan(plan, prefab_path, report_path, report_store=report_store)
+    report = execute_plan(plan, prefab_path, report_path, report_store=report_store, progress=progress)
     return ConversionResult(report["ok"], prefab_path, report_path, report)

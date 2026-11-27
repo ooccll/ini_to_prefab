@@ -141,7 +141,8 @@ def main() -> int:
         elif args.command == 'run':
             if args.plan.resolve() == json_output(args.report): raise ValueError('report would overwrite the plan')
             result = execute_plan(read_report(args.plan, store=report_store), args.prefab,
-                                  json_output(args.report), dry_run=args.dry_run, report_store=report_store)
+                                  json_output(args.report), dry_run=args.dry_run, report_store=report_store,
+                                  progress=lambda message: print(message, file=sys.stderr, flush=True))
             result = generation_summary(result, args.report)
         elif args.command == 'validate':
             from .validation import validate_renders
@@ -152,7 +153,7 @@ def main() -> int:
             options = ConversionOptions(ini_path=args.ini, prefab_root=args.prefab_root, client_root=args.client_root,
                 atlas_root=args.atlas_root, merge_tga=args.merge_tga, texture_packer=args.texture_packer,
                 report_path=json_output(args.report) if args.report else None, prepare_resources=args.prepare_resources, font_uuid=args.font_uuid,identity_namespace=args.identity_namespace)
-            converted = convert_ini(options)
+            converted = convert_ini(options, progress=lambda message: print(message, file=sys.stderr, flush=True))
             result = generation_summary(converted.report, converted.report_path)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get('ok', True) else 1

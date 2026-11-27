@@ -122,11 +122,13 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         report['stages'][stage] = 'success'
         begin('resources', '准备字体、图集及导入元数据')
         source_atlas = atlas_root or client / 'mui/UIAtlas2/dx'
+        target_project = next((p.parent for p in existing_prefab.parents if p.name.casefold() == 'assets'),
+                              None) if existing_prefab else None
         visual = prepare_visual_assets([audit], client, source_atlas, assets, imported_font_root,
             work_root=work_root or out_root, atlas_destination=atlas_destination,
             state_root=PROJECT_ROOT / 'state/atlases', publication=publication,
             atlas_asset_subdir=atlas_asset_subdir,
-            project_root=next((p.parent for p in existing_prefab.parents if p.name.lower() == 'assets'), None) if existing_prefab else None,
+            project_root=target_project,
             reuse_target_assets=atlas_destination is not None)
         save('visual-assets', visual)
         if 'hdCapabilities' in visual:
@@ -163,7 +165,19 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         begin('planning', '自动审查 Handle、按钮与滚动区域，生成计划')
         options = ConversionOptions(ini, prefab.parent, client, atlas_stage_root,
                                     visual_assets=visual, identity_namespace=identity_namespace)
-        plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=preserve_hierarchy)
+        from .target_creator import creator_project_for_fonts
+        authoring_project = creator_project_for_fonts(target_project, imported_font_root)
+        animation_target = existing_prefab
+        if animation_target is None and authoring_project is not None:
+            animation_target = authoring_project / 'assets/Prefab' / prefab.name
+        plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=preserve_hierarchy,
+                                     animation_target_prefab=animation_target)
+        clips = plan['existingAnimationClips']
+        if publication is not None:
+            for resource in (resource for clip in clips.values() for resource in clip['inputs']):
+                path = Path(resource['path'])
+                if publication.watch(path) != resource['sha256']:
+                    raise RuntimeError(f'动画资源在转换期间发生变化: {path}')
         if progress:
             for warning in plan['warnings']:
                 if warning['code'] == 'missing_image_reference' and warning not in image_warnings:
@@ -190,7 +204,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         begin('generation', '预检计划并生成 Prefab')
         generation_path = out_root / 'generation.json'
         execute_plan(plan, prefab, generation_path, dry_run=True, report_store=report_store)
-        generated = execute_plan(plan, prefab, generation_path, report_store=report_store)
+        generated = execute_plan(plan, prefab, generation_path, report_store=report_store, progress=progress)
         report['layoutRefresh'] = generated.get('layoutRefresh', {'status': 'not_computed'})
         report['warnings'] = generated['warnings'] + report['resourceWarnings']
         artifacts['generation'] = str(generation_path)
@@ -222,10 +236,11 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             asset = transparent_page_frame['asset']
             page_frame_asset = {transparent_page_frame['uuid']: asset,
                                 transparent_page_frame['atlasUuid']: asset.split('@', 1)[0]}
-        external_uuids = external_font_uuids | page_frame_asset.keys()
+        external_assets = page_frame_asset | {clip['uuid']: clip['asset'] for clip in clips.values()}
+        external_uuids = external_font_uuids | external_assets.keys()
         unresolved = [r for r in references.get('refs', [])
                       if r.get('asset') == '(未找到)' and r.get('uuid') not in ({SPRITE_MATERIAL_UUID} | external_uuids)]
-        external = [dict(r, asset=page_frame_asset.get(r['uuid'], r.get('asset')))
+        external = [dict(r, asset=external_assets.get(r['uuid'], r.get('asset')))
                     for r in references.get('refs', []) if r.get('uuid') in external_uuids]
         report['resourceReferences'] = {'count': references.get('count', 0), 'unresolved': unresolved, 'external': external,
                                         'animationFrames': animation_refs}
@@ -296,7 +311,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         if texture_subdir != atlas_asset_subdir:
             report['textureOutput'] = str(resource_roots[texture_subdir])
         fonts = assets / 'Fonts'
-        destinations = [final_prefab, *resource_roots.values(), fonts, assets / 'Animation/IniConverted']
+        destinations = [final_prefab, *resource_roots.values(), fonts]
         if generate_prefab_meta:
             destinations.append(final_meta)
         publication = Publication(task, PROJECT_ROOT / 'state/publications', destinations)
@@ -325,18 +340,20 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         staged_assets = task / 'package/project/assets'
         reused_files = {Path(target).resolve(): Path(source) for target, source in visual.get('reusedFiles', {}).items()}
         reused_stage_paths = set(reused_files.values())
-        resource_roots[Path('Animation/IniConverted')] = assets / 'Animation/IniConverted'
         for sub, target_root in resource_roots.items():
             source_root = staged_assets / sub
             if source_root.exists():
                 for source in source_root.rglob('*'):
                     if source.is_file() and source not in reused_stage_paths:
-                        if sub == Path('Animation/IniConverted'):
-                            from .animations import preserve_clip
-                            preserve_clip(source, target_root / source.relative_to(source_root))
                         publication.add(source, target_root / source.relative_to(source_root))
+        animation_metas = {}
+        for binding in report.get('visualBindings', {}).values():
+            if binding.get('animationSource') == 'existing':
+                path = (assets / (binding['animationAsset'] + '.meta')).resolve()
+                animation_metas[path] = path
         from .asset_identity import verify_project_identities, verify_published_identities
-        identities = verify_project_identities({**reused_files, **publication.files}, assets, removed=publication.removals)
+        identities = verify_project_identities({**animation_metas, **reused_files, **publication.files}, assets,
+                                               removed=publication.removals)
         if progress: progress('发布到最终目录，并检查最终资源引用')
         report['stages']['publication'] = 'running'
 
@@ -348,12 +365,14 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             from .asset_identity import include_embedded_textures
             refs = include_embedded_textures(final_prefab, refs)
             from .animations import clip_dependencies
-            if not clip_dependencies(final_prefab, refs.get('refs', []))['ok']:
+            animation_refs = clip_dependencies(final_prefab, refs.get('refs', []))
+            if not animation_refs['ok']:
                 raise RuntimeError('Published animation clips contain unresolved SpriteFrame references')
             from .core import SPRITE_MATERIAL_UUID
             missing = [r for r in refs.get('refs', []) if r.get('asset') == '(未找到)' and r.get('uuid') != SPRITE_MATERIAL_UUID]
             if missing: raise RuntimeError('Final Creator project cannot resolve published resources')
-            report['finalValidation'] = {'errors': check.get('errors', 0), 'references': refs.get('count', 0), 'unresolved': missing}
+            report['finalValidation'] = {'errors': check.get('errors', 0), 'references': refs.get('count', 0),
+                                         'unresolved': missing, 'animationFrames': animation_refs}
 
         # Persist useful decisions before deleting any intermediate evidence.
         report_dir.mkdir(parents=True, exist_ok=True)

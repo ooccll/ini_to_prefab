@@ -21,13 +21,14 @@ sys.path.insert(0, str(ROOT))
 import numpy as np
 from PIL import Image
 from ini_to_prefab import official_resources as official, toolkit, visual
+from ini_to_prefab.animations import clip_dependencies, find_existing_clips
 from ini_to_prefab.asset_identity import include_embedded_textures
 from ini_to_prefab.atlas import asset_file
 from ini_to_prefab.core import AtlasResolver, ConversionOptions, PrefabBuilder
 from ini_to_prefab.default_paths import DEFAULT_ASSETS_ROOT, DEFAULT_FONT_ROOT
 from ini_to_prefab.planning import symbolic_plan
 from ini_to_prefab.toolkit import read_json, write_json, sha256
-from test_official_resources import OFFICIAL, make_tga, make_uitex
+from test_official_resources import OFFICIAL, make_tga, make_uitex, write_authored_animation
 from verify_atlas_parity import CREATOR, REFERENCE, RENDER_MAIN, RENDER_SCENE
 
 
@@ -174,19 +175,25 @@ def main():
     options = ConversionOptions(source, project / 'assets/Prefab', client,
         Path(manifest['atlasAssetRoot']), visual_assets=manifest)
     report = {'warnings': [], 'errors': []}
-    b = PrefabBuilder('Root', sections, report, AtlasResolver(options, report), visual_assets=manifest, visual_facts=facts)
+    resolver = AtlasResolver(options, report)
+    prefab = project / 'assets/Prefab/Official.prefab'
+    frame_ids = [resolver.resolve(sections['Animated']['Image'], i, image_type=11)['uuid'] for i in (0, 2, 0)]
+    clip, clip_uuid = write_authored_animation(prefab, 'Animated', frame_ids)
+    clip_before = sha256(clip)
+    manifest['existingAnimationClips'], warnings = find_existing_clips(prefab, sections)
+    assert not warnings
+    b = PrefabBuilder('Root', sections, report, resolver, visual_assets=manifest, visual_facts=facts)
     objects = b.build()
     graph = symbolic_plan(objects, 'official-resource-oracle')
-    prefab = project / 'assets/Prefab/Official.prefab'
     prefab.parent.mkdir(parents=True)
-    from ini_to_prefab.animations import materialize_clips, clip_dependencies
-    materialize_clips(b.animation_assets, prefab)
     # Run the same graph writer as production, including embedded native assets.
     toolkit.call_json('prefab_tool', 'create', prefab, '--plan', '-', '--force', '--allow-unknown', request=graph)
     assert not toolkit.call_json('prefab_tool', 'validate', prefab).get('errors')
     refs = include_embedded_textures(prefab, toolkit.call_json('prefab_tool', 'uuid', prefab, '--resolve'))
     assert not [r for r in refs['refs'] if r.get('literal') and r.get('asset') == '(未找到)']
     assert clip_dependencies(prefab, refs['refs'])['ok']
+    assert any(r['uuid'] == clip_uuid for r in refs['refs'])
+    assert sha256(clip) == clip_before
     assert not any('__slice' in ref.get('asset', '') for ref in refs['refs'])
     for record in manifest['images'].values():
         if not record['directImage']:

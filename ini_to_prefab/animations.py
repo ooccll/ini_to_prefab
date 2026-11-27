@@ -1,105 +1,85 @@
-"""Native cc.AnimationClip assets only; no generated scripts or event handlers."""
+"""Bind authored Creator animation clips and validate their dependencies."""
 import hashlib
 import json
-import math
+from collections import defaultdict
 from pathlib import Path
 import uuid
 
 from .toolkit import read_json, write_json
-from .visual import image_key
 
 
-def clip_spec(data):
-    content=json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(',',':'))
-    digest=hashlib.sha256(content.encode('utf-8')).hexdigest()
-    return {'path':f'Animation/IniConverted/{digest}.anim','data':data,
-            'uuid':str(uuid.uuid5(uuid.NAMESPACE_URL,'ini-native-animation/'+digest))}
+def find_existing_clips(prefab: Path, sections: dict) -> tuple[dict, list]:
+    from .core import _int
+
+    names = [name for name, cfg in sections.items()
+             if cfg.get('._WndType') == 'Animate' and _int(cfg.get('LoopCount'), -1) != 0]
+    if not names:
+        return {}, []
+    assets = next((p for p in prefab.parents if p.name.casefold() == 'assets'), None)
+    candidates = defaultdict(list)
+    preferred = None
+    if assets is not None:
+        animation_root = assets / 'Animation'
+        prefab_folders = prefab.relative_to(assets).parts[1:-1]
+        preferred = animation_root.joinpath(*prefab_folders, prefab.stem)
+        stems = set(names)
+        for path in animation_root.rglob('*.anim'):
+            folders = path.relative_to(animation_root).parts[:-1]
+            if (folders and folders[0].casefold() != 'iniconverted' and
+                    path.parent.name.casefold() == prefab.stem.casefold() and path.stem in stems):
+                candidates[path.stem].append(path)
+
+    clips, warnings = {}, []
+    for name in names:
+        paths = candidates[name]
+        options = [path for path in paths if path.parent == preferred] or paths
+        warning = {'code': 'animation_clip_missing', 'node': name}
+        if len(options) != 1:
+            warnings.append(dict(warning, reason='ambiguous' if options else 'not_found',
+                                 candidates=sorted(path.relative_to(assets).as_posix() for path in options)))
+            continue
+        path = options[0]
+        meta_path = path.with_name(path.name + '.meta')
+        try:
+            data, meta_data = path.read_bytes(), meta_path.read_bytes()
+            clip, meta = (json.loads(raw.decode('utf-8-sig')) for raw in (data, meta_data))
+            if (not isinstance(clip, dict) or clip.get('__type__') != 'cc.AnimationClip' or
+                    not isinstance(meta, dict) or meta.get('importer') != 'animation-clip' or
+                    not isinstance(meta.get('uuid'), str)):
+                raise ValueError('invalid animation clip or metadata')
+            identifier = meta['uuid']
+            uuid.UUID(identifier)
+        except (OSError, ValueError) as exc:
+            warnings.append(dict(warning, reason='invalid_asset', asset=path.relative_to(assets).as_posix(), error=str(exc)))
+            continue
+        clips[name] = {'uuid': identifier, 'asset': path.relative_to(assets).as_posix(), 'inputs': [
+            {'path': str(source.resolve()), 'sha256': hashlib.sha256(raw).hexdigest()}
+            for source, raw in ((path, data), (meta_path, meta_data))]}
+    return clips, warnings
 
 
 def add_animations(b):
     from .core import _int
-    for name,cfg in b.sections.items():
-        if cfg.get('._WndType')!='Animate' or not cfg.get('Image'):continue
-        record = b.image_records.get(image_key(cfg['Image']), {})
-        group={int(k):v for k,v in record.get('groups',{}).items()}.get(_int(cfg.get('Group')),[])
-        if not group:continue
-        loops=_int(cfg.get('LoopCount'),-1)
-        fact=(b.visual_facts or {}).get('nodes',{}).get(name,{}).get('resource',{})
-        selected=fact.get('selectedFrame')
-        start=next((i for i,f in enumerate(group) if f['frame_index']==selected),0)
-        if loops==0:
-            b.visual_bindings[name].update(playbackMode='stopped',playbackImplemented=True)
-            b.report['warnings'][:]=[w for w in b.report['warnings'] if not(w.get('node')==name and w['code']=='animate_static_frame_only')]
+
+    clips = b.visual_assets.get('existingAnimationClips', {})
+    for name, cfg in b.sections.items():
+        if cfg.get('._WndType') != 'Animate':
             continue
-        reverse=_int(cfg.get('Reverse'))!=0
-        if loops<0:
-            order=[(start+(-i if reverse else i))%len(group) for i in range(len(group))]
-        else:
-            order=list(range(start,-1,-1)) if reverse else list(range(start,len(group)))
-            cycle=list(range(len(group)-1,-1,-1)) if reverse else list(range(len(group)))
-            if len(order)+(loops-1)*len(cycle)>10000:
-                b.report['warnings'].append({'code':'animation_clip_too_large','node':name});continue
-            order+=cycle*(loops-1)
-        if any(not math.isfinite(float(f['interval_ms'])) or float(f['interval_ms'])<=0 for f in group):
-            b.report['warnings'].append({'code':'animation_zero_interval_unmapped','node':name});continue
-        frames=[]; t=0.; missing=False
-        for i in order:
-            index = group[i]['frame_index']
-            data=b._resolve_frame(name,cfg['Image'],index,int(fact.get('imageType',cfg.get('ImageType',0))))
-            if (not data or not data.get('uuid')) and not (
-                b._is_empty_frame(cfg['Image'], index) or b._missing_image_reason(cfg['Image'], index)
-            ):
-                missing=True;break
-            frames.append({'frame':t,'value':b._frame_reference(data)})
-            t=round(t+float(group[i]['interval_ms'])/1000,9)
-        if missing:continue
-        frames.append({'frame':t,'value':frames[0 if loops<0 else -1]['value']})
-        asset=clip_spec({'__type__':'cc.AnimationClip','_name':'INI_'+name,'_objFlags':0,'_native':'',
-            '_duration':t,'sample':1000,'speed':1,'wrapMode':2 if loops<0 else 1,
-            'curveData':{'comps':{'cc.Sprite':{'spriteFrame':frames}}},'events':[]})
-        b.animation_assets.append(asset)
-        owner=b.sprite_targets[name]
-        cid=b.add({'__type__':'cc.Animation','_name':'','_objFlags':0,'node':{'__id__':owner},
-            '_enabled':True,'_defaultClip':{'__uuid__':asset['uuid']},'_clips':[{'__uuid__':asset['uuid']}],
-            'playOnLoad':True,'playOnLoadDelay':-1,'_id':''})
-        b.objects[owner]['_components'].append({'__id__':cid})
-        b.visual_bindings[name].update(playbackImplemented=True,animationClip=asset['uuid'],
-            playbackMode='native_animation',timingMode='cocos_continuous_time')
-        b.report['warnings'][:]=[w for w in b.report['warnings'] if not(w.get('node')==name and w['code']=='animate_static_frame_only')]
-        b.report['warnings'].append({'code':'native_animation_timing_review','node':name,
-            'reason':'Native continuous-time playback; KGUI drops excess elapsed time and advances hidden animations globally'})
-
-
-def materialize_clips(specs, output, *, dry_run=False):
-    if not specs:return []
-    assets=next((p for p in output.parents if p.name.lower()=='assets'),None)
-    if assets is None:raise ValueError('Animation clips require a Prefab inside Creator assets')
-    targets=[]
-    for spec in specs:
-        data=spec.get('data',{})
-        if spec!=clip_spec(data) or data.get('__type__')!='cc.AnimationClip' or data.get('events')!=[]:
-            raise ValueError('Invalid native animation asset')
-        if set(data.get('curveData',{}))!={'comps'} or set(data['curveData']['comps'])!={'cc.Sprite'}:
-            raise ValueError('Only native Sprite animation curves are generated')
-        # clip_spec recomputes the complete relative filename: path traversal or
-        # script extensions cannot be smuggled into the asset-writing entry point.
-        p=assets/spec['path'];meta=Path(str(p)+'.meta')
-        if p.exists() and read_json(p)!=data:raise ValueError(f'Animation asset conflict: {p}')
-        if meta.exists() and read_json(meta).get('uuid')!=spec['uuid']:raise ValueError(f'Animation UUID conflict: {meta}')
-        targets.append((p,meta,spec))
-    if not dry_run:
-        for p,meta,spec in targets:
-            if not meta.exists():write_json(meta,{'ver':'2.1.2','uuid':spec['uuid'],'importer':'animation-clip','subMetas':{}})
-            if not p.exists():write_json(p,spec['data'])
-    return [str(p) for path,meta,_ in targets for p in (path,meta)]
-
-
-def preserve_clip(source,target):
-    if not target.exists():return
-    if target.suffix=='.meta':
-        if read_json(source).get('uuid')!=read_json(target).get('uuid'):raise ValueError(f'Animation UUID conflict: {target}')
-        source.write_bytes(target.read_bytes())
-    elif read_json(source)!=read_json(target):raise ValueError(f'Animation asset conflict: {target}')
+        if _int(cfg.get('LoopCount'), -1) == 0:
+            b.visual_bindings[name].update(playbackMode='stopped', playbackImplemented=True)
+            continue
+        asset = clips.get(name)
+        if not asset:
+            continue
+        owner = b.sprite_targets[name]
+        clip_ref = {'__uuid__': asset['uuid']}
+        cid = b.add({'__type__': 'cc.Animation', '_name': '', '_objFlags': 0, 'node': {'__id__': owner},
+                     '_enabled': True, '_defaultClip': clip_ref, '_clips': [clip_ref.copy()],
+                     'playOnLoad': True, 'playOnLoadDelay': -1, '_id': ''})
+        b.objects[owner]['_components'].append({'__id__': cid})
+        b.visual_bindings[name].update(playbackImplemented=True, playbackMode='native_animation',
+            timingMode='cocos_continuous_time', animationSource='existing', animationClip=asset['uuid'],
+            animationAsset=asset['asset'])
 
 
 def clip_dependencies(prefab, refs):

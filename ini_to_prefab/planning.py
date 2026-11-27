@@ -248,10 +248,12 @@ def check_snapshot(snapshot: list[dict]) -> None:
 
 
 def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
-                 report_store: ReportStore | None = None) -> dict:
+                 report_store: ReportStore | None = None, progress=None) -> dict:
     if plan.get('kind') != 'ini-migration-plan': raise ValueError('invalid migration plan kind')
     if plan.get('runtimeAssets'):
         raise ValueError('Custom runtime components are disabled; regenerate this legacy script-bearing plan')
+    if plan.get('animationAssets'):
+        raise ValueError('旧计划包含生成的动画片段，请重新生成转换计划以绑定目标工程动画。')
     unknown = sorted({str(c.get('type', '')) for c in plan.get('graphPlan', {}).get('components', [])
                       if c.get('type') not in EXISTING_COMPONENT_TYPES})
     if unknown:
@@ -268,8 +270,10 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
     protected = {Path(r['path']).resolve() for r in plan['inputs'] + plan.get('resources', [])}
     if report_path.resolve() in protected | {output, output.with_suffix('.prefab.meta')}: raise ValueError('report path conflicts with output or source')
     if report_path.suffix.lower() != '.json': raise ValueError('report must use .json')
-    from .animations import materialize_clips
-    animation_files = materialize_clips(plan.get('animationAssets', []), output, dry_run=dry_run)
+    if not dry_run and progress:
+        for warning in plan['warnings']:
+            if warning['code'] == 'animation_clip_missing':
+                progress(f"节点 {warning['node']} 未找到可用的动画片段，保留静态画面。")
     if not dry_run: output.parent.mkdir(parents=True, exist_ok=True)
     args = ['create', str(output), '--plan', '-', '--force', '--allow-unknown']
     if dry_run: args.append('--dry-run')
@@ -298,7 +302,7 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
                 'count': len(refresh['customComponentsNotExecuted']),
                 'reason': 'prefab_render does not execute generated JavaScript components; Creator runtime verification is required'})
     report = {'ok': validation_error is None and refresh_error is None, 'kind': 'ini-migration-result', 'output': str(output), 'dryRun': dry_run,
-        'layoutRefresh': refresh, 'animationAssets': animation_files, 'localizationTables': plan.get('localizationTables', {}),
+        'layoutRefresh': refresh, 'localizationTables': plan.get('localizationTables', {}),
         'generation': result, 'validation': validation, 'simplifications': plan['simplifications'],
         'pageDefaults': plan.get('pageDefaults', []), 'bindings': plan['bindings'], 'positioning': plan.get('positioning', {}), 'layoutContract':plan.get('layoutContract'), 'visualBindings':plan.get('visualBindings',{}), 'controlProperties': plan.get('controlProperties', {}), 'warnings': warnings, 'adapterContract': plan['adapterContract'],
         'stages': {'generation': 'checked' if dry_run else 'success',

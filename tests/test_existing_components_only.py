@@ -41,11 +41,10 @@ def test_native_conversion_does_not_generate_scripts_or_disable_layout(tmp_path)
         '1': [{'frame_index': 1, 'interval_ms': 100}],
         '2': [{'frame_index': 2, 'interval_ms': 100}, {'frame_index': 3, 'interval_ms': 200}]}}}})
     plan = plan_for(objects, report['warnings'])
-    plan['animationAssets'] = b.animation_assets
     assert all(c['type'] in EXISTING_COMPONENT_TYPES for c in plan['graphPlan']['components'])
     layout = next(c for c in plan['graphPlan']['components'] if c['type'] == 'cc.Layout')
     assert layout['attrs']['_enabled'] is True
-    assert b.visual_bindings['Animate']['playbackImplemented'] is True
+    assert b.visual_bindings['Animate']['playbackImplemented'] is False
     assert any(w['code'] == 'native_behavior_partial' and w['node'] == 'Toggle' for w in report['warnings'])
     assert any(w['code'] == 'container_mapping_requires_decision' and w['node'] == 'Flex' for w in report['warnings'])
     out = tmp_path / 'assets/Prefab/Test.prefab'
@@ -55,6 +54,7 @@ def test_native_conversion_does_not_generate_scripts_or_disable_layout(tmp_path)
     assert result['ok'] and result['validation']['errors'] == 0
     assert 'runtimeAssets' not in result
     assert not (tmp_path / 'assets/Scripts').exists()
+    assert not (tmp_path / 'assets/Animation').exists()
     assert not list(tmp_path.rglob('*.js'))
     assert all(o['__type__'].startswith('cc.') for o in read_json(out))
 
