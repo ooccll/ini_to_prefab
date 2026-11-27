@@ -60,7 +60,7 @@ def test_internal_edit_nodes_have_distinct_owner_based_stable_identities(tmp_pat
     ('Image', {'ImageType': '7'}, '__background', 'background'),
     ('Text', {'EventID': '1'}, '__text', 'event-text'),
     ('SFX', {'Scale': '2', 'EventID': '1'}, '__sfx', 'sfx'),
-    ('WndFrame', {'IsCustomDragable': '1', 'DragAreaWidth': '8', 'DragAreaHeight': '8'}, '__dragArea', 'drag-area'),
+    ('WndFrame', {'IsCustomDragable': '1', 'DragAreaWidth': '8', 'DragAreaHeight': '8'}, '_dragArea', 'drag-area'),
 ])
 def test_helper_names_only_reserve_final_siblings_and_keep_stable_ids(kind, fields, suffix, role):
     base = 'Owner' + suffix

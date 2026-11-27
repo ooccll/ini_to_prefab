@@ -30,8 +30,8 @@ def source_ini(tmp_path, drag, *, width=200, height=100, collision=False, nested
                    "Left": 21, "Top": 13, "Width": 20, "Height": 16},
     }
     if collision:
-        sections["Screen__DragArea"] = {"._WndType": "WndWindow", "._Parent": "Screen",
-                                       "Left": 80, "Top": 35, "Width": 10, "Height": 20}
+        sections["Screen_DragArea"] = {"._WndType": "WndWindow", "._Parent": "Screen",
+                                      "Left": 80, "Top": 35, "Width": 10, "Height": 20}
     if nested:
         sections["Dialog"] = {"._WndType": "WndFrame", "._Parent": "Screen", "Width": 90, "Height": 40, **drag}
     ini = client / "Config/Default/Screen.ini"
@@ -62,7 +62,7 @@ def components(objects, node):
 
 
 def test_drag_area_does_not_inherit_disabled_state_from_a_namesake_button():
-    name = 'Frame__dragArea'
+    name = 'Frame_dragArea'
     builder, objects, _ = build({
         'Frame': {'._WndType': 'WndFrame', '._Parent': 'Root', 'IsCustomDragable': '1', **RECT},
         name: {'._WndType': 'WndButton', '._Parent': 'Root'},
@@ -88,7 +88,7 @@ def test_automatic_conversion_keeps_drag_area_below_existing_button(tmp_path, mo
     parent = objects[objects[0]["data"]["__id__"]]
     area, action, existing = (objects[ref["__id__"]] for ref in parent["_children"])
     assert [node["_name"] for node in (area, action, existing)] == [
-        "Screen__dragArea_", "Action", "Screen__DragArea"]
+        "Screen_dragArea_", "Action", "Screen_DragArea"]
     assert (area["_contentSize"]["width"], area["_contentSize"]["height"]) == (70, 19)
     assert area["_trs"]["array"][:2] == [17 + 35 - width / 2, height / 2 - 11 - 9.5]
 
@@ -141,7 +141,7 @@ def test_target_without_known_button_extension_preserves_rectangle_and_warns(tmp
     result = convert_ini(ConversionOptions(ini, tmp_path / "target/assets/Candidate", client))
     assert result.ok, result.report.get("error")
     objects = read_json(result.prefab_path)
-    area = next(obj for obj in objects if obj.get("_name") == "Screen__dragArea")
+    area = next(obj for obj in objects if obj.get("_name") == "Screen_dragArea")
     controls = components(objects, area)
     assert set(controls) == {"cc.Button", "cc.Widget"}
     assert controls["cc.Widget"]["_left"] == -4
@@ -196,20 +196,20 @@ def test_installed_hd_exporter_keeps_drag_area_geometry_and_priority(tmp_path):
     root = json.loads(decoded.stdout)["root"]
     area, action, existing, dialog = root["children"]
     assert [child["object_type"] for child in root["children"]] == ["Button", "Button", "Node", "Node"]
-    assert dialog['children'][0]['object']['node']['name'] == 'Dialog__dragArea'
+    assert dialog['children'][0]['object']['node']['name'] == 'Dialog_dragArea'
     if requires_bind:
         bind = root['object']['luaBind']
         assert bind['constVariables'] == [{'name': '_dragCount', 'value': '2'}]
         assert {v['nodeName']: v['nodePath'] for v in bind['variables']} == {
-            '_dragHandle_1': 'Screen__dragArea_', '_dragTarget_1': '_r_o_o_t_',
-            '_dragHandle_2': 'Dialog/Dialog__dragArea', '_dragTarget_2': 'Dialog',
+            '_dragHandle_1': 'Screen_dragArea_', '_dragTarget_1': '_r_o_o_t_',
+            '_dragHandle_2': 'Dialog/Dialog_dragArea', '_dragTarget_2': 'Dialog',
         }
     drag_button = area["object"]
     assert drag_button.get("freedrag", False) is False
     assert drag_button.get("swallowTouches", True) is True
     assert drag_button["touchDownHideTips"] is False and drag_button["clickSound"] == ""
     node = drag_button["node"]
-    assert node["name"] == "Screen__dragArea_"
+    assert node["name"] == "Screen_dragArea_"
     assert node["contentSize"] == {"w": 70, "h": 19}
     assert node["position"] == {"x": -48, "y": 29.5}
     widget = node["widget"]
@@ -218,4 +218,4 @@ def test_installed_hd_exporter_keeps_drag_area_geometry_and_priority(tmp_path):
     assert action["object"]["node"]["name"] == "Action"
     assert action["object"]["clickSound"] == ""
     assert action["object"].get("touchDownHideTips", True) is True
-    assert existing["object"]["name"] == "Screen__DragArea"
+    assert existing["object"]["name"] == "Screen_DragArea"

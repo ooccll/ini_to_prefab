@@ -18,7 +18,7 @@ HD 普通按钮在 `cc.Button` 上保存文字目标、四态字体及状态特�
 
 ## 窗口拖动区域
 
-`WndFrame` 设置 `IsCustomDragable=1` 且热区宽高均大于零时，转换器生成名为 `<窗口名>__dragArea` 的直接子节点。热区在该窗口的直接子节点中忽略大小写查重，每次冲突在末尾追加一个下划线。`DragAreaLeft`、`DragAreaTop` 是相对窗口左上角的偏移，`DragAreaWidth`、`DragAreaHeight` 是热区尺寸。例如 `NewPet` 的热区左距为 26，顶距为 0，尺寸为 1145 × 50，即使超过窗口右边缘也保留原值。
+`WndFrame` 设置 `IsCustomDragable=1` 且热区宽高均大于零时，转换器生成名为 `<窗口名>_dragArea` 的直接子节点。热区在该窗口的直接子节点中忽略大小写查重，每次冲突在末尾追加一个下划线。`DragAreaLeft`、`DragAreaTop` 是相对窗口左上角的偏移，`DragAreaWidth`、`DragAreaHeight` 是热区尺寸。例如 `NewPet` 的热区左距为 26，顶距为 0，尺寸为 1145 × 50，即使超过窗口右边缘也保留原值。
 
 热区使用无贴图、无点击过渡的 `cc.Button`，排在窗口已有子节点下层，使重叠的关闭按钮优先接收点击。支持目标拖动的 DX 会在热区的 `cc.ButtonExt` 上自动勾选“目标拖动”，关闭自身自由拖动。根窗口的目标留空，使用预制根；嵌套窗口的目标指向所属窗口节点。报告的 `visualBindings.<窗口名>.frameDrag` 给出热区名、有效目标和映射状态。当前 DX 游戏导出器对根 LuaBind 的要求见 [DX 拖动条件和用法](dx-feature-integration.md#31-窗口拖动目标)。
 

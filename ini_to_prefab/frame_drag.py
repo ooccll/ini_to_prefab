@@ -42,7 +42,7 @@ def add_frame_drag_areas(builder):
         size, anchor = owner['_contentSize'], owner['_anchorPoint']
         x = left + width / 2 - anchor['x'] * size['width']
         y = (1 - anchor['y']) * size['height'] - top - height / 2
-        area_name = builder.internal_child_name(owner_id, name + '__dragArea', ignore_case=True)
+        area_name = builder.internal_child_name(owner_id, name + '_dragArea', ignore_case=True)
         node = {'__type__': 'cc.Node', '_name': area_name, '_objFlags': 0,
                 '_migrationOrigin': {'kind': 'internal', 'owner': name, 'role': 'drag-area'},
                 '_parent': {'__id__': owner_id}, '_children': [], '_active': True, '_components': [],
