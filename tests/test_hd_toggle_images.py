@@ -1,3 +1,4 @@
+import plistlib
 from uuid import UUID
 from types import SimpleNamespace
 
@@ -6,7 +7,8 @@ import pytest
 
 from ini_to_prefab.core import PrefabBuilder
 from ini_to_prefab import hd_toggle_images
-from ini_to_prefab.toolkit import sha256
+from ini_to_prefab.target_creator import HdCreator
+from ini_to_prefab.toolkit import sha256, write_json
 
 
 IMAGE = 'ui/Image/UItimate/UICommon/Button4.UITex'
@@ -148,6 +150,47 @@ def test_explicit_out_of_range_disabled_groups_do_not_substitute_group_zero():
         'UnCheckAndDisable': 'source_group_out_of_range',
         'CheckAndDisable': 'source_group_out_of_range',
     }
+
+
+def test_transparent_page_frame_resolves_to_staged_atlas_when_present(tmp_path):
+    asset_path = hd_toggle_images.TRANSPARENT_ATLAS
+    frame_name = hd_toggle_images.TRANSPARENT_FRAME
+
+    def make_atlas(base, index):
+        base.parent.mkdir(parents=True)
+        png = base.with_suffix('.png')
+        Image.new('RGBA', (3, 3)).save(png)
+        rect = {'x': 1, 'y': 1, 'w': 1, 'h': 1}
+        base.with_suffix('.plist').write_bytes(plistlib.dumps({
+            'frames': {frame_name: {'rotated': False, 'frame': '{{1,1},{1,1}}'}},
+            'metadata': {'textureFileName': png.name},
+        }))
+        texture_uuid = frame_uuid(index + 2)
+        write_json(base.with_suffix('.png.meta'), {'uuid': texture_uuid})
+        write_json(base.with_suffix('.plist.meta'), {
+            'uuid': frame_uuid(index + 1), 'rawTextureUuid': texture_uuid,
+            'subMetas': {frame_name: {'uuid': frame_uuid(index), 'importer': 'sprite-frame',
+                                     'rawTextureUuid': texture_uuid, 'trimX': 1, 'trimY': 1,
+                                     'width': 1, 'height': 1}},
+        })
+        write_json(base.with_suffix('.json'), [{'name': frame_name, 'rotated': False, 'rect': rect}])
+
+    project = tmp_path / 'Tools/CocosCreator/project_hd'
+    assets = tmp_path / 'package/project/assets'
+    make_atlas(project / 'assets' / asset_path, 40)
+    make_atlas(assets / asset_path, 50)
+    manifest = {'assetsRoot': str(assets), 'hdCapabilities': {'toggleImages': True}, 'inputs': []}
+    creator = HdCreator(project, manifest, None)
+    sections = {'Tabs': {'._WndType': 'WndPageSet', 'CheckBox_0': 'Remember'}}
+
+    hd_toggle_images.prepare_transparent_page_frame(creator, manifest, [sections])
+
+    assert manifest['transparentPageFrame'] == {
+        'uuid': frame_uuid(50), 'atlasUuid': frame_uuid(51),
+        'asset': asset_path.with_suffix('.plist').as_posix() + '@' + frame_name,
+    }
+    assert len(creator.snapshots) == 5
+    assert all(path.is_relative_to(assets.resolve()) for path in creator.snapshots)
 
 
 @pytest.mark.parametrize(('page_tab', 'origin_alpha', 'diced', 'updates', 'disabled', 'mapped'), (

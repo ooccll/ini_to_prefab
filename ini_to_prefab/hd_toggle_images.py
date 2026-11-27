@@ -114,10 +114,10 @@ def prepare_transparent_page_frame(hd, manifest, section_sets):
         for sections in section_sets for cfg in sections.values()
     ):
         return
-    base = hd.project / 'assets' / TRANSPARENT_ATLAS
-    staged = Path(manifest['assetsRoot']) / TRANSPARENT_ATLAS if manifest.get('assetsRoot') else base
-    if staged != base and staged.with_suffix('.plist').exists():
-        return
+    # The staged atlas is the one the converted Prefab will resolve first.
+    staged = Path(manifest['assetsRoot']) / TRANSPARENT_ATLAS if manifest.get('assetsRoot') else None
+    base = staged if staged is not None and staged.with_suffix('.plist').exists() else (
+        hd.project / 'assets' / TRANSPARENT_ATLAS)
     suffixes = ('.plist', '.plist.meta', '.png', '.png.meta', '.json')
     paths = {suffix: base.with_suffix(suffix) for suffix in suffixes}
     if not all(path.is_file() for path in paths.values()):
