@@ -146,7 +146,7 @@ PLIST 的 `textureFileName` / `realTextureFileName` 必须指向最终 PNG 文�
 
 资源目录随 Prefab 一起导入 Creator 后，仍需检查实际编辑器显示和业务行为。集成验证脚本 `python tests/verify_official_resources.py` 在隔离工程验证正式工具产物、Creator 2.4.9 导入与重启、原生 SpriteFrame 和实际渲染，不改正式资源。旧 `verify_atlas_parity.py` 仅验证保留的历史打包函数。
 
-发布时先写所有 `.meta`，再写资源文件和源切图，然后生成并发布游戏索引，最后写 Prefab；用于原子替换的短暂文件使用点号前缀，避免被 Creator 当作新资源导入。发布前检查整个 Creator assets 树（含目录链接）是否存在与本次输出重复的 UUID；发布后复核资源身份。成功报告中的 `resource-identities.json` 保存元数据路径、帧键与 UUID，以便区分文件级校验和后续 Creator 导入改写。旧结果包不能放在 Creator assets 内，否则可能与正式资源产生 UUID 冲突。
+发布时先写所有 `.meta`，再写资源文件和源切图，然后生成并发布游戏索引，最后写 Prefab。用于原子替换的短暂文件使用点号前缀，避免被 Creator 当作新资源导入。同一 META 路径和键下的 UUID 保持原值时，工具复用该资源身份。新增 UUID 或改变 UUID 定义位置时，发布前扫描 Creator assets 树及目录链接，检查本次引入的定义是否冲突。发布后复核资源身份和 Prefab 引用。成功报告中的 `resource-identities.json` 保存元数据路径、帧键与 UUID，以便区分文件级校验和后续 Creator 导入改写。旧结果包放在 Creator assets 内可能与正式资源产生 UUID 冲突。
 
 ## Cocos 导入后检查/修复引用
 

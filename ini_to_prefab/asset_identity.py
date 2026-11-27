@@ -17,10 +17,12 @@ def definitions(value, trail=''):
             yield from definitions(child, trail + '/' + str(i))
 
 
-def verify_project_identities(files: dict, assets: Path, *, removed=()) -> list[dict]:
+def verify_project_identities(files: dict, assets: Path, *, removed=(), changed_only=False) -> list[dict]:
+    """Record all output identities and check their uniqueness in the project."""
     from .frame_mapping import frame_mapping
     candidates = {Path(target).resolve(): Path(source) for target, source in files.items()}
     expected = {}
+    checked = {}
     removed = {Path(path).resolve() for path in removed}
     records = []
     for target, source in files.items():
@@ -40,17 +42,30 @@ def verify_project_identities(files: dict, assets: Path, *, removed=()) -> list[
                     mapping = frame_mapping(meta.get('subMetas', {}))
                 except ValueError:
                     mapping = {}
-        for identifier, key in definitions(meta):
+        entries = list(definitions(meta))
+        installed = set()
+        if changed_only:
+            try:
+                installed = set(entries if Path(source).resolve() == target else definitions(read_json(target)))
+            except (OSError, ValueError):
+                # Missing or damaged destinations cannot establish a prior identity.
+                pass
+        for identifier, key in entries:
             location = (target, key)
             if identifier in expected and expected[identifier] != location:
                 raise ValueError(f'Duplicate output UUID {identifier}: {expected[identifier]} and {location}')
             expected[identifier] = location
+            if (identifier, key) not in installed:
+                checked[identifier] = location
             record = {'uuid': identifier, 'meta': str(target), 'key': key}
             if key.startswith('/subMetas/') and key[len('/subMetas/'):] in mapping:
                 index, alias = mapping[key[len('/subMetas/'):]]
                 if alias is None:
                     record['frame'] = index
             records.append(record)
+    if not checked:
+        return records
+
     seen_dirs = set()
     for folder, directories, names in os.walk(assets, followlinks=True):
         folder = Path(folder)
@@ -65,11 +80,11 @@ def verify_project_identities(files: dict, assets: Path, *, removed=()) -> list[
             path = (folder / name).resolve()
             # The transaction's replacement has already been checked above. A
             # damaged old META must not prevent its validated repair from publishing.
-            if path in files or path in removed:
+            if path in candidates or path in removed:
                 continue
             for identifier, key in definitions(read_json(path)):
-                if identifier in expected and expected[identifier] != (path, key):
-                    raise ValueError(f'Creator UUID conflict: {identifier} belongs to {path} ({key}); output uses {expected[identifier]}. Move duplicate result packages outside assets before converting.')
+                if identifier in checked and checked[identifier] != (path, key):
+                    raise ValueError(f'Creator UUID conflict: {identifier} belongs to {path} ({key}); output uses {checked[identifier]}. Move duplicate result packages outside assets before converting.')
     return records
 
 

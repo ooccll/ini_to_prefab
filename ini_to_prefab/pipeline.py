@@ -353,7 +353,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
                 animation_metas[path] = path
         from .asset_identity import verify_project_identities, verify_published_identities
         identities = verify_project_identities({**animation_metas, **reused_files, **publication.files}, assets,
-                                               removed=publication.removals)
+                                               removed=publication.removals, changed_only=True)
         if progress: progress('发布到最终目录，并检查最终资源引用')
         report['stages']['publication'] = 'running'
 

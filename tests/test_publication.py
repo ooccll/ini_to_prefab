@@ -242,6 +242,7 @@ def test_final_pipeline_publishes_to_selected_atlas_directory(tmp_path, monkeypa
 
 
 def test_final_pipeline_cleans_scratch_and_keeps_only_final_paths(tmp_path, monkeypatch):
+    from ini_to_prefab import asset_identity
     import ini_to_prefab.pipeline as pipeline
     monkeypatch.setattr(pipeline,'PROJECT_ROOT',tmp_path/'tool')
     monkeypatch.setattr(pipeline,'_convert_package',fake_package)
@@ -259,9 +260,18 @@ def test_final_pipeline_cleans_scratch_and_keeps_only_final_paths(tmp_path, monk
     assert not list((assets/'Prefab/dx').glob('*/project'))
     assert not list(assets.rglob('layout-*.json.gz'))
     before={p:(sha256(p),p.stat().st_mtime_ns) for p in assets.rglob('*') if p.is_file()}
+
+    def unexpected_walk(*args, **kwargs):
+        pytest.fail('Publishing the same Prefab UUID should skip the project-wide META scan')
+
+    monkeypatch.setattr(asset_identity, 'os', SimpleNamespace(walk=unexpected_walk))
     again=pipeline.automatic_convert(ini,prefab_root=assets/'Prefab/dx',atlas_output_root=assets/'UIAtlas2/dx')
     assert again.ok, again.report
     assert before=={p:(sha256(p),p.stat().st_mtime_ns) for p in assets.rglob('*') if p.is_file()}
+    assert read_json(again.report_path.parent / 'resource-identities.json') == [
+        {'uuid': '2f8f31f8-e26f-4af2-946e-dea0c77b9a04', 'meta': str(result.prefab_path.with_suffix('.prefab.meta')),
+         'key': '$'},
+    ]
 
 
 def test_optional_prefab_meta_skips_uuid_conflict_and_preserves_existing_metadata(tmp_path, monkeypatch):
@@ -477,6 +487,57 @@ def test_creator_duplicate_uuid_in_old_result_package_blocks_publication(tmp_pat
     target=assets/'UIAtlas2/dx/Icon.png.meta'
     with pytest.raises(ValueError,match='Creator UUID conflict'):
         verify_project_identities({target:candidate},assets)
+
+
+def test_unchanged_uuid_locations_skip_the_project_scan_and_keep_identity_records(tmp_path, monkeypatch):
+    from ini_to_prefab import asset_identity
+
+    assets = tmp_path / 'assets'
+    atlas = assets / 'UIAtlas/Panel.plist.meta'
+    write_json(atlas, {'uuid': 'atlas-id', 'subMetas': {'Panel_0.png': {'uuid': 'frame-id'}}})
+    write_json(atlas.with_name('Panel.json'), [{'name': 'Panel_0.png', 'frame': 12}])
+    reused = tmp_path / 'reused.plist.meta'
+    reused.write_bytes(atlas.read_bytes())
+    texture = assets / 'Texture/Panel.png.meta'
+    write_json(texture, {'uuid': 'texture-id', 'width': 18})
+    staged = tmp_path / 'staged.png.meta'
+    write_json(staged, {'uuid': 'texture-id', 'width': 36})
+
+    def unexpected_walk(*args, **kwargs):
+        pytest.fail('Unchanged UUID definitions should not trigger a project-wide META scan')
+
+    monkeypatch.setattr(asset_identity, 'os', SimpleNamespace(walk=unexpected_walk))
+    records = asset_identity.verify_project_identities({atlas: reused, texture: staged}, assets, changed_only=True)
+    assert records == [
+        {'uuid': 'atlas-id', 'meta': str(atlas), 'key': '$'},
+        {'uuid': 'frame-id', 'meta': str(atlas), 'key': '/subMetas/Panel_0.png', 'frame': 12},
+        {'uuid': 'texture-id', 'meta': str(texture), 'key': '$'},
+    ]
+    asset_identity.verify_published_identities(records)
+
+
+@pytest.mark.parametrize('prior', ['missing', 'changed-key', 'malformed'])
+def test_new_uuid_locations_block_collisions_while_reused_duplicates_are_ignored(tmp_path, prior):
+    from ini_to_prefab.asset_identity import verify_project_identities
+
+    assets = tmp_path / 'assets'
+    reused = assets / 'UIAtlas/Existing.png.meta'
+    write_json(reused, {'uuid': 'unchanged-id'})
+    write_json(assets / 'OldCopies/Existing.png.meta', {'uuid': 'unchanged-id'})
+    target = assets / 'UIAtlas/Panel.plist.meta'
+    if prior == 'changed-key':
+        write_json(target, {'uuid': 'atlas-id', 'subMetas': {'Panel_0.png': {'uuid': 'candidate-frame-id'}}})
+    elif prior == 'malformed':
+        target.write_bytes(b'{invalid previous metadata')
+    candidate = tmp_path / 'stage.plist.meta'
+    write_json(candidate, {'uuid': 'atlas-id', 'subMetas': {'Panel_1.png': {'uuid': 'candidate-frame-id'}}})
+    files = {reused: reused, target: candidate}
+
+    assert len(verify_project_identities(files, assets, changed_only=True)) == 3
+    write_json(assets / 'OldCopies/Other.plist.meta',
+               {'uuid': 'other-atlas-id', 'subMetas': {'other.png': {'uuid': 'candidate-frame-id'}}})
+    with pytest.raises(ValueError, match='Creator UUID conflict: candidate-frame-id'):
+        verify_project_identities(files, assets, changed_only=True)
 
 
 def test_published_identity_changes_are_detected(tmp_path):
