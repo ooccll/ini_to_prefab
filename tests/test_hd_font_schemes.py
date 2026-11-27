@@ -32,7 +32,8 @@ def hd_font_project(tmp_path):
         elem = ui / 'Scheme/Elem'
         elem.mkdir(parents=True)
         (elem / 'Font.ini').write_bytes(
-            b'[22]\r\nFontID=0\r\nColor=white\r\nBorderSize=1\r\nBorderColor=black\r\n')
+            b'[22]\r\nFontID=0\r\nColor=white\r\nBorderSize=1\r\nBorderColor=black\r\n'
+            b'ProjectionSize=2\r\nProjectionColor=black\r\n')
         (elem / 'fontlist.ini').write_bytes(b'[0]\r\nFile=ui/Font/example.ttf\r\nSize=20\r\n')
         (elem / 'Color.txt').write_bytes(
             b'Name\tR\tG\tB\r\nwhite\t240\t240\t240\r\nblack\t0\t0\t0\r\n'
@@ -75,14 +76,19 @@ def test_named_color_uses_first_row_and_follows_interactive_label(tmp_path, hd_f
     assert node['_name'] == 'Label__text'
     assert [node['_color'][k] for k in 'rgb'] == [255, 27, 27]
     assert label['_fontSize'] == 20 and label['_N$file'] == {'__uuid__': FONT_UUID}
+    component_types = {objects[ref['__id__']]['__type__'] for ref in node['_components']}
+    assert {'cc.LabelOutline', 'cc.LabelShadow'}.isdisjoint(component_types)
     assert not report['warnings']
 
 
 def test_mismatched_scheme_keeps_static_font_with_independent_named_color(tmp_path, hd_font_project):
     source, project, elem = hd_font_project
     (elem / 'Font.ini').write_bytes((elem / 'Font.ini').read_bytes().replace(b'BorderSize=1', b'BorderSize=2'))
-    _, extension, report = build_label(tmp_path, source, project, FontColor='red6')
+    objects, extension, report = build_label(tmp_path, source, project, FontColor='red6')
     assert extension['fontSchemeId'] == -1 and extension['fontSchemeColorName'] == 'red6'
+    node = objects[extension['node']['__id__']]
+    assert {objects[ref['__id__']]['__type__'] for ref in node['_components']} == {
+        'cc.Label', 'cc.LabelExt', 'cc.LabelOutline', 'cc.LabelShadow'}
     assert any(w['code'] == 'hd_font_scheme_static' for w in report['warnings'])
 
 
@@ -114,10 +120,13 @@ def test_direct_plan_uses_existing_ttf_uuid_without_staging_fonts(hd_font_projec
     # Source renderer needs a real TTF for measurements. Supply the measured font
     # style here while keeping the resource and plan checks at their normal entry.
     audit['visual']['nodes']['Title']['text'].update(
-        fontSize=20, color=[255, 27, 27, 255], stroke=1, strokeColor=[0, 0, 0, 255])
+        fontSize=20, color=[255, 27, 27, 255], stroke=1, strokeColor=[0, 0, 0, 255],
+        shadow=2, shadowColor=[0, 0, 0, 255])
     options = ConversionOptions(ini, project / 'assets/Prefab', source, font_uuid=FONT_UUID)
     plan = create_migration_plan(options, audit)
-    extension = next(c for c in plan['graphPlan']['components'] if c['type'] == 'cc.LabelExt')
+    components = plan['graphPlan']['components']
+    extension = next(c for c in components if c['type'] == 'cc.LabelExt')
     assert extension['attrs']['fontSchemeId'] == 22
     assert extension['attrs']['fontSchemeColorName'] == 'RED6'
+    assert {'cc.LabelOutline', 'cc.LabelShadow'}.isdisjoint(c['type'] for c in components)
     assert any(Path(record['path']) == elem / 'Font.ini' for record in plan['resources'])

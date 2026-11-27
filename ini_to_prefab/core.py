@@ -1050,16 +1050,24 @@ class PrefabBuilder:
             return self.add(rich)
         if metadata and (metadata.get('vertical') or re.search(r'<[^>]+>', text)):
             self.report['warnings'].append({'code': 'text_special_layout_requires_adapter', 'node': name})
-        effects=[]
-        if metadata.get("stroke",0)>0:
-            effects.append(self.add({"__type__":"cc.LabelOutline","_name":"","_objFlags":0,"node":{"__id__":node_id},
-                "_enabled":True,"_color":_color(*metadata["strokeColor"][:3],metadata["strokeColor"][3]),"_width":metadata["stroke"],"_id":""}))
-        if metadata.get("shadow",0)>0:
-            effects.append(self.add({"__type__":"cc.LabelShadow","_name":"","_objFlags":0,"node":{"__id__":node_id},
-                "_enabled":True,"_color":_color(*metadata["shadowColor"][:3],metadata["shadowColor"][3]),
-                "_offset":_vec2(metadata["shadow"],-metadata["shadow"]),"_blur":0,"_id":""}))
         from .hd_fonts import label_extension
         extension = label_extension(self, name, node_id, cfg, obj, metadata)
+        effects = []
+        # Creator applies both effects from a bound scheme.
+        if extension is None or extension['fontSchemeId'] < 0:
+            if metadata.get('stroke', 0) > 0:
+                color = metadata['strokeColor']
+                effects.append(self.add({
+                    '__type__': 'cc.LabelOutline', '_name': '', '_objFlags': 0, 'node': {'__id__': node_id},
+                    '_enabled': True, '_color': _color(*color[:3], color[3]), '_width': metadata['stroke'], '_id': '',
+                }))
+            if metadata.get('shadow', 0) > 0:
+                color = metadata['shadowColor']
+                effects.append(self.add({
+                    '__type__': 'cc.LabelShadow', '_name': '', '_objFlags': 0, 'node': {'__id__': node_id},
+                    '_enabled': True, '_color': _color(*color[:3], color[3]),
+                    '_offset': _vec2(metadata['shadow'], -metadata['shadow']), '_blur': 0, '_id': '',
+                }))
         if extension:
             effects.append(self.add(extension))
         if localization:
