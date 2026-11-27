@@ -27,6 +27,7 @@ class App(tk.Tk):
         self.atlas = tk.StringVar(value=saved['atlas_output_root'])
         # 保留原层级目前是工具的固定策略，不允许 GUI 配置覆盖。
         self.preserve = tk.BooleanVar(value=True)
+        self.generate_prefab_meta = tk.BooleanVar(value=False)
         self.generation_time = tk.StringVar(value='生成耗时：未生成')
         self.events = queue.Queue()
         self.running = False
@@ -52,7 +53,9 @@ class App(tk.Tk):
         actions_row = len(fields)
         self.preserve_widget = ttk.Checkbutton(root, text='保留原层级（已固定启用）', variable=self.preserve,
                                                state='disabled')
-        self.preserve_widget.grid(row=actions_row, column=0, columnspan=2, sticky='w')
+        self.preserve_widget.grid(row=actions_row, column=0, sticky='w')
+        ttk.Checkbutton(root, text='生成meta', variable=self.generate_prefab_meta).grid(
+            row=actions_row, column=1, sticky='w')
         self.run_button = ttk.Button(root, text='一键转换', command=self._run)
         self.run_button.grid(row=actions_row, column=2, pady=10)
         self.progress = ttk.Progressbar(root, mode='indeterminate')
@@ -93,6 +96,7 @@ class App(tk.Tk):
         kwargs = dict(prefab_root=Path(self.output.get().strip()),
                       atlas_output_root=Path(self.atlas.get().strip()),
                       preserve_hierarchy=True,
+                      generate_prefab_meta=self.generate_prefab_meta.get(),
                       progress=lambda message: self.events.put(('log', message)))
         self.running = True
         started = time.perf_counter()

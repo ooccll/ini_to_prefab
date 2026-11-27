@@ -59,7 +59,7 @@ def atlas_asset_subdir_for_output(assets: Path, atlas_output_root: Path) -> Path
 def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Path | None = None,
                       atlas_root: Path | None = None, imported_font_root: Path | None = None,
                       lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
-                      preserve_hierarchy=False,
+                      preserve_hierarchy=False, generate_prefab_meta=True,
                       progress: Callable[[str], None] | None = None,
                       work_root: Path | None = None, atlas_destination: Path | None = None,
                       publication=None, existing_prefab: Path | None = None,
@@ -170,10 +170,16 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
                     progress(_missing_image_message(warning))
         save('decisions', plan['decisions'])
         save('simplification-review', plan['automaticReview'])
-        if existing_prefab and Path(str(existing_prefab) + '.meta').is_file():
-            old_meta = read_json(Path(str(existing_prefab) + '.meta'))
-            if not old_meta.get('uuid'): raise ValueError('Existing prefab metadata has no UUID')
-            plan['graphPlan']['assetUuid'] = old_meta['uuid']
+        existing_meta = None
+        if not generate_prefab_meta:
+            plan['graphPlan'].pop('assetUuid', None)
+        elif existing_prefab is not None:
+            target_meta = existing_prefab.with_suffix('.prefab.meta')
+            if target_meta.is_file():
+                existing_meta = target_meta
+                old_meta = read_json(existing_meta)
+                if not old_meta.get('uuid'): raise ValueError('Existing prefab metadata has no UUID')
+                plan['graphPlan']['assetUuid'] = old_meta['uuid']
         save('plan', plan)
         report.update(sourceNodes=plan['sourceNodeCount'], targetNodes=plan['targetNodeCount'],
                       visualBindings=plan['visualBindings'], localizationTables=plan['localizationTables'],
@@ -190,8 +196,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         artifacts['generation'] = str(generation_path)
         if not generated['ok']:
             raise RuntimeError(generated.get('error', 'prefab structural validation failed; see generation.json'))
-        if existing_prefab and Path(str(existing_prefab) + '.meta').is_file():
-            shutil.copy2(Path(str(existing_prefab) + '.meta'), Path(str(prefab) + '.meta'))
+        if existing_meta is not None:
+            shutil.copy2(existing_meta, prefab.with_suffix('.prefab.meta'))
         report['stages'][stage] = 'success'
         begin('references', '检查 Prefab 结构与资源引用')
         save('tree', call_json('prefab_tool', 'tree', prefab))
@@ -240,13 +246,14 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
                       atlas_root: Path | None = None, imported_font_root: Path | None = None,
                       prefab_root: Path | None = None, atlas_output_root: Path | None = None,
                       lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
-                      preserve_hierarchy=False,
+                      preserve_hierarchy=False, generate_prefab_meta=True,
                       progress: Callable[[str], None] | None = None) -> ConversionResult:
     if out_root is not None and (prefab_root is not None or atlas_output_root is not None):
         raise ValueError('--out-root cannot be combined with final output directories')
     kwargs = dict(client_root=client_root, atlas_root=atlas_root, imported_font_root=imported_font_root,
                   lua_paths=lua_paths, identity_namespace=identity_namespace,
-                  preserve_hierarchy=preserve_hierarchy, progress=progress)
+                  preserve_hierarchy=preserve_hierarchy, generate_prefab_meta=generate_prefab_meta,
+                  progress=progress)
     if out_root is not None:
         if out_root.exists(): raise FileExistsError(out_root)
         if not ini.is_file(): raise FileNotFoundError(ini)
@@ -270,6 +277,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
     prefab_root = (prefab_root or DEFAULT_PREFAB_ROOT).absolute()
     atlas_output_root = (atlas_output_root or DEFAULT_ATLAS_ROOT).absolute()
     final_prefab = prefab_root / (ini.stem + '.prefab')
+    final_meta = final_prefab.with_suffix('.prefab.meta')
     task = scratch_directory(PROJECT_ROOT / 'temp', datetime.now().strftime('publish_%Y%m%d_%H%M%S_'))
     token = uuid.uuid4().hex
     write_json(task / 'owner.json', {'token': token})
@@ -288,13 +296,14 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         if texture_subdir != atlas_asset_subdir:
             report['textureOutput'] = str(resource_roots[texture_subdir])
         fonts = assets / 'Fonts'
-        publication = Publication(task, PROJECT_ROOT / 'state/publications',
-                                  [final_prefab, Path(str(final_prefab)+'.meta'), *resource_roots.values(), fonts,
-                                   assets / 'Animation/IniConverted'])
+        destinations = [final_prefab, *resource_roots.values(), fonts, assets / 'Animation/IniConverted']
+        if generate_prefab_meta:
+            destinations.append(final_meta)
+        publication = Publication(task, PROJECT_ROOT / 'state/publications', destinations)
         publication.watch(final_prefab)
-        publication.watch(Path(str(final_prefab)+'.meta'))
-        if final_prefab.exists() and not Path(str(final_prefab)+'.meta').is_file():
-            raise ValueError('Existing prefab is missing its metadata; identity cannot be preserved')
+        # Creator may write its own sidecar as soon as an unpaired Prefab appears.
+        if generate_prefab_meta:
+            publication.watch(final_meta)
         kwargs.update(imported_font_root=fonts, atlas_destination=atlas_output_root,
                       publication=publication, existing_prefab=final_prefab, work_root=task,
                       atlas_asset_subdir=atlas_asset_subdir)
@@ -311,7 +320,8 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         if visual['unknowns']:
             raise RuntimeError('Resource preparation has unresolved items; see temporary visual-assets.json')
         publication.add(result.prefab_path, final_prefab)
-        publication.add(Path(str(result.prefab_path)+'.meta'), Path(str(final_prefab)+'.meta'))
+        if generate_prefab_meta:
+            publication.add(result.prefab_path.with_suffix('.prefab.meta'), final_meta)
         staged_assets = task / 'package/project/assets'
         reused_files = {Path(target).resolve(): Path(source) for target, source in visual.get('reusedFiles', {}).items()}
         reused_stage_paths = set(reused_files.values())

@@ -2,6 +2,7 @@ import copy
 import os
 import plistlib
 import subprocess
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -261,6 +262,64 @@ def test_final_pipeline_cleans_scratch_and_keeps_only_final_paths(tmp_path, monk
     again=pipeline.automatic_convert(ini,prefab_root=assets/'Prefab/dx',atlas_output_root=assets/'UIAtlas2/dx')
     assert again.ok, again.report
     assert before=={p:(sha256(p),p.stat().st_mtime_ns) for p in assets.rglob('*') if p.is_file()}
+
+
+def test_optional_prefab_meta_skips_uuid_conflict_and_preserves_existing_metadata(tmp_path, monkeypatch):
+    from ini_to_prefab import pipeline
+    from test_report_cli import client_fixture
+
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    _, ini = client_fixture(tmp_path)
+    assets = tmp_path / 'project/assets'
+    outputs = {'prefab_root': assets / 'Prefab', 'atlas_output_root': assets / 'UIAtlas'}
+    meta = assets / 'Prefab/Screen.prefab.meta'
+    duplicate = assets / 'Prefab/Login/PanelScreen.prefab.meta'
+    identifier = str(uuid.uuid5(uuid.NAMESPACE_URL, 'legacy-ui/ui/config/default/screen.ini/prefab'))
+    write_json(duplicate, {'uuid': identifier, 'importer': 'prefab'})
+
+    conflict = pipeline.automatic_convert(ini, **outputs, generate_prefab_meta=True)
+    assert not conflict.ok and 'Creator UUID conflict' in conflict.report['error']
+    assert not conflict.prefab_path.exists() and not meta.exists()
+
+    for _ in range(2):
+        result = pipeline.automatic_convert(ini, **outputs, generate_prefab_meta=False)
+        assert result.ok, result.report
+        assert result.prefab_path.is_file() and not meta.exists()
+        assert str(meta) not in {file['target'] for file in result.report['files']}
+
+    duplicate.replace(tmp_path / duplicate.name)
+    generated = pipeline.automatic_convert(ini, **outputs, generate_prefab_meta=True)
+    assert generated.ok, generated.report
+    assert read_json(meta)['uuid'] == identifier
+
+    before = (meta.read_bytes(), meta.stat().st_mtime_ns)
+    updated = pipeline.automatic_convert(ini, **outputs, generate_prefab_meta=False)
+    assert updated.ok, updated.report
+    assert (meta.read_bytes(), meta.stat().st_mtime_ns) == before
+
+
+def test_publication_accepts_creator_metadata_created_during_prefab_import(tmp_path, monkeypatch):
+    from ini_to_prefab import pipeline
+
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    monkeypatch.setattr(pipeline, '_convert_package', fake_package)
+    ini = tmp_path / 'Screen.ini'; ini.write_bytes(b'[Screen]')
+    assets = tmp_path / 'project/assets'
+    prefab = assets / 'Prefab/Screen.prefab'
+    meta = prefab.with_suffix('.prefab.meta')
+    imported = {'uuid': str(uuid.uuid4()), 'importer': 'prefab'}
+    replace = Publication._replace
+
+    def import_after_replacement(source, target):
+        replace(source, target)
+        if target == prefab:
+            write_json(meta, imported)
+
+    monkeypatch.setattr(Publication, '_replace', staticmethod(import_after_replacement))
+    result = pipeline.automatic_convert(ini, prefab_root=prefab.parent, atlas_output_root=assets / 'UIAtlas',
+                                        generate_prefab_meta=False)
+    assert result.ok, result.report
+    assert read_json(meta) == imported
 
 
 @pytest.mark.parametrize('publish', [False, True])

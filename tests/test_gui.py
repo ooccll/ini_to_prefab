@@ -16,6 +16,7 @@ import runpy
 import sys
 import time
 import tkinter as tk
+from tkinter import ttk
 
 mode, path, missing = sys.argv[1:4]
 original_init = tk.Tk.__init__
@@ -30,10 +31,17 @@ tk.Tk.__init__ = initialize
 
 def exercise(self):
     assert self.title() == 'INI 一键转 Prefab'
+    meta_checkbox = next(widget for widget in self.preserve_widget.master.winfo_children()
+                         if isinstance(widget, ttk.Checkbutton) and widget.cget('text') == '生成meta')
+    assert self.generate_prefab_meta.get() is False
+    generate_meta = mode == 'script'
+    if generate_meta:
+        meta_checkbox.invoke()
     from ini_to_prefab import pipeline
     original_convert = pipeline.automatic_convert
     def convert(ini, **kwargs):
         assert 'client_root' not in kwargs
+        assert kwargs['generate_prefab_meta'] is generate_meta
         return original_convert(ini, **kwargs)
     pipeline.automatic_convert = convert
     self.ini.set(missing)
