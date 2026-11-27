@@ -518,6 +518,8 @@ class PrefabBuilder:
                 self.children[parent].append(name)
         from .centered_layout import centered_layouts
         self.centered_layouts = centered_layouts(self)
+        from .flex_layout import flex_row_grids
+        self.flex_row_grids = flex_row_grids(self)
         self.objects.append({"__type__": "cc.Prefab", "_name": "", "_objFlags": 0, "_native": "",
                             "data": {"__id__": 1}, "optimizationPolicy": 0, "asyncLoadAssets": False,
                             "readonly": False})
@@ -680,7 +682,7 @@ class PrefabBuilder:
             node["_children"].extend({"__id__": child_id} for child_id in edit_children)
         elif typ == "WndScroll" or (typ in {"WndList", "WndTreeList", "WndFlexContainer"} and name in self.scroll_specs):
             component_ids.extend(self._scroll(name, node_id, cfg))
-        elif typ in {"WndList", "WndTreeList", "WndFlexContainer", "FlexHandle"}:
+        elif typ in {"WndList", "WndTreeList", "WndFlexContainer"}:
             self.report["warnings"].append({"code": "container_mapping_requires_decision", "node": name, "type": typ})
         elif typ in {"WndSFX", "SFX"}:
             component_ids.append(self._sfx(name, node_id, cfg))
@@ -1039,6 +1041,16 @@ class PrefabBuilder:
                "_N$verticalAlign": _int(cfg.get("VAlign")), "_N$fontFamily": "Arial",
                "_N$overflow": 0 if cfg.get('._WndType') == 'Text' and _bool(cfg.get('ShowAll'), True) else 1,
                "_N$cacheMode": 0, "_id": ""}
+        # In a Flex row the Label's node size is the item's wrapping footprint.
+        # KItemText::Init uses AutoSize for measurement independently of ShowAll.
+        if cfg.get('._WndType') == 'Text' and cfg.get('._Parent') in self.flex_row_grids:
+            if self._layout_resize(cfg):
+                obj['_N$overflow'] = 0
+            elif _num(cfg.get('Width')) > 0 and _num(cfg.get('Height')) > 0:
+                obj['_N$overflow'] = 1
+                if _bool(cfg.get('ShowAll'), True):
+                    self.report['warnings'].append({'code': 'flex_label_clamp', 'node': name,
+                        'reason': 'Label 使用固定文本框参与换行，超出文本框的文字会被裁剪。'})
         if obj['_N$overflow'] == 0: obj['_enableWrapText'] = False
         # Cocos Label stores text color on the node. The parent node already
         # carries alpha; set RGB here without changing its alpha.
@@ -1266,7 +1278,8 @@ class PrefabBuilder:
                           'UnCheckAndDisable', 'Checking', 'UnChecking') if k in cfg]
             elif typ == 'Text':
                 fields = [k for k in ('AutoEtc', 'AutoTip') if _bool(cfg.get(k))]
-                if self.layout_facts and self._layout_resize(cfg): fields.append('AutoSize')
+                if self.layout_facts and self._layout_resize(cfg) and cfg.get('._Parent') not in self.flex_row_grids:
+                    fields.append('AutoSize')
             elif typ == 'WndNewScrollBar' and not self.visual_bindings.get(name, {}).get('nativeScrollbar', {}).get('interactionMapped'):
                 fields = ['scrollbar interaction']
             elif typ == 'WndEdit':
@@ -1400,6 +1413,8 @@ class PrefabBuilder:
         Layout can overwrite these at refresh; generation reports those changes.
         """
         typ = cfg.get("._WndType", "")
+        if name in self.flex_row_grids:
+            return self._layout(name, node_id, self.flex_row_grids[name], layout_type=3, resize=0)
         if typ == "Handle":
             centered = self.centered_layouts.get(name, {})
             if centered.get('kind') == 'static':
@@ -1541,6 +1556,9 @@ class PrefabBuilder:
         if parent_name:
             parent_cfg = self.sections.get(parent_name, {})
             parent_type = parent_cfg.get("._WndType", "")
+            if parent_name in self.flex_row_grids and not any(
+                    cfg.get(key) for key in ('AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs')):
+                return None  # Grid owns placement; there is no source anchor to report.
             flow_parent = ((parent_type == "Handle" and _int(parent_cfg.get("HandleType")) != 0) or
                            (parent_type == "WndContainer" and _int(parent_cfg.get("ContainerType")) != 0) or
                            parent_type in {"WndList", "WndTreeList", "WndFlexContainer", "FlexHandle"})

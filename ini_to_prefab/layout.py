@@ -6,9 +6,19 @@ from contextlib import closing
 from itertools import islice
 from pathlib import Path
 from .toolkit import call_json
+from .flex_layout import ITEM_FIELDS
 
 
 DEFAULT_LAYOUT_WORKERS = 4
+RAW_CONSTRAINT_KEYS = {
+    'AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs', 'AutoSize', 'HandleType',
+    'RowReverse', 'HAlign', 'VAlign', 'ContentVAlign', 'MinRowHeight', 'MaxRowHeight',
+    'FirstItemPosType', 'PosType', 'ContainerType', 'Column', 'Horizontal', 'RowSpacing',
+    'ColumnSpacing', 'IgnoreInvisibleChild', 'FlexDirection', 'Direction', 'Wrap',
+    'JustifyContent', 'AlignContent', 'AlignItems', 'AutoLength', 'FlexPaddingLeft',
+    'FlexPaddingTop', 'FlexPaddingRight', 'FlexPaddingBottom', *ITEM_FIELDS,
+    'PivotX', 'PivotY', 'PivotRotate', 'PivotScaleX', 'PivotScaleY',
+}
 
 
 def _ordered_queries(query, states, workers):
@@ -96,14 +106,7 @@ def collect_layout(ini: Path, sections: dict, *, probe_hidden=False, workers=DEF
         clips.update(node.get('visibility',{}).get('clipChain',[]))
         nodes[name]={'status':status,'rect':rect,'parentRect':parent_rect,'snapshot':sid,
             'sources':node.get('layoutSources',{}),'visibility':node.get('visibility',{}),
-            'rawConstraints':{k:v for k,v in sections[name].items() if k in {
-                'AnchorDst','AnchorArgs','StretchAnchorDst','StretchAnchorArgs','AutoSize','HandleType',
-                'RowReverse','HAlign','VAlign','ContentVAlign','MinRowHeight','MaxRowHeight',
-                'FirstItemPosType','PosType','ContainerType','Column','Horizontal','RowSpacing',
-                'ColumnSpacing','IgnoreInvisibleChild','FlexDirection','Direction','Wrap',
-                'JustifyContent','AlignContent','AlignItems','AutoLength','FlexPaddingLeft',
-                'FlexPaddingTop','FlexPaddingRight','FlexPaddingBottom',
-                'PivotX','PivotY','PivotRotate','PivotScaleX','PivotScaleY'}}}
+            'rawConstraints':{k:v for k,v in sections[name].items() if k in RAW_CONSTRAINT_KEYS}}
     return {'request':request,'probeHidden':probe_hidden,'snapshots':snapshots,'nodes':nodes,
             'clipOwners':sorted(clips & sections.keys()),
             'statusCounts':dict(Counter(n['status'] for n in nodes.values()))}
