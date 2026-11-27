@@ -6,6 +6,8 @@ DX 按钮提示、位图热区、ButtonExt 窗口拖动、图片全局透明度�
 
 批量转换某个目录里的 UITex 图集和独立图片时，可以直接使用 [独立资源转换工具](atlas-batch.md)。
 
+根据 INI 给已有 Cocos 图集和独立图片设置三宫、九宫边距时，使用[图片宫格设置工具](slice-tool.md)。
+
 工具使用端游实际 INI、Lua、字体和图集。INI、Prefab 和源图集信息读取工具随 `ini_to_prefab/runtime/` 分发。图片转换调用源客户端对应 Cocos 工程的 `UITexToAtlas.py` / `TGAToPNG.py`，需要当前 Python 安装其依赖。原 INI 保留。一键模式先在工具目录暂存和校验，再更新最终目录中的相关资源并保留 UUID。分阶段创建要求目标文件尚未存在。
 
 ## 一键转换（推荐入口）

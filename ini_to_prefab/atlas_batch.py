@@ -1,7 +1,6 @@
 """Convert UITex atlases and standalone images, publishing each Creator resource as a unit."""
 from __future__ import annotations
 
-from contextlib import ExitStack
 from dataclasses import dataclass
 import hashlib
 import os
@@ -16,7 +15,7 @@ from .batch_atlas_asset import build_atlas
 from .batch_atlas_packing import companion_texture
 from .batch_single_image import build_image
 from .default_paths import DEFAULT_ATLAS_ROOT, texture_root_for_atlas
-from .publication import Publication, digest, filename_on_disk
+from .publication import Publication, digest, recover_publication as _recover
 from .icon_single_image import (is_icon_uitex, is_single_icon, installed_icon_base,
                                 OBSOLETE_SUFFIXES, remove_icon_companions)
 from .toolkit import read_json
@@ -87,43 +86,6 @@ def _scan(source: Path, destinations: set[Path]) -> tuple[list[Path], set[Path]]
                 pass
     images = [path for path in images if path.resolve() not in companions]
     return sorted(atlases + images, key=lambda p: p.as_posix().casefold()), companions
-
-
-def _recover(work: Path, targets: list[Path], slice_directory: Path | None = None) -> None:
-    """Undo replacements left by an interrupted process before starting another build."""
-    journal = work / 'publication.json'
-    if not journal.is_file():
-        return
-    state = read_json(journal)
-    if state['status'] not in {'publishing', 'rollback_failed'}:
-        return
-    files = [(Path(entry['target']), entry) for entry in state['files']]
-    with ExitStack() as locks:
-        for target, entry in files:
-            is_slice = (target.parent == slice_directory and target.suffix == '.png'
-                        and ':' not in target.name)
-            file = filesystem_path(target)
-            if (target not in targets and not is_slice) or file.is_symlink() or file.resolve() != file:
-                raise ValueError(f'恢复记录中的输出路径无效：{target}')
-            previous = entry.get('previousFilename')
-            if previous is not None and (not is_slice or target.with_name(previous) != target):
-                raise ValueError(f'恢复记录中的原文件名无效：{previous}')
-            locks.enter_context(AtlasMutex(target))
-        for target, entry in reversed(files):
-            previous = entry.get('previousFilename')
-            current = digest(target)
-            current_name = filename_on_disk(target) if previous is not None else None
-            if current == entry['before'] and current_name == previous:
-                continue
-            if current != entry['after'] or current_name not in {previous, target.name}:
-                raise RuntimeError(f'中断后文件已被其他程序修改，请检查备份：{work}')
-            if entry['before'] is None:
-                filesystem_path(target).unlink()
-            else:
-                backup = Path(entry['backup']).resolve()
-                if backup.parent != work / 'backups' or digest(backup) != entry['before']:
-                    raise RuntimeError(f'中断记录缺少可恢复的备份：{work}')
-                Publication._replace(backup, target.with_name(previous) if previous else target)
 
 
 def _convert_one(source: Path, root: Path, existing: Path, progress: Callable[[str], None], *,

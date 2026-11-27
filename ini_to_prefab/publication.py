@@ -106,8 +106,11 @@ class Publication:
     def _record(self, status, entries):
         value = {'status': status, 'journal': str(self.journal),
                  'destinations': [str(p) for p in self.destinations], 'files': entries}
-        write_json(self.journal, value)
-        write_json(self.index, {k: v for k, v in value.items() if k != 'files'})
+        for path, record in ((self.journal, value), (self.index, {k: v for k, v in value.items() if k != 'files'})):
+            # Recovery must see a complete revision even if killed while recording a replacement.
+            pending = path.with_suffix('.pending')
+            write_json(pending, record)
+            os.replace(pending, path)
 
     @staticmethod
     def _replace(source: Path, target: Path):
@@ -258,3 +261,44 @@ class Publication:
                 raise RuntimeError('Rollback incomplete: ' + '; '.join(failures))
             raise
         return [{k: v for k, v in e.items() if k in {'target', 'before', 'after', 'changed'}} for e in entries]
+
+
+def recover_publication(work: Path, targets: list[Path], slice_directory: Path | None = None) -> int:
+    """Undo replacements left by an interrupted process before starting another build."""
+    from .atlas_publication import AtlasMutex
+    journal = work / 'publication.json'
+    if not journal.is_file():
+        return 0
+    state = read_json(journal)
+    if state['status'] not in {'publishing', 'rollback_failed'}:
+        return 0
+    files = [(Path(entry['target']), entry) for entry in state['files']]
+    restored = 0
+    with ExitStack() as locks:
+        for target, entry in files:
+            is_slice = (target.parent == slice_directory and target.suffix == '.png'
+                        and ':' not in target.name)
+            file = filesystem_path(target)
+            if (target not in targets and not is_slice) or file.is_symlink() or file.resolve() != file:
+                raise ValueError(f'恢复记录中的输出路径无效：{target}')
+            previous = entry.get('previousFilename')
+            if previous is not None and (not is_slice or target.with_name(previous) != target):
+                raise ValueError(f'恢复记录中的原文件名无效：{previous}')
+            locks.enter_context(AtlasMutex(target))
+        for target, entry in reversed(files):
+            previous = entry.get('previousFilename')
+            current = digest(target)
+            current_name = filename_on_disk(target) if previous is not None else None
+            if current == entry['before'] and current_name == previous:
+                continue
+            if current != entry['after'] or current_name not in {previous, target.name}:
+                raise RuntimeError(f'中断后文件已被其他程序修改，请检查备份：{work}')
+            if entry['before'] is None:
+                filesystem_path(target).unlink()
+            else:
+                backup = Path(entry['backup']).resolve()
+                if backup.parent != work / 'backups' or digest(backup) != entry['before']:
+                    raise RuntimeError(f'中断记录缺少可恢复的备份：{work}')
+                Publication._replace(backup, target.with_name(previous) if previous else target)
+            restored += 1
+    return restored
