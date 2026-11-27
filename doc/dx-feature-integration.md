@@ -64,6 +64,14 @@ Git 基线 `3dedb79` 在本机将 `buttonTouch` 和 `toggleFonts` 误判为假�
 
 实现时在真正负责绘图的 Sprite 节点复用或配置 Widget。检查节点精简、父级透明度、装饰子节点以及毛玻璃拆出的绘图节点。只在目标级联与源等价时启用。验收组合至少含源开/关、父级半透明、嵌套节点和全局透明度改变。普通图片与毛玻璃各取一例，检验重复衰减及相邻控件是否被误改。
 
+### 3.5 Button / Toggle 悬停序列帧
+
+支持此功能的 DX 工程会在 `cc.Button` 或 `cc.Toggle` 的 **HoverFrameAnim** 中自动填写图集、动画组、播放次数和速度。Button 读取 `MouseOverGroup`。Toggle 读取 `UnCheckedAndEnableWhenMouseOver` 和 `CheckedAndEnableWhenMouseOver`，两种状态共用源帧序列和间隔时可写入 DX 的单个动画槽。缺省组号按旧端规则使用 0。
+
+转换器核对 UITex 的帧顺序与目标图集按数字后缀排序后的完整动画组。旧端在悬停期间循环播放，播放次数写为 `-1`。帧间隔一致时，速度按 `1000 / (30 × 帧间隔毫秒数)` 计算。目标版本缺少悬停动画、图集缺帧、动画组不一致或帧间隔不等时沿用静态贴图，告警 `hd_hover_frame_anim_static` 记录原因。`visualBindings.<控件>.hoverFrameAnim` 保留源组和帧间隔，成功时还记录实际绑定的图集和动画组。
+
+由 Lua 播放的独立子节点动画继续沿用 `Animate` 的转换流程。例如登录界面的 `PlayBtnAnimate` 同时控制子动画与文字显隐，属于独立的脚本交互。
+
 ## 4. 多语言扩展与现有映射回归
 
 **富文本与五表限制。** [词条解析](../ini_to_prefab/hd_localization.py)处理公共表、根节点私表以及目标 TXT 优先、KBT 后备的规则。普通文字绑定到实际显示的 Label；启用富文本且词条包含可验证的 `<text>…</text>` 分段时，生成 `cc.RichText + cc.Localization`。支持分段文字、换行、引号、`<KEY …>` 和可用同一 TTF 表达的字号与颜色。分段含未知属性、不匹配的字体、描边或阴影时保留静态文字并告警。输入框和占位文字沿用静态文案。见[富文本映射](../ini_to_prefab/hd_rich_text.py)。

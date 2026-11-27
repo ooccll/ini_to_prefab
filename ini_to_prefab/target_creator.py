@@ -97,6 +97,13 @@ class HdCreator:
             components / 'CCToggle.js': ("extends: require('./CCButton')",),
             parser / 'Toggle.js': ('exportHoverTips(toggle_component',),
         })
+        hover_anim_fields = self.supports({
+            components / 'CCButton.js': ('hoverFrameAnimEnabled:', 'hoverFrameAnimAtlas:',
+                                        'hoverFrameAnimGroup:', 'hoverFrameAnimPlayCount:', 'hoverFrameAnimSpeed:'),
+            parser / 'HoverFrameAnim.js': ('animationGroups(meta.subMetas)', 'return { frames, playCount, speed }'),
+            self.project / 'packages/_common/lib/atlas-animation-groups.js': ('Number.isSafeInteger(index)',),
+            schema: ('table HoverFrameAnim', 'hoverFrameAnim:HoverFrameAnim;'),
+        })
         return {
             'spriteExt': self.supports({
                 components / 'CCSpriteExt.js': ("name: 'cc.SpriteExt'", 'sync:', 'flippedX:', 'flippedY:',
@@ -123,6 +130,13 @@ class HdCreator:
             'hoverTips': button_tips or toggle_tips,
             'buttonHoverTips': button_tips,
             'toggleHoverTips': toggle_tips,
+            'buttonHoverFrameAnim': hover_anim_fields and self.supports({
+                parser / 'Button.js': ('exportHoverFrameAnim(but_component',),
+            }),
+            'toggleHoverFrameAnim': hover_anim_fields and self.supports({
+                components / 'CCToggle.js': ("extends: require('./CCButton')",),
+                parser / 'Toggle.js': ('exportHoverFrameAnim(toggle_component',),
+            }),
             'buttonHitPolygon': self.supports({
                 components / 'CCButton.js': ('buttonHitPolygonEnabled:', 'buttonHitPolygon:'),
                 parser / 'Button.js': ('polygonForStorage(but_component.buttonHitPolygon)',),

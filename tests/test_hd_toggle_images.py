@@ -256,11 +256,11 @@ def test_cli_without_asset_manifest_reads_source_group_table(tmp_path, monkeypat
     source.write_bytes(b'test original')
     calls = []
 
-    def source_groups(path):
+    def source_groups(path, *, merge_tga=None):
         calls.append(path)
         return {i: [{'frame_index': i, 'interval_ms': 100}] for i in range(8)}
 
-    monkeypatch.setattr(hd_toggle_images, 'animation_groups', source_groups)
+    monkeypatch.setattr('ini_to_prefab.visual.animation_groups', source_groups)
     toggle, sprite, builder = build(checked=True, record={'rawPath': IMAGE}, client=tmp_path)
     assert toggle['_N$enableCheckedSprites']
     assert sprite['_spriteFrame'] == {'__uuid__': frame_uuid(0)}

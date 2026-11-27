@@ -301,15 +301,16 @@ class AtlasResolver:
             sub = data.get('subMetas', {})
             mapping = read_frame_mapping(base, sub)
             matches = [(name, sub[name]) for name, key in mapping.items() if key == (frame, None)]
-            chosen = matches[0][1] if len(matches) == 1 else None
-            if not chosen:
+            if len(matches) != 1:
                 self.report["warnings"].append({"code": "atlas_frame_missing", "image": image, "frame": frame})
                 self.frames[key] = {}
                 return None
+            frame_name, chosen = matches[0]
             result = {
                 "uuid": chosen["uuid"],
                 "atlas_uuid": data["uuid"],
                 "path": str(plist),
+                "frame_name": frame_name,
                 "width": int(chosen.get("rawWidth", chosen.get("width", 0)) or 0),
                 "height": int(chosen.get("rawHeight", chosen.get("height", 0)) or 0),
                 "borders": [chosen.get('border' + side, 0) for side in ('Left', 'Right', 'Top', 'Bottom')],
@@ -486,6 +487,7 @@ class PrefabBuilder:
             self.position_sections, self.size_anchors = separate_size_anchors(sections, report)
         self.image_records = {image_key(r['rawPath']): r for r in self.visual_assets.get('images', {}).values()
                               if r.get('rawPath')}
+        self.control_groups = {}
         self._reported_missing_images = {
             (w['node'], image_key(w['image']), w.get('frame') if w['reason'] == 'frame_out_of_range' else None)
             for w in report['warnings'] if w['code'] == 'missing_image_reference'
@@ -771,15 +773,48 @@ class PrefabBuilder:
             return None
         return self.resolver.resolve(image, frame, image_type) if image_type else self.resolver.resolve(image, frame)
 
+    def _control_image_groups(self, image: str):
+        from .single_image import IMAGE_EXTENSIONS
+        from .visual import animation_groups
+
+        key = image_key(image)
+        if key in self.control_groups:
+            return self.control_groups[key]
+        record = self.image_records.get(key, {})
+        options = getattr(self.resolver, 'options', None)
+        groups, reason = {}, None
+        if record.get('directImage') or Path(image).suffix.casefold() in IMAGE_EXTENSIONS:
+            reason = 'Standalone image has no animation groups'
+        elif 'groups' in record:
+            groups = {int(k): v for k, v in record['groups'].items()}
+        else:
+            source = Path(record['source']) if record.get('source') else (
+                _source_uitex(options.client_root, image) if options is not None else None)
+            if source is None or source.suffix.casefold() != '.uitex' or not source.is_file():
+                reason = 'Source UITex animation groups unavailable'
+            else:
+                digest = sha256(source)
+                self.report.setdefault('resourceInputs', {})[str(source)] = digest
+                try:
+                    groups = animation_groups(source, merge_tga=getattr(options, 'merge_tga', None))
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    reason = str(exc)
+                if sha256(source) != digest:
+                    raise RuntimeError(f'UITex changed while resolving control image groups: {source}')
+        self.control_groups[key] = (groups, reason)
+        return self.control_groups[key]
+
     def _sprite(self, name: str, node_id: int, cfg: dict[str, str]) -> list[int]:
         image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
         capabilities = self.visual_assets.get('hdCapabilities', {})
         hd_toggle = (cfg.get('._WndType') == 'WndCheckBox' and
-                     any(capabilities.get(k) for k in ('toggleImages', 'toggleFonts', 'toggleSfx', 'hoverTips')))
+                     any(capabilities.get(k) for k in ('toggleImages', 'toggleFonts', 'toggleSfx', 'hoverTips',
+                                                       'toggleHoverFrameAnim')))
         # Child type dispatch prefers Sprite over Toggle. At the prefab root the
         # reader takes the first supported component, including a Button's Sprite.
         hd_button_root = (name == self.root_name and cfg.get('._WndType') == 'WndButton' and
-                          any(capabilities.get(key) for key in ('buttonTouch', 'buttonFonts', 'buttonSfx', 'hoverTips', 'buttonHitPolygon')))
+                          any(capabilities.get(key) for key in ('buttonTouch', 'buttonFonts', 'buttonSfx', 'hoverTips',
+                                                               'buttonHitPolygon', 'buttonHoverFrameAnim')))
         separate_control_sprite = hd_toggle or hd_button_root
         if separate_control_sprite and not image:
             return []
@@ -1102,7 +1137,10 @@ class PrefabBuilder:
         from .single_image import IMAGE_EXTENSIONS
         if (record and record.get("directImage")) or Path(image).suffix.lower() in IMAGE_EXTENSIONS:
             return {"normal":[{"frame_index":0,"interval_ms":0}]}
-        groups={int(k):v for k,v in record.get("groups", {}).items()} if record else {}
+        if cfg.get('._WndType') == 'WndButton' and self.visual_assets.get('hdCapabilities', {}).get('buttonHoverFrameAnim'):
+            groups, _ = self._control_image_groups(image)
+        else:
+            groups={int(k):v for k,v in record.get("groups", {}).items()} if record else {}
         fact = (self.visual_facts or {}).get("nodes", {}).get(name,{})
         if checked is None:
             return resource_frames(cfg, fact, groups, checkbox_defaults=self.visual_assets.get('hdCapabilities', {}).get('toggleImages', False))
@@ -1622,9 +1660,11 @@ class PrefabBuilder:
         from .hd_controls import bind_control_fonts
         from .hd_state_sfx import bind_control_sfx
         from .hd_toggle_images import bind_toggle_images
+        from .hd_hover_frame_anim import bind_hover_frame_animations
         bind_control_fonts(self)
         bind_control_sfx(self)
         bind_toggle_images(self)
+        bind_hover_frame_animations(self)
         from .hd_tips import bind_hover_tips
         for name, cfg in self.sections.items():
             if cfg.get('._WndType') in {'WndButton', 'WndCheckBox', 'WndPage'}:

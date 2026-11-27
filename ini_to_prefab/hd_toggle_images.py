@@ -11,7 +11,7 @@ from PIL import Image
 
 from .single_image import IMAGE_EXTENSIONS
 from .toolkit import sha256
-from .visual import animation_groups, image_key
+from .visual import control_animation_group, image_key
 
 
 SLOTS = {
@@ -30,19 +30,6 @@ DISABLED_HOVER = {
 }
 TRANSPARENT_ATLAS = Path('UIAtlas/UICommon/CommonPanel')
 TRANSPARENT_FRAME = 'UICommon_CommonPanel_konganniu1_0.png'
-
-
-def _group(cfg, key, groups):
-    # InitWndCheckBox reads every missing state group as zero, including the
-    # disabled-hover groups. The frame at position zero in that group can have
-    # any atlas frame index.
-    raw = cfg.get(key)
-    try:
-        group = int(raw) if raw is not None else 0
-    except (TypeError, ValueError):
-        group = None
-    frames = groups.get(group, []) if group is not None and group >= 0 else []
-    return {'source': raw, 'group': group, 'frames': frames}
 
 
 def _valid_uuid(data):
@@ -89,23 +76,6 @@ def _source_file(builder, image, record):
     if record.get('source'):
         return Path(record['source'])
     return _source_uitex(options.client_root, image) if options is not None else None
-
-
-def _source_groups(builder, image, record):
-    if 'groups' in record:
-        return {int(k): v for k, v in record['groups'].items()}, None
-    source = _source_file(builder, image, record)
-    if source is None or source.suffix.casefold() != '.uitex' or not source.is_file():
-        return {}, 'Source UITex animation groups unavailable'
-    digest = sha256(source)
-    builder.report.setdefault('resourceInputs', {})[str(source)] = digest
-    try:
-        groups = animation_groups(source)
-    except (OSError, ValueError, RuntimeError, TimeoutExpired) as exc:
-        return {}, str(exc)
-    if sha256(source) != digest:
-        raise RuntimeError(f'UITex changed while resolving check box image groups: {source}')
-    return groups, None
 
 
 def prepare_transparent_page_frame(hd, manifest, section_sets):
@@ -190,7 +160,6 @@ def bind_toggle_images(builder):
         return
     from .core import _int
 
-    groups_by_image = {}
     transparent_origins = {}
     page_tabs = {tab for group in builder.page_defaults if group['status'] == 'applied'
                  for tab, page in builder.page_groups[group['pageSet']] if page in group['treeOrder']}
@@ -209,13 +178,10 @@ def bind_toggle_images(builder):
         asset = image_key(image)
         record = builder.image_records.get(asset, {})
         direct = record.get('directImage') or Path(image).suffix.casefold() in IMAGE_EXTENSIONS
-        if asset not in groups_by_image:
-            groups_by_image[asset] = ({}, 'Standalone image has no animation groups') if direct else (
-                _source_groups(builder, image, record))
-        groups, reason = groups_by_image[asset]
+        groups, reason = builder._control_image_groups(image)
         fact = (builder.visual_facts or {}).get('nodes', {}).get(name, {})
         image_type = _int(fact.get('resource', {}).get('imageType', cfg.get('ImageType')))
-        states = {k: _group(cfg, k, groups) for k in (*SLOTS, *DISABLED_HOVER)}
+        states = {k: control_animation_group(cfg, k, groups) for k in (*SLOTS, *DISABLED_HOVER)}
         checked = toggle['_N$isChecked']
         disabled = not toggle['_N$interactable']
         initial = ('Check' if checked else 'UnCheck') + ('AndDisable' if disabled else 'AndEnable')

@@ -80,11 +80,22 @@ def icon_reference(cfg: dict, fact: dict) -> tuple[str | None, int, int] | None:
     return path, int(frame) if frame is not None else -1, icon_id
 
 
-def animation_groups(path: Path) -> dict[int,list[dict]]:
-    p=subprocess.run([str(tool('MergeTgaCli')),'--json','list-animations',str(path)],capture_output=True,timeout=30)
+def animation_groups(path: Path, *, merge_tga=None) -> dict[int,list[dict]]:
+    p=subprocess.run([str(merge_tga or tool('MergeTgaCli')),'--json','list-animations',str(path)],capture_output=True,timeout=30)
     d=json.loads(p.stdout.decode('utf-8'))
     if p.returncode or d.get('status')!='ok':raise RuntimeError(f'cannot read UITex groups: {path}')
     return {int(g['original_index']):g['frames'] for g in d['animations']}
+
+
+def control_animation_group(cfg, key, groups):
+    # KGUI defaults omitted or blank control state groups to group zero.
+    raw = cfg.get(key)
+    try:
+        group = int(raw or '0')
+    except (TypeError, ValueError):
+        group = None
+    frames = groups.get(group, []) if group is not None and group >= 0 else []
+    return {'source': raw, 'group': group, 'frames': frames}
 
 
 def slice_borders(width: int,height: int,image_type: int) -> tuple[int,int,int,int]:
@@ -114,7 +125,8 @@ def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]], *, chec
             frames = groups.get(int(raw), [])
             if frames: return {'normal': copy.deepcopy(frames)}
     for state,key in [('normal','NormalGroup'),('hover','MouseOverGroup'),('pressed','MouseDownGroup'),('disabled','DisableGroup')]:
-        frames=group(key)
+        default = '0' if state == 'hover' and cfg.get('._WndType') == 'WndButton' and 0 in groups else None
+        frames=group(key, default)
         if frames is not None:states[state]=frames
     if cfg.get('._WndType')=='WndCheckBox':
         for state,key in [('unchecked','UnCheckAndEnable'),('checked','CheckAndEnable'),
