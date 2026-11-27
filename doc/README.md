@@ -125,6 +125,8 @@ PivotX/Y、PivotScaleX/Y、PivotRotate 使用 Node 已有的锚点、坐标、�
 
 节点 key/fileId 由源分节身份与所属源界面的相对路径决定；内部渲染节点由所属控件与角色决定。对象数组下标和暂存目录不参与身份。多个源项目共用目标工程时，显式指定不同的 --identity-namespace。
 
+转换器生成的背景图片子节点默认命名为 `Image_Bg`。同级名称冲突时，在末尾追加下划线直至名称可用。
+
 单独运行 `validate` 可生成 `legacy.png`、`prefab.png`、`diff.png` 和 `validation.json`，用于比较两端静态预览。
 
 ```powershell

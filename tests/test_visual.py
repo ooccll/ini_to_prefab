@@ -53,10 +53,10 @@ def test_background_paint_rect_does_not_change_button_hit_rect():
     builder=PrefabBuilder('Root',s,report,Resolver(),layout_facts=layout,visual_facts=visual,visual_assets=assets)
     objects=builder.build();btn=objects[builder.node_ids['Btn']]
     assert btn['_contentSize']['width']==90
-    bg=next(o for o in objects if o.get('_name')=='Btn__background')
+    bg=next(o for o in objects if o.get('_name')=='Image_Bg')
     assert bg['_contentSize']['width']==88 and bg['_trs']['array'][:2]==[-1,3]
     button=next(o for o in objects if o.get('__type__')=='cc.Button')
-    assert objects[button['_N$target']['__id__']]['_name']=='Btn__background'
+    assert objects[button['_N$target']['__id__']] is bg
     assert button['_N$normalSprite']['__uuid__']=='frame-100-slice-10'
     assert button['_N$hoverSprite']['__uuid__']=='frame-101-slice-10'
 

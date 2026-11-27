@@ -220,7 +220,8 @@ def test_auto_package_round_trips_new_dx_fields(tmp_path, monkeypatch):
     graph = subprocess.run(['node', Path(__file__).with_name('verify_hd_export.js'), result.prefab_path,
                             DX, tmp_path / 'package/project/assets'], capture_output=True, encoding='utf8', timeout=60)
     assert graph.returncode == 0, graph.stderr
-    nodes = {t['object'].get('node', t['object'])['name']: t['object'] for t in native_nodes(json.loads(graph.stdout)['root'])}
+    exported = {t['object'].get('node', t['object'])['name']: t for t in native_nodes(json.loads(graph.stdout)['root'])}
+    nodes = {name: node['object'] for name, node in exported.items()}
     action, check = nodes['Action'], nodes['Check']
     assert action['tips']['textRef'] == {'tablePath': 'Scheme/Case/String_ActionBarBind.txt', 'key': 'STR_ABB_PLAN'}
     assert action['tips']['content'] == '命名' and action['tips']['position'] == 'FollowMouse'
@@ -249,7 +250,9 @@ console.log(JSON.stringify(values));
                              capture_output=True, encoding='utf8', check=True)
     assert json.loads(preview.stdout) == [['帮会正在开战中', 'At war'], ['命名', 'Rename']]
     assert nodes['Panel']['opacity'] == 128
-    assert nodes['Glass__background']['bBackgroundBlur']
-    for n in ('Glass__background', 'Plain'):
-        assert nodes[n]['node']['followGlobalUIAlpha'] and nodes[n]['node'].get('opacity', 255) == 255
+    background, = (child['object'] for child in exported['Glass']['children']
+                   if child['object']['node']['name'] == 'Image_Bg')
+    assert background['bBackgroundBlur']
+    for sprite in (background, nodes['Plain']):
+        assert sprite['node']['followGlobalUIAlpha'] and sprite['node'].get('opacity', 255) == 255
     assert nodes['Neighbor']['node']['opacity'] == 61 and not nodes['Neighbor']['node'].get('followGlobalUIAlpha')

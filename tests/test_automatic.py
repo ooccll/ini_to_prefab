@@ -58,14 +58,14 @@ def test_automatic_simplification_uses_source_identity_between_two_edit_boxes():
     sections['Before'] = {'._WndType': 'WndEdit', '._Parent': 'Root'}
     sections['TEXT_LABEL'] = sections.pop('Btn')
     sections['TEXT_LABEL']['ImageType'] = '7'
-    sections['TEXT_LABEL__background'] = {'._WndType': 'Text', '._Parent': 'Root'}
+    sections['Image_Bg'] = {'._WndType': 'Text', '._Parent': 'Root'}
     sections['BACKGROUND_SPRITE'] = dict(sections.pop('Handle'), **{'._Parent': 'TEXT_LABEL', 'Height': '23'})
     sections['Text']['._Parent'] = 'BACKGROUND_SPRITE'
     sections['Bg'] = {'._WndType': 'Image', '._Parent': 'BACKGROUND_SPRITE', 'Width': '37', 'Height': '23'}
     sections['After'] = dict(sections['Before'])
     objects, audit = build(sections)
     decisions, review = automatic_decisions(objects, audit)
-    assert 'TEXT_LABEL__background' not in {row['section'] for row in review['candidates']}
+    assert 'Image_Bg' not in {row['section'] for row in review['candidates']}
     result, changes, _ = simplify(objects, audit, decisions)
     assert [(row['operation'], row['source']) for row in changes] == [
         ('collapse_handle', 'BACKGROUND_SPRITE'), ('merge_button_background', 'Bg'),

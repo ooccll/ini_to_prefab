@@ -825,7 +825,7 @@ class PrefabBuilder:
         if (separate_control_sprite or separate_blur_sprite or separate_alpha_sprite or image_only_transform or
                 (paint and fact_rect and paint!=fact_rect and cfg.get("._WndType") in {"WndButton","WndCheckBox"})):
             child=copy.deepcopy(self.objects[node_id])
-            child["_name"] = self.internal_child_name(node_id, name + "__background")
+            child["_name"] = self.internal_child_name(node_id, "Image_Bg")
             child["_parent"]={"__id__":node_id};child["_children"]=[];child["_components"]=[]
             child["_migrationOrigin"]={"kind":"internal","owner":name,"role":"background"}
             child["_contentSize"]=_size(paint["w"],paint["h"])

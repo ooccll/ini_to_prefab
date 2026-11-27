@@ -56,14 +56,13 @@ def test_internal_edit_nodes_have_distinct_owner_based_stable_identities(tmp_pat
     assert call_json('prefab_tool','validate',str(target))['errors']==0
 
 
-@pytest.mark.parametrize(('kind', 'fields', 'suffix', 'role'), [
-    ('Image', {'ImageType': '7'}, '__background', 'background'),
-    ('Text', {'EventID': '1'}, '__text', 'event-text'),
-    ('SFX', {'Scale': '2', 'EventID': '1'}, '__sfx', 'sfx'),
-    ('WndFrame', {'IsCustomDragable': '1', 'DragAreaWidth': '8', 'DragAreaHeight': '8'}, '_dragArea', 'drag-area'),
+@pytest.mark.parametrize(('kind', 'fields', 'base', 'role'), [
+    ('Image', {'ImageType': '7'}, 'Image_Bg', 'background'),
+    ('Text', {'EventID': '1'}, 'Owner__text', 'event-text'),
+    ('SFX', {'Scale': '2', 'EventID': '1'}, 'Owner__sfx', 'sfx'),
+    ('WndFrame', {'IsCustomDragable': '1', 'DragAreaWidth': '8', 'DragAreaHeight': '8'}, 'Owner_dragArea', 'drag-area'),
 ])
-def test_helper_names_only_reserve_final_siblings_and_keep_stable_ids(kind, fields, suffix, role):
-    base = 'Owner' + suffix
+def test_helper_names_only_reserve_final_siblings_and_keep_stable_ids(kind, fields, base, role):
     src = {
         'Root': {'._WndType': 'WndFrame'},
         'Owner': {'._WndType': kind, '._Parent': 'Root', **fields},
@@ -93,7 +92,7 @@ def test_fold_keeps_handle_when_source_child_would_shadow_renderer():
         'Root': {'._WndType': 'WndFrame'},
         'Image': {'._WndType': 'Image', '._Parent': 'Root', 'ImageType': '7'},
         'Group': {'._WndType': 'Handle', '._Parent': 'Image'},
-        'Image__background': {'._WndType': 'Text', '._Parent': 'Group'},
+        'Image_Bg': {'._WndType': 'Text', '._Parent': 'Group'},
     }
     objects, _ = build(src)
     with pytest.raises(ValueError, match='ambiguous exported child path'):
