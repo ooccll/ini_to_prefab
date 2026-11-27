@@ -113,14 +113,12 @@ class HdCreator:
                 parser / 'Button.js': ('buttonExt.swallowTouches',
                                        'buttonExt.touchDownHideTips', 'buttonExt.clickSound'),
             }) and (drag_reader or self.supports({parser / 'Button.js': ('buttonExt.freedrag',)})),
-            'targetDrag': drag_reader and self.supports({
-                components / 'CCButtonExt.js': ('_targetDragMode:', 'dragTarget:'),
-                components / 'CCLuaBind.js': ('scriptPath:', 'variables:', 'variablesTable:'),
-                parser / 'DragBindings.js': ('extension._N$dragTarget', 'appendLuaBind', '_dragHandle_', '_dragTarget_', '_dragCount'),
-                parser / 'ConvertFireToJson.js': ("require('./DragBindings').prepare", 'validateExport'),
-                parser / 'Node.js': ("require('./DragBindings').appendLuaBind",),
-                self.resources / 'Lua/Framework/UIMgr.lua': ('UIHelper.BindFreeDragFromConfig(scriptView)',),
-                self.resources / 'Lua/Helper/UIHelper.lua': ('_dragCount', '_dragHandle_', '_dragTarget_', 'UIHelper.BindFreeDrag('),
+            'targetDrag': self.supports({
+                components / 'CCButtonExt.js': ('targetDragEnabled:', '_targetDragMode:', 'dragTarget:', '_freedrag:'),
+            }),
+            'targetDragExportRequiresLuaBind': self.supports({
+                parser / 'ConvertFireToJson.js': ("require('./DragBindings').prepare",),
+                parser / 'DragBindings.js': ('rootBinds.length !== 1', 'rootBinds[0].scriptPath.trim()'),
             }),
             'hoverTips': button_tips or toggle_tips,
             'buttonHoverTips': button_tips,

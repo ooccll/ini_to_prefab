@@ -59,7 +59,7 @@ def atlas_asset_subdir_for_output(assets: Path, atlas_output_root: Path) -> Path
 def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Path | None = None,
                       atlas_root: Path | None = None, imported_font_root: Path | None = None,
                       lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
-                      preserve_hierarchy=False, drag_script: Path | None = None,
+                      preserve_hierarchy=False,
                       progress: Callable[[str], None] | None = None,
                       work_root: Path | None = None, atlas_destination: Path | None = None,
                       publication=None, existing_prefab: Path | None = None,
@@ -128,11 +128,6 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             atlas_asset_subdir=atlas_asset_subdir,
             project_root=next((p.parent for p in existing_prefab.parents if p.name.lower() == 'assets'), None) if existing_prefab else None,
             reuse_target_assets=atlas_destination is not None)
-        if visual.get('hdCapabilities', {}).get('targetDrag') and any(
-                cfg.get('._WndType') == 'WndFrame' and cfg.get('IsCustomDragable', '0') != '0'
-                for cfg in audit['sections'].values()):
-            from .frame_drag import prepare_drag_script
-            prepare_drag_script(visual, drag_script, existing_prefab, publication)
         save('visual-assets', visual)
         if 'hdCapabilities' in visual:
             report.update(hdCapabilities=visual['hdCapabilities'], targetProject=visual.get('targetProject'))
@@ -245,13 +240,13 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
                       atlas_root: Path | None = None, imported_font_root: Path | None = None,
                       prefab_root: Path | None = None, atlas_output_root: Path | None = None,
                       lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
-                      preserve_hierarchy=False, drag_script: Path | None = None,
+                      preserve_hierarchy=False,
                       progress: Callable[[str], None] | None = None) -> ConversionResult:
     if out_root is not None and (prefab_root is not None or atlas_output_root is not None):
         raise ValueError('--out-root cannot be combined with final output directories')
     kwargs = dict(client_root=client_root, atlas_root=atlas_root, imported_font_root=imported_font_root,
                   lua_paths=lua_paths, identity_namespace=identity_namespace,
-                  preserve_hierarchy=preserve_hierarchy, drag_script=drag_script, progress=progress)
+                  preserve_hierarchy=preserve_hierarchy, progress=progress)
     if out_root is not None:
         if out_root.exists(): raise FileExistsError(out_root)
         if not ini.is_file(): raise FileNotFoundError(ini)

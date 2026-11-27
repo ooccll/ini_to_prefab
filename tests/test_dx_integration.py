@@ -66,23 +66,33 @@ def test_missing_checked_tip_uses_valid_common_key_in_same_table():
     assert '$TipChecked' in builder.visual_bindings['Check']['hoverTips']['differences']
 
 
-def test_root_binding_with_reserved_variable_falls_back(tmp_path, monkeypatch):
-    from ini_to_prefab import frame_drag
-    existing = tmp_path / 'Existing.prefab'
-    existing.touch()
-    records = {1: {'variables': [{'__id__': 2}]}, 2: {'name': '_dragTarget_9'}}
-    def read(_tool, op, *args):
-        if op == 'tree':
-            return {'root': {'components': [{'type': 'cc.LuaBind', 'id': 1}]}}
-        return {'object': records[int(args[2])]}
-    monkeypatch.setattr(frame_drag, 'call_json', read)
-    manifest = {'hdCapabilities': {'targetDrag': True, 'buttonTouch': True}}
-    frame_drag.prepare_drag_script(manifest, existing=existing)
-    _, objects, report = build({'Frame': {'._WndType': 'WndFrame', '._Parent': 'Root',
-                               'IsCustomDragable': '1', **RECT}}, visual_assets=manifest)
-    warning = next(w for w in report['warnings'] if w['code'] == 'frame_drag_target_unavailable')
-    assert '_dragTarget_9' in warning['reason'] and warning['areaNode'] == 'Frame__dragArea'
-    assert not any('_N$dragTarget' in obj for obj in objects)
+def test_target_drag_uses_installed_inspector_fields_without_lua_or_exporter(tmp_path, monkeypatch):
+    from ini_to_prefab.toolkit import read_json
+    from test_hd_frame_drag import components, hd_assets, source_ini
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    project = hd_assets(tmp_path).parent
+    ext = project.parent / 'engine/cocos2d/core/components/CCButtonExt.js'
+    with ext.open('a') as stream:
+        stream.write('targetDragEnabled: _targetDragMode: dragTarget: _freedrag:')
+    (project / 'packages/creator-luacpp-support/core/parser/Button.js').unlink()
+    client, ini = source_ini(tmp_path, {'IsCustomDragable': '1', **RECT}, nested=True)
+    result = pipeline.automatic_convert(ini, client_root=client, prefab_root=project / 'assets/Candidate',
+                                        atlas_output_root=project / 'assets/UIAtlas2/Converted')
+    assert result.ok, result.report.get('error')
+    caps = result.report['hdCapabilities']
+    assert caps['targetDrag'] and not caps['buttonTouch'] and not caps['targetDragExportRequiresLuaBind']
+    objects = read_json(result.prefab_path)
+    assert not any(o['__type__'] == 'cc.LuaBind' for o in objects)
+    assert not any(w['code'].startswith('frame_drag_') for w in result.report['warnings'])
+    for name in ('Screen', 'Dialog'):
+        owner_id = next(i for i, o in enumerate(objects) if o['__type__'] == 'cc.Node' and o['_name'] == name)
+        area = objects[objects[owner_id]['_children'][0]['__id__']]
+        controls = components(objects, area)
+        assert 'cc.Button' in controls and controls['cc.Widget']['_target'] == {'__id__': owner_id}
+        ext = controls['cc.ButtonExt']
+        assert ext['_targetDragMode'] == 1 and ext['_freedrag'] is False
+        assert ext['_N$dragTarget'] == (None if name == 'Screen' else {'__id__': owner_id})
+        assert result.report['visualBindings'][name]['frameDrag']['targetNode'] == name
 
 
 def test_final_graph_shares_five_tables_between_tips_labels_and_rich_text():
@@ -180,7 +190,7 @@ def test_auto_package_round_trips_new_dx_fields(tmp_path, monkeypatch):
     artwork = ui / 'Image/Screen/Glass.png'
     artwork.parent.mkdir(parents=True)
     Image.new('RGBA', (8, 8), 'white').save(artwork)
-    frame = {'._WndType': 'WndFrame', 'IsCustomDragable': '1', 'Width': '100', 'Height': '80', **RECT}
+    frame = {'._WndType': 'WndFrame', 'Width': '100', 'Height': '80'}
     sections = {'Panel': {**frame, 'Alpha': '128', 'StringTable': 'ui/Scheme/Case/String_ActionBarBind.txt'},
                 'Dialog': {**frame, '._Parent': 'Panel'},
                 'Action': {'._WndType': 'WndButton', '._Parent': 'Dialog', 'Width': '25', 'Height': '30',
@@ -203,12 +213,8 @@ def test_auto_package_round_trips_new_dx_fields(tmp_path, monkeypatch):
     subprocess.run([tool('ini_tool'), 'batch', ini, '-', '--input-encoding', 'utf8'],
                    input=batch.encode('utf8'), capture_output=True, check=True)
     result = pipeline.automatic_convert(ini, client_root=client, imported_font_root=DEFAULT_ASSETS_ROOT / 'Fonts',
-                                        out_root=tmp_path / 'package', drag_script=Path('Lua/UI/Login/UILoginRole.lua'))
+                                        out_root=tmp_path / 'package')
     assert result.ok, result.report.get('error')
-    from ini_to_prefab.frame_drag import prepare_drag_script
-    manifest = {'hdCapabilities': {'targetDrag': True}, 'targetProject': str(DX), 'inputs': []}
-    prepare_drag_script(manifest, existing=result.prefab_path)
-    assert manifest['rootDragBinding']['scriptPath'] == 'Lua/UI/Login/UILoginRole.lua'
     assert call_json('prefab_tool', 'validate', result.prefab_path, '--force')['errors'] == 0
     assert set(result.report['localizationTables']) == {'Scheme/Case/string.txt', 'Scheme/Case/String_ActionBarBind.txt'}
     graph = subprocess.run(['node', Path(__file__).with_name('verify_hd_export.js'), result.prefab_path,
@@ -247,8 +253,3 @@ console.log(JSON.stringify(values));
     for n in ('Glass__background', 'Plain'):
         assert nodes[n]['node']['followGlobalUIAlpha'] and nodes[n]['node'].get('opacity', 255) == 255
     assert nodes['Neighbor']['node']['opacity'] == 61 and not nodes['Neighbor']['node'].get('followGlobalUIAlpha')
-    bind = nodes['Panel']['luaBind']
-    assert bind['constVariables'] == [{'name': '_dragCount', 'value': '2'}]
-    pairs = {v['nodeName']: v['nodePath'] for v in bind['variables']}
-    assert pairs == {'_dragHandle_1': 'Panel__dragArea', '_dragTarget_1': '_r_o_o_t_',
-                     '_dragHandle_2': 'Dialog/Dialog__dragArea', '_dragTarget_2': 'Dialog'}

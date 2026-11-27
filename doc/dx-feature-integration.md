@@ -13,7 +13,7 @@
 | 六档字号 `font-scale-toolbar` | 用生成的 Label 在 −2、−1、0、+1、+2、+3 档检查换行、裁剪、遮挡。关闭后仍以原始字号保存。 | 复用 Creator 工具，无需在转换器生成六份样式。 |
 | 多语言字符串表 `localization-editor` | 保留表路径、词条和基础文案，便于在 Creator 中搜索、换绑与维护。 | 支持 Label、可等价转换的 RichText 分段和控件提示，按单个预制联合计数。 |
 | 按钮多边形热区 `button-hit-area` | 把普通按钮的独立命中位图转换为 Inspector 可编辑的轮廓。 | 核对两位小数量化后所有源像素中心的命中结果。 |
-| 拖动区域 `drag-area-editor` | 生成热区与所属窗口之间的节点引用。 | 已验证根脚本时支持根窗口与嵌套窗口；条件不足时生成矩形热区并告警。 |
+| 拖动区域 `drag-area-editor` | 根据 INI 生成热区并启用 ButtonExt 目标拖动。 | 根窗口使用预制根默认目标，嵌套窗口直接引用所属窗口。 |
 | 层级引用定位 `hierarchy-reference-reveal` | 保留正确节点引用，使制作人员可点击字体目标、拖动目标、滚动条等字段，在树中定位。 | 复用 Creator 插件，验收引用经过节点精简、重排和重新保存后仍指向原目标。 |
 
 ## 2. 版本探测和字体兼容
@@ -31,11 +31,11 @@ Git 基线 `3dedb79` 在本机将 `buttonTouch` 和 `toggleFonts` 误判为假�
 
 ### 3.1 窗口拖动目标
 
-[窗口拖动转换](../ini_to_prefab/frame_drag.py)将 `WndFrame.IsCustomDragable` 和 `DragAreaLeft/Top/Width/Height` 转成无贴图的矩形 Button，保留左上偏移、尺寸和前景控件点击优先级。GUI 的“DX 拖窗根脚本（可选）”与 `auto --drag-script` 均可指定目标 `JX3Native/ui` 中已存在、供该窗口使用的 Lua 脚本。重复发布时可复用已有根 LuaBind 的脚本路径。已有变量、动画引用或保留名冲突会报告具体原因。当前转换器不会迁移手工添加的 Lua 变量和动画绑定；这类预制可先用 `--out-root` 输出候选，核对原有绑定。
+[窗口拖动转换](../ini_to_prefab/frame_drag.py)为启用 `IsCustomDragable` 且拖动矩形宽高有效的 `WndFrame` 生成一个无贴图的子节点。`DragAreaLeft/Top` 决定它与窗口左上角的距离，`DragAreaWidth/Height` 决定它的尺寸。热区位于现有控件下层，重叠的关闭按钮优先接收点击。
 
-- 在热区节点保留普通 `cc.Button + cc.ButtonExt`。按当前 DX 序列化契约启用目标模式（`_targetDragMode=1`），关闭自身自由拖动，将 `_N$dragTarget`（导出器兼容旧字段 `dragTarget`）的节点引用指向源窗口。窗口就是预制根时可用默认根。嵌套窗口必须指向对应祖先。参见 DX 的 `CCButtonExt.js` 和 `core/parser/DragBindings.js`。
-- 绑定目标时，DX 要求独立导出的预制根有且只有一个带有效 `scriptPath` 的 `cc.LuaBind`。缺失绑定、导出时路径失效或保留变量名冲突时，保留热区并记录原因。DX 导出器生成 `_dragHandle_N`、`_dragTarget_N`、`_dragCount`，客户端加载时自动绑定。
-- 分别拖动根窗口和嵌套窗口，核对实际移动的对象。标题栏与关闭按钮重叠时关闭按钮可点。缺脚本时报告回退。核对 `visualBindings.<窗口>.frameDrag`、实际导出的根 LuaBind 配对和客户端拖动结果。
+- 热区挂普通 `cc.Button` 和 `cc.ButtonExt`。转换时自动勾选“目标拖动”（`_targetDragMode=1`），关闭按钮自身的自由拖动。根窗口将“拖动目标”留空，使用 Inspector 的预制根默认值。嵌套窗口将 `_N$dragTarget` 指向所属窗口。GUI 与命令行均无需提供脚本。
+- `visualBindings.<窗口>.frameDrag` 记录原始矩形、热区名和有效目标。旧引擎缺少目标拖动属性时保留矩形，并记录 `frame_drag_target_unavailable`。
+- DX r6191 的游戏导出器另行检查预制根上是否有一个配置了 `scriptPath` 的 `cc.LuaBind`。遇到这版导出器，转换报告会列出 `frame_drag_export_requires_lua_bind`。生成的 Prefab 已勾选目标拖动；缺少根绑定时，此版导出器会拒绝导出游戏文件。见 DX 的 `CCButtonExt.js` 和 `core/parser/DragBindings.js`。
 
 ### 3.2 Button / Toggle 悬停提示
 

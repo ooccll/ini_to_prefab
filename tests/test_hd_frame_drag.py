@@ -17,7 +17,7 @@ RECT = {"DragAreaLeft": "17", "DragAreaTop": "11", "DragAreaWidth": "70", "DragA
 TOUCH_FIELDS = ("freedrag", "swallowTouches", "touchDownHideTips", "clickSound")
 
 
-def source_ini(tmp_path, drag, *, width=200, height=100, collision=False):
+def source_ini(tmp_path, drag, *, width=200, height=100, collision=False, nested=False):
     client = tmp_path / "client"
     scheme = client / "ui/Scheme/Elem"
     scheme.mkdir(parents=True)
@@ -32,6 +32,8 @@ def source_ini(tmp_path, drag, *, width=200, height=100, collision=False):
     if collision:
         sections["Screen__DragArea"] = {"._WndType": "WndWindow", "._Parent": "Screen",
                                        "Left": 80, "Top": 35, "Width": 10, "Height": 20}
+    if nested:
+        sections["Dialog"] = {"._WndType": "WndFrame", "._Parent": "Screen", "Width": 90, "Height": 40, **drag}
     ini = client / "Config/Default/Screen.ini"
     ini.parent.mkdir(parents=True)
     ini.write_text("".join(f"[{name}]\n" + "".join(f"{key}={value}\n" for key, value in cfg.items())
@@ -157,17 +159,51 @@ def test_installed_hd_exporter_keeps_drag_area_geometry_and_priority(tmp_path):
     assets = {"inputs": [], "fonts": {}, "unknowns": []}
     assert load_hd_project(project, assets)
     assert assets["hdCapabilities"]["buttonTouch"]
-    client, ini = source_ini(tmp_path, {"IsCustomDragable": "1", **RECT}, collision=True)
+    assert assets["hdCapabilities"]["targetDrag"]
+    client, ini = source_ini(tmp_path, {"IsCustomDragable": "1", **RECT}, collision=True, nested=True)
     options = ConversionOptions(ini, tmp_path / "target/assets/Candidate", client, visual_assets=assets)
     result = convert_ini(options)
     assert result.ok, result.report.get("error")
 
     script = Path(__file__).with_name("verify_hd_export.js")
-    decoded = subprocess.run(["node", str(script), str(result.prefab_path), str(project)],
+    objects = read_json(result.prefab_path)
+    assert not any(o['__type__'] == 'cc.LuaBind' for o in objects)
+    root_id = objects[0]['data']['__id__']
+    dialog_id = next(i for i, o in enumerate(objects) if o.get('_name') == 'Dialog' and o['__type__'] == 'cc.Node')
+    for owner_id in (root_id, dialog_id):
+        area = objects[objects[owner_id]['_children'][0]['__id__']]
+        ext = components(objects, area)['cc.ButtonExt']
+        assert ext['_targetDragMode'] == 1 and ext['_freedrag'] is False
+        assert ext['_N$dragTarget'] == (None if owner_id == root_id else {'__id__': owner_id})
+
+    requires_bind = assets['hdCapabilities']['targetDragExportRequiresLuaBind']
+    warnings = [w for w in result.report['warnings'] if w['code'].startswith('frame_drag_')]
+    if requires_bind:
+        assert [w['code'] for w in warnings] == ['frame_drag_export_requires_lua_bind']
+        assert warnings[0]['frames'] == ['Screen', 'Dialog']
+        unbound = subprocess.run(['node', str(script), str(result.prefab_path), str(project)],
+                                 capture_output=True, encoding='utf8', timeout=45)
+        assert unbound.returncode != 0 and '预制根需要一个已配置脚本路径的 LuaBind' in unbound.stderr
+        # Exercise the installed game exporter with an independently authored root
+        # binding in memory. The converted prefab on disk is the unbound case above.
+        objects[root_id]['_components'].append({'__id__': len(objects)})
+        objects.append({'__type__': 'cc.LuaBind', 'node': {'__id__': root_id}, '_enabled': True,
+                        'scriptPath': 'Lua/UI/Screen.lua', 'variables': [], 'constVariables': [], 'variablesTable': []})
+    else:
+        assert not warnings
+    decoded = subprocess.run(["node", str(script), "-", str(project)], input=json.dumps(objects),
                              capture_output=True, check=True, encoding="utf-8", timeout=45)
     root = json.loads(decoded.stdout)["root"]
-    area, action, existing = root["children"]
-    assert [child["object_type"] for child in root["children"]] == ["Button", "Button", "Node"]
+    area, action, existing, dialog = root["children"]
+    assert [child["object_type"] for child in root["children"]] == ["Button", "Button", "Node", "Node"]
+    assert dialog['children'][0]['object']['node']['name'] == 'Dialog__dragArea'
+    if requires_bind:
+        bind = root['object']['luaBind']
+        assert bind['constVariables'] == [{'name': '_dragCount', 'value': '2'}]
+        assert {v['nodeName']: v['nodePath'] for v in bind['variables']} == {
+            '_dragHandle_1': 'Screen__dragArea_', '_dragTarget_1': '_r_o_o_t_',
+            '_dragHandle_2': 'Dialog/Dialog__dragArea', '_dragTarget_2': 'Dialog',
+        }
     drag_button = area["object"]
     assert drag_button.get("freedrag", False) is False
     assert drag_button.get("swallowTouches", True) is True

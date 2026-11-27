@@ -52,7 +52,6 @@ class ConversionOptions:
     identity_namespace: str = "legacy-ui"
     work_root: Path | None = None
     texture_root: Path | None = None
-    drag_script: Path | None = None
 
     def resolve(self) -> "ConversionOptions":
         self.ini_path = Path(self.ini_path).resolve()
@@ -2131,10 +2130,6 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         hd = load_hd_project(project, visual_assets)
         if hd:
             hd.prepare_bindings(options.client_root, [sections], used_scheme_ids(sections))
-    if options.drag_script:
-        from .frame_drag import prepare_drag_script
-        visual_assets = dict(visual_assets, inputs=list(visual_assets.get('inputs', [])))
-        prepare_drag_script(visual_assets, options.drag_script)
     resources.extend(visual_assets.get('inputs', []))
     lua_referenced_sections = {name for evidence in audit['lua']['evidence'] for name in evidence['sections']}
     script_scrolls = audit.get('scriptScrolls')
@@ -2200,9 +2195,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
                 row['source'] = match
         auto_review['scrolls'] = scroll_review
     objects, changes, bindings = simplify(objects, audit, decisions)
-    from .frame_drag import bind_drag_targets
     from .hd_hit_area import bind_hit_areas
-    bind_drag_targets(objects, builder)
     bind_hit_areas(objects, builder)
     positioning = add_position_widgets(objects, sections, root, report)
     if specs:
