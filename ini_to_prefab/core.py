@@ -1031,10 +1031,11 @@ class PrefabBuilder:
             self._unresolved_fonts.add(scheme)
             self.report["warnings"].append({"code": "font_mapping_unresolved", "fontScheme": scheme,
                                             "fallback": "no valid Cocos font or fzht_GBK.TTF"})
+        row_spacing = _int(cfg.get('RowSpacing'))
         obj = {"__type__": "cc.Label", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
                 "_enabled": True, "_materials": [{"__uuid__": SPRITE_MATERIAL_UUID}], "_srcBlendFactor": 770,
                 "_dstBlendFactor": 771, "_string": text, "_N$string": text,
-               "_fontSize": font_size, "_lineHeight": font_size+_int(cfg.get("RowSpacing")), "_enableWrapText": bool(metadata.get("multiLine",_bool(cfg.get("MultiLine")))),
+               "_fontSize": font_size, "_lineHeight": font_size + row_spacing, "_enableWrapText": bool(metadata.get("multiLine",_bool(cfg.get("MultiLine")))),
                "_clampSize": 0, "_N$file": {"__uuid__": target_font} if target_font else None, "_isSystemFontUsed": target_font is None,
                "_spacingX": math.floor(_num(cfg.get('FontSpacing'))*spacing_scale+.5), "_batchAsBitmap": False, "_styleFlags": 0,
                "_underlineHeight": 0, "_N$horizontalAlign": _int(cfg.get("HAlign")),
@@ -1060,8 +1061,29 @@ class PrefabBuilder:
         if rich:
             self.text_effect_ids[node_id] = [self.add(localization)]
             return self.add(rich)
-        if metadata and (metadata.get('vertical') or re.search(r'<[^>]+>', text)):
+        special_layout = metadata and (metadata.get('vertical') or re.search(r'<[^>]+>', text))
+        if special_layout:
             self.report['warnings'].append({'code': 'text_special_layout_requires_adapter', 'node': name})
+        if (cfg.get('._WndType') == 'Text' and self._layout_resize(cfg) and obj['_N$overflow'] == 0
+                and target_font and not special_layout and metadata.get('measurementKnown')
+                and metadata.get('resolved') == text):
+            line_count = metadata.get('lineCount') or 0
+            row_height = _num((metadata.get('naturalRect') or {}).get('h'))
+            if (line_count == 1 and '\n' not in text and '\r' not in text
+                    and math.isfinite(row_height) and row_height > 0):
+                # The measured row excludes effects. Creator adds outline padding itself.
+                obj['_lineHeight'] = math.ceil(row_height)
+                if metadata.get('stroke', 0) > 0:
+                    self.report['warnings'].append({
+                        'code': 'text_autosize_outline_padding', 'node': name, 'lineHeight': obj['_lineHeight'],
+                        'outlineWidth': metadata['stroke'], 'reason': 'Creator 将描边留边计入节点的自动高度。',
+                    })
+            elif line_count > 1 and row_spacing and '\n' in text:
+                self.report['warnings'].append({
+                    'code': 'text_autosize_row_spacing_partial', 'node': name, 'rowSpacing': row_spacing,
+                    'lineCount': line_count, 'lineHeight': obj['_lineHeight'],
+                    'reason': 'Creator 使用同一个行高计算行间距离和总高，无法同时还原这两项。',
+                })
         from .hd_fonts import label_extension
         extension = label_extension(self, name, node_id, cfg, obj, metadata)
         effects = []

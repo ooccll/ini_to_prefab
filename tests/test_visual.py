@@ -112,6 +112,42 @@ def test_text_uses_resolved_source_table_font_and_effects(tmp_path):
     assert not any(w['code'] in {'font_mapping_unresolved','string_missing'} for w in report['warnings'])
 
 
+@pytest.mark.parametrize(('config', 'measurement', 'line_height', 'overflow', 'warning'), [
+    pytest.param({}, {}, 17, 0, None, id='measured-single-line'),
+    pytest.param({}, {'stroke': 2, 'strokeColor': [0, 0, 0, 255]}, 17, 0,
+                 'text_autosize_outline_padding', id='outlined-single-line'),
+    pytest.param({'AutoSize': '0'}, {}, 10, 0, None, id='fixed-source-size'),
+    pytest.param({'ShowAll': '0'}, {}, 10, 1, None, id='fixed-target-overflow'),
+    pytest.param({}, {'measurementKnown': False}, 10, 0, None, id='unmeasured'),
+    pytest.param({}, {'lineCount': 2, 'resolved': 'first\nsecond', 'naturalRect': {'h': 29}}, 10, 0,
+                 'text_autosize_row_spacing_partial', id='multiple-lines'),
+])
+def test_autosize_text_uses_measured_single_line_height(tmp_path, config, measurement, line_height, overflow, warning):
+    font = tmp_path / 'font.ttf'
+    sections = {'Root': {'._WndType': 'WndFrame'}, 'Text': {
+        '._WndType': 'Text', '._Parent': 'Root', 'Width': '241', 'Height': '55',
+        'FontScheme': '18', 'MultiLine': '1', 'AutoSize': '1', 'RowSpacing': '-5', **config,
+    }}
+    text = {
+        'fontPath': str(font), 'fontSize': 15, 'color': [240, 240, 240, 255],
+        'resolved': 'shader optimization', 'multiLine': True, 'measurementKnown': True, 'lineCount': 1,
+        'naturalRect': {'x': 0, 'y': 0, 'w': 120, 'h': 17},
+        'shadow': 1, 'shadowColor': [38, 38, 38, 255], **measurement,
+    }
+    report = {'warnings': []}
+    builder = PrefabBuilder('Root', sections, report, Resolver(),
+                            visual_facts={'nodes': {'Text': {'text': text}}},
+                            visual_assets={'fonts': {path_key(font): {'uuid': 'actual-font'}}})
+
+    label, = (obj for obj in builder.build() if obj['__type__'] == 'cc.Label')
+
+    assert label['_fontSize'] == 15
+    assert label['_lineHeight'] == line_height
+    assert label['_N$overflow'] == overflow
+    warnings = [item['code'] for item in report['warnings'] if item['code'].startswith('text_autosize_')]
+    assert warnings == ([warning] if warning else [])
+
+
 @pytest.mark.parametrize('extension', ['.ttf', '.otf'])
 def test_imported_font_reuse_requires_equal_content_not_filename(tmp_path,monkeypatch,extension):
     import ini_to_prefab.toolkit as toolkit
