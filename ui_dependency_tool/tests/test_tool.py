@@ -160,6 +160,7 @@ def test_dynamic_groups_use_host_before_script_and_include_literal_dependencies(
     a, b = "ui/Config/Default/A.ini", "ui/Config/Default/B.ini"
     source = (client / "A.ini").read_text(encoding="gbk")
     (client / "B.ini").write_text(source.replace("[A]", "[B]").replace("._Parent=A", "._Parent=B"), encoding="gbk")
+    (client / "B.lua").write_text("-- B has its own same-name script\n", encoding="gbk")
     script(client, f'''dofile("ui/Script/Shared.lua")
 unknown:AppendItemFromIni("{b}", "Mod")
 Station.Lookup("Normal/B"):Lookup("Wnd", ""):AppendItemFromIni("{a}", "Mod")
@@ -172,10 +173,11 @@ Station.Lookup("Normal/B"):Lookup("Wnd", ""):AppendItemFromIni("{a}", "Mod")
     assert dynamic_load_groups(report) == {
         a: [ids["A.lua", 2], ids["Shared.lua", 1]],
         b: [ids["A.lua", 3]],
-        "": [ids["Loose.lua", 1]],
     }
+    assert ("Loose.lua", 1) not in ids
 
-    report.pop("lua_dependencies")
+    report.pop("interface_lua", None)
+    report.pop("lua_dependencies", None)
     assert dynamic_load_groups(report)[a] == [ids["A.lua", 2]]
 
 

@@ -108,6 +108,76 @@ def test_empty_default_subdirectory_does_not_scan_other_interfaces(tmp_path):
     assert report['analyzed_lua'] == [] and report['analyzed_ini'] == []
 
 
+@pytest.mark.parametrize('scope', ['default', 'subdirectory'])
+def test_directory_scans_follow_ini_scripts_and_ignore_orphans(tmp_path, scope):
+    root = tmp_path / 'client/ui/Config/Default'
+    panel = root / 'Panel'
+    panel.mkdir(parents=True)
+    public = root.parent.parent / 'Script'
+    public.mkdir()
+    prefix = 'ui/Config/Default/Panel/'
+    for name in ('Main', 'Fallback', 'Static'):
+        (panel / f'{name}.ini').write_text(f'[{name}]\n._WndType=WndFrame\n', encoding='utf-8')
+    (panel / 'Main.lua').write_text(
+        f'require("Shared")\nh:AppendItemFromIni("{prefix}Main.ini", "Main")\n', encoding='utf-8')
+    (panel / 'FallbackController.lua').write_text(
+        f'dofile("ui/Script/Shared.lua")\noh:AppendItemFromIni("{prefix}Fallback.ini", "Fallback")\n', encoding='utf-8')
+    (panel / 'ExtraMain.lua').write_text(f'h:AppendItemFromIni("{prefix}Main.ini", "Main")\n', encoding='utf-8')
+    (panel / 'CommentOnly.lua').write_text(
+        f'-- "{prefix}Fallback.ini"\nh:AppendItemFromIni("OtherFallback.ini", "Other")\n', encoding='utf-8')
+    (public / 'Shared.lua').write_text('loadfile("Leaf.lua")\nh:AppendItemFromData(items)\n', encoding='utf-8')
+    (public / 'Leaf.lua').write_text('h:AppendItemFromData(items)\n', encoding='utf-8')
+    (public / 'Unused.lua').write_text('h:AppendItemFromData(items)\nfunction broken(\n', encoding='utf-8')
+
+    report, sources = scan(root if scope == 'default' else panel)
+    shared_scripts = {'ui/Script/Shared.lua', 'ui/Script/Leaf.lua'}
+    analyzed = {prefix + 'Main.lua', prefix + 'FallbackController.lua', *shared_scripts}
+    assert set(report['entry_ini']) == {prefix + name + '.ini' for name in ('Main', 'Fallback', 'Static')}
+    assert set(report['interface_lua'][prefix + 'Main.ini']) == {prefix + 'Main.lua', *shared_scripts}
+    assert set(report['interface_lua'][prefix + 'Fallback.ini']) == {prefix + 'FallbackController.lua', *shared_scripts}
+    assert not report['interface_lua'].get(prefix + 'Static.ini')
+    assert set(report['analyzed_lua']) == analyzed
+    assert sorted(row['file'] for row in report['records']) == sorted(analyzed)
+    assert report['summary']['lua_files'] == 4 and report['summary']['indexed_lua_files'] == 7
+    assert not any(warning['path'].endswith('Unused.lua') for warning in report['warnings'])
+    assert 'OtherFallback.ini' in sources.read(prefix + 'CommentOnly.lua', check_hash=True)
+    assert 'AppendItemFromData' in sources.read('ui/Script/Unused.lua', check_hash=True)
+
+
+def test_partial_rescan_drops_dependency_after_last_ini_stops_using_it(tmp_path):
+    from ui_dependency_tool.report import dynamic_load_groups
+    root = tmp_path / 'client/ui/Config/Default'
+    root.mkdir(parents=True)
+    public = root.parent.parent / 'Script'
+    public.mkdir()
+    shared = public / 'Shared.lua'
+    call = 'h:AppendItemFromData(items)\n'
+    shared.write_text(call, encoding='utf-8')
+    for name in ('First', 'Second'):
+        (root / f'{name}.ini').write_text(f'[{name}]\n._WndType=WndFrame\n', encoding='utf-8')
+        (root / f'{name}.lua').write_text('dofile("ui/Script/Shared.lua")\n' + call, encoding='utf-8')
+
+    output = tmp_path / 'out'
+    report, _ = scan(root)
+    save_report(report, output, incremental=True)
+    shared_path = 'ui/Script/Shared.lua'
+    shared_id, = [row['id'] for row in report['records'] if row['file'] == shared_path]
+
+    (root / 'First.lua').write_text(call, encoding='utf-8')
+    refreshed, _ = scan(root / 'First.ini')
+    save_report(refreshed, output, incremental=True)
+    groups = dynamic_load_groups(refreshed)
+    assert shared_id not in groups['ui/Config/Default/First.ini']
+    assert shared_id in groups['ui/Config/Default/Second.ini']
+
+    (root / 'Second.lua').write_text(call, encoding='utf-8')
+    refreshed, _ = scan(root / 'Second.ini')
+    save_report(refreshed, output, incremental=True)
+    assert shared_path not in refreshed['analyzed_lua']
+    assert all(row['id'] != shared_id for row in refreshed['records'])
+    assert shared_path in {entry['path'] for entry in refreshed['files']}
+
+
 def test_default_like_sibling_is_rejected_and_parent_shortcuts_preserved(tmp_path):
     from ui_dependency_tool.source import Sources, default_path
     root = tmp_path / 'client/ui/Config/Default'

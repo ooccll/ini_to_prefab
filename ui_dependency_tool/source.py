@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import defaultdict, deque
 from dataclasses import dataclass
 import hashlib
 import re
@@ -94,6 +95,8 @@ class Sources:
         self.files: dict[str, dict] = {}
         self.warnings: list[dict] = []
         self.lua_files: list[str] = []
+        self.interface_lua: dict[str, list[str]] = {}
+        self.lua_dependencies: dict[str, list[str]] = {}
         self.frames: dict[str, list[Ref]] = {}
 
     def relative(self, path: Path) -> str:
@@ -128,41 +131,37 @@ class Sources:
             raise ValueError(f"源文件已变化，请重新扫描：{raw}")
         return decode(data)[0]
 
-    def load(self, progress: Callable[[str], None] = lambda _: None, cancelled=lambda: False):
+    def load(self, progress: Callable[[str], None] = lambda _: None, cancelled=lambda: False, *, select_scripts=True):
         paths = sorted(self.default.rglob("*.ini"))
         script = self.ui / "Script"
-        if self.selected_ini:
-            analyzed = set(self.interface_scripts())
-        elif self.selected_directory:
-            analyzed = set(self.script_dependencies(sorted(self.selected_directory.rglob('*.lua')), self.selected_directory))
-        else:
-            analyzed = None
-        # Index other scripts for on-demand AI reads, without analyzing their calls.
+        # Other Lua files remain available for on-demand AI reads.
         paths += sorted(self.default.rglob('*.lua'))
         if script.is_dir():
             paths += sorted(script.rglob('*.lua'))
         if not script.is_dir():
             self.warnings.append({"code": "script_directory_missing", "path": str(script)})
+        lua_sources = {}
         for i, path in enumerate(paths):
             if cancelled():
                 raise InterruptedError("扫描已取消")
-            rel = self.relative(path)
             if i % 100 == 0:
-                progress(f"读取源文件 {i + 1}/{len(paths)}：{path.name}")
+                progress(f"建立源文件索引 {i + 1}/{len(paths)}：{path.name}")
+            rel = path.relative_to(self.client).as_posix()
             try:
                 resolved = path.resolve()
                 if not (resolved.is_relative_to(self.default) or resolved.is_relative_to(script)):
                     raise ValueError("跳过指向扫描目录外的链接")
+                rel = resolved.relative_to(self.client).as_posix()
                 data = path.read_bytes()
                 text, encoding = decode(data)
                 self.files[rel.casefold()] = {"path": rel, "sha256": digest(data), "encoding": encoding}
                 if path.suffix.casefold() == ".lua":
-                    if analyzed is None or resolved in analyzed:
-                        self.lua_files.append(rel)
+                    if select_scripts:
+                        lua_sources[rel] = text
                 else:
                     ini = self.parse_ini(rel, text)
                     self.inis[rel.casefold()] = ini
-            except (OSError, UnicodeError, ValueError) as exc:
+            except (OSError, RuntimeError, UnicodeError, ValueError) as exc:
                 self.warnings.append({"code": "source_read_failed", "path": rel, "message": str(exc)})
         for ini in self.inis.values():
             for node, cfg in ini.sections.items():
@@ -176,23 +175,8 @@ class Sources:
                     if ref not in self.frames.setdefault(name, []):
                         self.frames[name].append(ref)
 
-    def interface_scripts(self):
-        """Same-name first, then literal dependencies; never scan every Lua as an entry point."""
-        selected = self.selected_ini
-        same = selected.with_suffix('.lua')
-        pending = [same] if same.is_file() else []
-        if not pending:
-            needle = selected.name.casefold()
-            for path in sorted(selected.parent.glob('*.lua')):
-                try:
-                    if needle in decode(path.read_bytes())[0].casefold():
-                        pending.append(path)
-                except (OSError, UnicodeError):
-                    continue
-        found = self.script_dependencies(pending, selected)
-        if not found:
-            self.warnings.append({'code': 'interface_lua_not_found', 'path': str(selected)})
-        return found
+        if select_scripts:
+            self._select_scripts(lua_sources, progress, cancelled)
 
     def resolve_script_dependency(self, source: Path, expression: str) -> Path | None:
         raw = expression.replace('\\', '/')
@@ -200,46 +184,117 @@ class Sources:
         candidates = [relative] if relative.is_absolute() else [base / relative for base in (source.parent, self.ui / 'Script', self.client)]
         return next((path for path in candidates if path.is_file()), None)
 
-    def script_dependencies(self, pending, origin):
+    def _select_scripts(self, lua_sources, progress, cancelled):
         from tree_sitter import Language, Parser
         import tree_sitter_lua
         from .scanner import lua_string
-        parser = Parser(Language(tree_sitter_lua.language()))
-        limit = max(128, len(pending) * 2)
-        found = []
-        while pending:
-            path = pending.pop(0).resolve()
-            if path in found or not path.is_file() or not (path.is_relative_to(self.default) or path.is_relative_to(self.ui / 'Script')):
+
+        roots = {}
+        fallback = defaultdict(dict)
+        indexed = {path.casefold(): path for path in lua_sources}
+        scope = self.selected_directory or self.default
+        for ini in self.inis.values():
+            physical = self.client / ini.path
+            if not physical.is_relative_to(scope) or (self.selected_ini and physical != self.selected_ini):
                 continue
-            if len(found) >= limit:
-                self.warnings.append({'code': 'interface_dependency_limit', 'path': str(origin)})
-                break
-            found.append(path)
-            try:
-                source = decode(path.read_bytes())[0]
-                calls, nodes = [], [parser.parse(source.encode('utf-8')).root_node]
+            same = indexed.get(ini.path[:-4].casefold() + '.lua')
+            roots[ini.path] = [same] if same else []
+            if not same:
+                fallback[ini.path.rsplit('/', 1)[0].casefold()][ini.path.casefold()] = ini.path
+
+        parser = Parser(Language(tree_sitter_lua.language()))
+        facts = {}
+
+        def inspect(path):
+            if path not in facts:
+                references, imports = set(), []
+                nodes = [parser.parse(lua_sources[path].encode('utf-8')).root_node]
                 while nodes:
                     node = nodes.pop()
-                    nodes.extend(node.named_children)
-                    name = node.child_by_field_name('name') if node.type == 'function_call' else None
-                    if name is None or name.text.decode('utf-8') not in LUA_DEPENDENCY_CALLS:
+                    if node.type == 'comment':
                         continue
-                    arguments = node.child_by_field_name('arguments')
-                    argument = arguments.named_children[0] if arguments and arguments.named_children else None
-                    value = lua_string(argument.text.decode('utf-8')) if argument is not None and argument.type == 'string' else None
-                    if value is None:
-                        self.warnings.append({'code': 'dynamic_lua_dependency', 'path': self.relative(path), 'line': node.start_point.row + 1})
+                    if node.type == 'string':
+                        value = lua_string(node.text.decode('utf-8'))
+                        if value and value.casefold().endswith('.ini'):
+                            references.add(value.replace('\\', '/').casefold())
+                        continue
+                    nodes.extend(reversed(node.named_children))
+                    name = node.child_by_field_name('name') if node.type == 'function_call' else None
+                    if name is not None and name.text.decode('utf-8') in LUA_DEPENDENCY_CALLS:
+                        args = node.child_by_field_name('arguments')
+                        argument = next((child for child in args.named_children if child.type != 'comment'), None) if args else None
+                        value = lua_string(argument.text.decode('utf-8')) if argument is not None and argument.type == 'string' else None
+                        imports.append((value, node.start_point.row + 1))
+                facts[path] = references, imports
+            return facts[path]
+
+        # First narrow fallback candidates by filename, then require a matching Lua string literal.
+        needles = {parent: re.compile('|'.join(re.escape(path.rsplit('/', 1)[1]) for path in inis))
+                   for parent, inis in fallback.items()}
+        for path, text in lua_sources.items():
+            if cancelled():
+                raise InterruptedError("扫描已取消")
+            parent = path.rsplit('/', 1)[0].casefold()
+            if parent not in needles or not needles[parent].search(text.casefold()):
+                continue
+            references, _ = inspect(path)
+            matches = set()
+            for reference in references:
+                key = parent + '/' + reference if '/' not in reference else self.canonical(reference).casefold()
+                if key in fallback[parent]:
+                    matches.add(fallback[parent][key])
+            for ini in matches:
+                roots[ini].append(path)
+
+        direct = {}
+
+        def dependencies(path):
+            if path not in direct:
+                targets = set()
+                _, imports = inspect(path)
+                for literal, line in imports:
+                    if literal is None:
+                        self.warnings.append({'code': 'dynamic_lua_dependency', 'path': path, 'line': line})
+                        continue
+                    try:
+                        target = self.resolve_script_dependency(self.client / path, literal)
+                        known = indexed.get(self.relative(target).casefold()) if target is not None else None
+                    except (OSError, RuntimeError, ValueError):
+                        known = None
+                    if known:
+                        targets.add(known)
                     else:
-                        calls.append(value)
-                for dependency in calls:
-                    target = self.resolve_script_dependency(path, dependency)
-                    if target:
-                        pending.append(target)
-                    else:
-                        self.warnings.append({'code': 'literal_lua_dependency_missing', 'path': self.relative(path), 'expression': dependency})
-            except (OSError, UnicodeError) as exc:
-                self.warnings.append({'code': 'source_read_failed', 'path': str(path), 'message': str(exc)})
-        return found
+                        self.warnings.append({'code': 'literal_lua_dependency_missing', 'path': path, 'expression': literal})
+                direct[path] = sorted(targets, key=str.casefold)
+            return direct[path]
+
+        scanned = set()
+        for i, (ini, entry) in enumerate(roots.items(), 1):
+            if cancelled():
+                raise InterruptedError("扫描已取消")
+            if i == 1 or i % 100 == 0:
+                progress(f"定位 INI 对应脚本 {i}/{len(roots)}：{Path(ini).name}")
+            pending = deque(entry)
+            found = set()
+            limit = max(128, len(entry) * 2)
+            while pending:
+                if cancelled():
+                    raise InterruptedError("扫描已取消")
+                path = pending.popleft()
+                if path in found:
+                    continue
+                if len(found) >= limit:
+                    self.warnings.append({'code': 'interface_dependency_limit', 'path': ini})
+                    break
+                found.add(path)
+                pending.extend(dependencies(path))
+            self.interface_lua[ini] = sorted(found, key=str.casefold)
+            scanned.update(found)
+        self.lua_files = sorted(scanned, key=str.casefold)
+        self.lua_dependencies = {path: [target for target in direct[path] if target in scanned]
+                                 for path in self.lua_files if any(target in scanned for target in direct[path])}
+        if self.selected_ini and not scanned:
+            self.warnings.append({'code': 'interface_lua_not_found', 'path': str(self.selected_ini)})
 
     def parse_ini(self, path: str, text: str) -> Ini:
         sections, lines, keys = {}, {}, {}

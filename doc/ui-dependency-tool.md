@@ -15,9 +15,9 @@
 
 「保存／导出结果」可另选输出目录；禁止把结果写入客户端 `ui` 源目录。「打开已有结果」可继续处理旧扫描。AI 分析和回填会校验所选记录的源文件，源文件变化时先重扫对应 INI 或目录。
 
-单界面模式先找同目录同名 Lua，不存在时按 INI 文件名定向找脚本，然后沿语法树中的字面量 `require/dofile/loadfile` 查依赖。不会把注释中的依赖当成代码，也不会分析整个目录的其他 Lua 入口。INI/Lua 仍会建立全目录索引用于跨文件定位和 AI 按需读取公共模块；实际参与界面分析的文件数与索引数量分别记录在 `ini_files/lua_files`、`indexed_ini_files/indexed_lua_files`。直接引用的 INI 子树中的嵌套 `RefPath/RefNode` 也会纳入检测；未显式引用的全局公共模块仍需 AI 按需追踪。
+单文件、子目录和整个 Default 扫描都以所选 INI 为入口。每份 INI 优先匹配同目录同名 Lua，缺少同名脚本时，查找同目录内含有该 INI 文件名或路径字面量的 Lua。随后沿语法树中的字面量 `require/dofile/loadfile` 追踪脚本依赖，共用脚本只检测一次。未关联的 Lua 只进入源码索引，供 AI 按需读取。实际检测文件数与索引数量分别记录在 `ini_files/lua_files`、`indexed_ini_files/indexed_lua_files`。
 
-选择 `Default/ChatPanel` 等子目录时，只把所选目录及其后代的 INI/Lua 作为检测入口，并沿明确的 INI 引用和字面量 Lua 依赖继续查询。仍使用真正的 Default 根和同客户端 `ui/Script` 建立索引，跨目录公共模板不会因此报不存在。报告记录 `scan_mode=subdirectory` 和 `selected_directory`；打开旧结果、继续 AI 分析或再次检测时保留原子目录范围。
+选择 `Default/ChatPanel` 等子目录时，遍历该目录及其后代的 INI。直接引用的 INI 子树中的嵌套 `RefPath/RefNode` 也会纳入检测。整个 Default 和同客户端 `ui/Script` 的索引可用于查找跨目录模板和脚本依赖。报告记录 `scan_mode=subdirectory` 和 `selected_directory`；打开旧结果、继续 AI 分析或再次检测时保留原子目录范围。
 
 ## 与 INI 转 Prefab 配合
 
@@ -55,7 +55,7 @@ python -m ini_to_prefab.cli auto --ini G:/HD/sword3-products/client/ui/Config/De
 
 AI 分析用户选中的任务，通过 `read_source`、`search_source`、`ini_node` 查询本次索引中的源文件。源代码作为数据处理。分析进程禁用继承的 MCP 扩展和 shell 等能力，使用只读模式。模型不兼容或返回其他模型时明确报错，不自动换模型。需要本机 Codex 支持 app-server 的实验性 dynamicTools，协议不兼容时可使用外部任务包。
 
-目录扫描按宿主 INI 归组。宿主缺少证据时，按同目录同名 Lua 及其字面量脚本依赖纳入候选；其他调用可从「归属待确认的脚本」进入分析。单 INI 扫描下，该界面可分析本次扫描发现的全部 Lua 调用。旧报告可直接打开，重新扫描后会记录字面量脚本依赖。
+目录扫描优先按有证据的宿主 INI 归组，宿主待定位时按 INI 对应的 Lua 及脚本依赖归组。单 INI 扫描下，该界面可分析本次扫描发现的全部 Lua 调用。旧报告可直接打开，旧版广扫产生的「归属待确认的脚本」记录随对应范围重扫更新。
 
 AI 输出校验扫描 ID、任务 ID、INI／分节存在性、证据文件、准确调用行号及文件哈希。校验通过只表示这些事实成立，**不证明 AI 解释在语义上正确**。AI 结果单独保存为待复核建议，不覆盖静态状态和原始证据。换模型或重试会追加记录。内置分析要求整批任务集合完整后才回填。
 
@@ -79,7 +79,7 @@ AI 输出校验扫描 ID、任务 ID、INI／分节存在性、证据文件、�
 
 界面默认将同一客户端的累计报告保存在固定的 `ui_dependency_tool/output/` 目录，下次启动时直接读取其中的 `scan.json`。重新扫描子目录会清理该范围内已删除文件的旧记录。重新分析的调用仍有相同源证据时，会带入已有 AI 分析。首次升级可从固定的旧报告继续累积；固定文件尚未生成时，会读取最近一个可读取的旧日期目录报告。
 
-- `scan.json`：完整快照、文件哈希、入口、静态关系、字面量脚本依赖、其他上下文、AI 记录、告警。
+- `scan.json`：完整快照、文件哈希、INI 入口及对应脚本、静态关系、字面量脚本依赖、其他上下文、AI 记录、告警。
 - `conversion-manifest.json`：供转换器消费的分界面模板清单、稳定文件名、来源证据和源文件快照。
 - `relations.csv`：Excel 可读的 UTF-8 BOM 静态关系表；同一入口多条关系分行保存。
 - `unresolved.json`：未解析入口。
@@ -112,7 +112,7 @@ python -m pytest ui_dependency_tool/tests -q -p no:cacheprovider
 ## 本次验证
 
 - 13 项回归测试通过，涵盖别名、闭包变化／遮蔽、模板缓存、函数传参、注释／长字符串、插入接口参数、同名脚本误判、重设父节点、自引用 Lua 表、显式 self 调用、AI 校验及源文件变化。
-- 对 `G:/HD/sword3-products/client/ui/Config/Default` 及 `ui/Script` 完成全量扫描，索引 1893 个 INI、1793 个 Lua，保留 2489 个加载／引用／缓存入口；输出中包含重复键、语法错误及分析上限告警。
+- 使用新版 EXE 扫描 `G:/HD/sword3-products/client/ui/Config/Default`，以 1893 份 INI 为入口，在 1793 份已索引 Lua 中检测了 1395 份关联脚本，得到 2333 条加载、引用或缓存记录。用旧报告副本验证了全量重扫后归属待确认的记录数为 0。
 - 本机 Codex 模型发现成功；通过一个隔离样例实际完成源文件工具读取、结构化分析及回填。
 - 界面表格、筛选、多选、详情与模型选择已检查；独立 EXE 的扫描和 JSON／CSV 输出已验证。
 - 1.1 增加单界面检测、字面量脚本依赖及嵌套声明引用；已用真实 `AddFriendPanel.ini`、`ActionBarBind.ini` 生成主预制与 Widget。回归覆盖去重、跨 INI 子树导出、AI 显式选择、源文件变化、META 保留和整包回滚。

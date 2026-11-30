@@ -22,9 +22,11 @@ def scan_entries(report):
 
 
 def explicit_scripts(report):
+    if "interface_lua" in report:
+        return report["interface_lua"]
     if report.get("selected_ini"):
         return {report["selected_ini"]: report.get("analyzed_lua", [])}
-    return report.get("interface_lua", {})
+    return {}
 
 
 def interface_scripts(report):
@@ -37,7 +39,10 @@ def interface_scripts(report):
     result = {}
     for ini in scan_entries(report):
         key = path_key(ini)
-        pending = [key[:-4] + ".lua", *explicit.get(key, [])]
+        if key in explicit:
+            result[ini] = [scripts[path_key(path)] for path in explicit[key] if path_key(path) in scripts]
+            continue
+        pending = [key[:-4] + ".lua"]
         visited = set()
         while pending:
             path = path_key(pending.pop())
@@ -112,8 +117,15 @@ def merge_scans(previous, current):
             return key in selected_files
         return not directory or key.startswith(selected_directory)
 
+    old_associations = interface_scripts(previous) if previous and (ini or directory) else {}
+    preserved = {path_key(path) for owner, scripts in old_associations.items() if not in_scope(owner) for path in scripts}
+    retired = {path_key(path) for owner, scripts in old_associations.items() if in_scope(owner) for path in scripts} - preserved
+
     def refreshed(path):
-        return in_scope(path) or source_key(path) in current_lua
+        key = source_key(path)
+        if key in current_lua or key in retired:
+            return True
+        return in_scope(path) and (key not in preserved or key not in current_index)
 
     records = {ident: row for ident, row in old_records.items() if not refreshed(row["file"])}
     for row in current["records"]:
@@ -140,8 +152,8 @@ def merge_scans(previous, current):
                                current.get("analyzed_ini", scan_entries(current)), in_scope)
     dependencies = {path: targets for path, targets in previous.get("lua_dependencies", {}).items() if not refreshed(path)}
     dependencies.update(current.get("lua_dependencies", {}))
-    associations = {path: scripts for path, scripts in explicit_scripts(previous).items() if not in_scope(path)}
-    associations.update(explicit_scripts(current))
+    associations = {path: scripts for path, scripts in old_associations.items() if not in_scope(path)}
+    associations.update(interface_scripts(current))
     entry_inputs = {path: hashes for path, hashes in snapshot_entries(previous, old_index).items() if not in_scope(path)} if previous else {}
     entry_inputs.update(snapshot_entries(current, current_index))
     warnings = [warning for warning in previous.get("warnings", [])

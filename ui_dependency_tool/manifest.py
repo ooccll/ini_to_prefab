@@ -40,7 +40,7 @@ def build_manifest(report):
             interface = interfaces[path] = _new_interface()
             _add_inputs(interface, entry_inputs.get(path.casefold(), {}), files)
     else:
-        entries = {p.casefold() for p in report.get('entry_ini', [])} if report.get('scan_mode') == 'subdirectory' else None
+        entries = {p.casefold() for p in report['entry_ini']} if 'entry_ini' in report else None
         for entry in report['files']:
             if (entry['path'].lower().endswith('.ini') and (not selected or entry['path'].casefold() == selected.casefold())
                     and (entries is None or entry['path'].casefold() in entries)):
@@ -48,17 +48,20 @@ def build_manifest(report):
                 interface['inputs'][entry['path']] = entry['sha256']
 
     script_owners = {}
-    if incremental:
-        for ini, paths in report.get('interface_lua', {}).items():
-            for path in paths:
-                script_owners.setdefault(path.casefold(), []).append(ini)
+    for ini, paths in report.get('interface_lua', {}).items():
+        for path in paths:
+            key = path.casefold()
+            script_owners.setdefault(key, []).append(ini)
+            if not incremental and ini in interfaces and key in files:
+                interfaces[ini]['inputs'][path] = files[key]['sha256']
 
     for record in report['records']:
         source_path = record['file']
         is_lua = source_path.lower().endswith('.lua')
         associated = files.get((source_path[:-4] + '.ini').casefold()) if is_lua else files.get(source_path.casefold())
-        candidate = selected or (associated['path'] if associated else None)
-        candidates = tuple(dict.fromkeys([candidate, *script_owners.get(source_path.casefold(), ())]))
+        candidates = script_owners.get(source_path.casefold()) if is_lua else None
+        if not candidates:
+            candidates = [selected or (associated['path'] if associated else None)]
         snapshot = record.get('input_hashes', {})
         if record['status'] == 'unresolved':
             for candidate in candidates:
@@ -83,7 +86,7 @@ def build_manifest(report):
                 target, node = relation.get('target_ini', ''), relation.get('target_node', '')
                 if not owner and selected:
                     owner = selected
-                if not owner and not incremental and is_lua and associated:
+                if not owner and 'interface_lua' not in report and not incremental and is_lua and associated:
                     owner = associated['path']
                 owners = (owner,) if owner else tuple(path for path in candidates if is_lua and path in interfaces)
                 if selected and any(path.casefold() != selected.casefold() for path in owners):

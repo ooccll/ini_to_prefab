@@ -183,7 +183,7 @@ def sources_for(report, ids=None, *, inis=()):
     selected = report.get('selected_ini') or report.get('selected_directory')
     path = Path(report['ui_root']).parent / selected if selected else report['default_root']
     sources = Sources(path)
-    sources.load()
+    sources.load(select_scripts=False)
     if report.get("scan_mode") == "incremental" or ids is not None or inis:
         index = file_index(report)
         entry_inputs = snapshot_entries(report, index) if inis else {}
