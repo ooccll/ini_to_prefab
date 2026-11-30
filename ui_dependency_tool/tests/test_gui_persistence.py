@@ -173,6 +173,42 @@ def test_choose_multiple_inis_analyzes_their_dynamic_loads_across_batches(tmp_pa
         assert {r["id"]: r["status"] for r in stored if r.get("ai_reviews")} == static
 
 
+def test_analysis_button_submits_only_selected_unresolved_rows(tmp_path, source_ini, open_app, monkeypatch):
+    source_ini.with_suffix(".lua").write_text(
+        'local INI = "ui/Config/Default/Panel/Panel.ini"\n'
+        'local panel = Station.Lookup("Panel")\n'
+        'panel:AppendItemFromIni(INI, "Template")\n'
+        'unknown:AppendItemFromIni(INI, "Template")\n'
+        'another:AppendItemFromIni(INI, "Template")\n',
+        encoding="utf-8",
+    )
+    calls = []
+
+    def mock_analyze(_exe, _model, _effort, report, _sources, ids, *_args, interface_ini, interface_context):
+        calls.append((interface_ini, list(ids), interface_context))
+        return {"scan_id": report["scan_id"], "results": [
+            {"id": ident, "status": "unresolved", "explanation": "Selected for review", "relations": []}
+            for ident in ids
+        ]}
+
+    monkeypatch.setattr(gui, "analyze_batch", mock_analyze)
+    with open_app() as app:
+        app.path.set(str(source_ini))
+        app.scan()
+        resolved, selected, unselected = app.report["records"]
+        assert [row["status"] for row in (resolved, selected, unselected)] == [
+            "resolved", "unresolved", "unresolved"
+        ]
+        app.table.selection_set((resolved["id"], selected["id"]))
+        button = next(button for button in app.buttons if button.cget("text") == "AI 分析选中项")
+        button.invoke()
+
+        assert calls == [(None, [selected["id"]], {})]
+        assert app.table.set(selected["id"], "status") == "AI 待复核"
+        stored = read_json(tmp_path / "output/scan.json")["records"]
+        assert [row["id"] for row in stored if row.get("ai_reviews")] == [selected["id"]]
+
+
 def test_startup_migrates_newest_valid_timestamped_report(tmp_path, source_ini, open_app):
     output = tmp_path / "output"
     first, _ = scan(source_ini)

@@ -109,10 +109,13 @@ class App:
         ttk.Label(second, text="推理强度").pack(side="left")
         self.effort_box = ttk.Combobox(second, textvariable=self.effort, state="readonly", values=["默认"], width=10)
         self.effort_box.pack(side="left", padx=8)
-        self.button(second, "按 INI 分析", self.analyze, side="left", padx=3)
-        self.button(second, "导出 AI 任务包", self.export_tasks, side="left", padx=3)
-        self.button(second, "导入 AI 结果", self.import_ai, side="left", padx=3)
-        ttk.Label(ai, text="可选择多个 INI，分析所选界面的全部动态加载，每批最多 5 条。AI 建议附来源证据。").pack(anchor="w", pady=(7, 0))
+        actions = ttk.Frame(ai)
+        actions.pack(fill="x", pady=(7, 0))
+        self.button(actions, "AI 分析选中项", self.analyze_selected, side="left", padx=3)
+        self.button(actions, "按 INI 分析", self.analyze, side="left", padx=3)
+        self.button(actions, "导出 AI 任务包", self.export_tasks, side="left", padx=3)
+        self.button(actions, "导入 AI 结果", self.import_ai, side="left", padx=3)
+        ttk.Label(actions, text="可选中未解析行或多个 INI，每批最多 5 条。", wraplength=280).pack(side="left", padx=8)
         toolbar = ttk.Frame(main)
         toolbar.pack(fill="x", pady=(0, 8))
         ttk.Label(toolbar, text="显示").pack(side="left")
@@ -343,6 +346,13 @@ class App:
         self.effort_box.configure(values=["默认"] + (model["efforts"] if model else []))
         self.effort.set("默认")
 
+    def analyze_selected(self):
+        ids = self.chosen()
+        if not ids:
+            messagebox.showinfo("选择未解析项", "请先选中表格中需要 AI 分析的未解析项。", parent=self.root)
+            return
+        self.run_analysis({None: ids})
+
     def analyze(self):
         groups = dynamic_load_groups(self.report) if self.report else {}
         if not groups:
@@ -429,6 +439,10 @@ class App:
         return window
 
     def analyze_inis(self, groups):
+        self.run_analysis(groups)
+
+    def run_analysis(self, groups):
+        # None is the table selection. An empty string is a group of Lua calls with no known INI.
         executable = self.exe.get()
         model = self.selected_model()
         model_id = model["id"] if model else ""
@@ -445,18 +459,19 @@ class App:
             batches.extend((ini, unique[index:index + 5]) for index in range(0, len(unique), 5))
 
         def operation(progress):
-            sources = sources_for(report, ids=seen, inis=groups)
+            sources = sources_for(report, ids=seen, inis=[ini for ini in groups if ini])
             run = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             for index, (ini, batch) in enumerate(batches, 1):
                 if self.cancel.is_set():
                     raise InterruptedError("AI 分析已取消，已完成的批次保留在结果中")
-                progress(f"{analysis_ini_label(ini)} · AI 批次 {index}/{len(batches)}")
+                label = "选中项" if ini is None else analysis_ini_label(ini)
+                progress(f"{label} · AI 批次 {index}/{len(batches)}")
                 context = {ident: scopes[ident] for ident in batch if len(scopes[ident]) > 1}
                 response = analyze_batch(executable, model_id, effort, report, sources, batch, home_dir(),
                                          progress, self.cancel.is_set, interface_ini=ini, interface_context=context)
                 write_json(output / f"ai-response-{run}-{index}.json", response)
                 provider = response.get("provider_metadata", {}).get("model") or model_id or "Codex CLI 默认模型"
-                save_ai_response(report, sources, response, output, provider, set(batch), dynamic_only=True,
+                save_ai_response(report, sources, response, output, provider, set(batch), dynamic_only=ini is not None,
                                  protect_snapshot=output == self.default_output.resolve())
             return len(seen)
         self.launch(operation, lambda count: (self.populate(), self.status.set(f"AI 已处理 {count} 条，建议待复核")))
