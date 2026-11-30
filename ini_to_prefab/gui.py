@@ -25,6 +25,8 @@ class App(tk.Tk):
         self.ini = tk.StringVar(value=saved['ini'])
         self.output = tk.StringVar(value=saved['prefab_root'])
         self.atlas = tk.StringVar(value=saved['atlas_output_root'])
+        self.dependency_report = tk.StringVar(value=saved['dependency_report'])
+        self.include_ai_widgets = tk.BooleanVar(value=False)
         # 保留原层级目前是工具的固定策略，不允许 GUI 配置覆盖。
         self.preserve = tk.BooleanVar(value=True)
         self.generate_prefab_meta = tk.BooleanVar(value=False)
@@ -42,7 +44,8 @@ class App(tk.Tk):
         root = ttk.Frame(self, padding=12)
         root.pack(fill='both', expand=True)
         fields = [('源 INI', self.ini, 'file'), ('Prefab 输出目录', self.output, 'dir'),
-                  ('图集输出目录', self.atlas, 'dir')]
+                  ('图集输出目录', self.atlas, 'dir'),
+                  ('动态模板检测结果（可选）', self.dependency_report, 'json')]
         for row, (label, var, kind) in enumerate(fields):
             ttk.Label(root, text=label, width=27).grid(row=row, column=0, sticky='w', pady=5)
             entry = ttk.Entry(root, textvariable=var)
@@ -56,26 +59,30 @@ class App(tk.Tk):
         self.preserve_widget.grid(row=actions_row, column=0, sticky='w')
         ttk.Checkbutton(root, text='生成meta', variable=self.generate_prefab_meta).grid(
             row=actions_row, column=1, sticky='w')
+        ttk.Checkbutton(root, text='包含已自行复核的 AI 模板建议', variable=self.include_ai_widgets).grid(
+            row=actions_row + 1, column=0, columnspan=3, sticky='w')
         self.run_button = ttk.Button(root, text='一键转换', command=self._run)
         self.run_button.grid(row=actions_row, column=2, pady=10)
         self.progress = ttk.Progressbar(root, mode='indeterminate')
-        self.progress.grid(row=actions_row + 1, column=0, columnspan=3, sticky='ew')
+        self.progress.grid(row=actions_row + 2, column=0, columnspan=3, sticky='ew')
         self.log = tk.Text(root, height=23, wrap='word')
-        self.log.grid(row=actions_row + 2, column=0, columnspan=3, sticky='nsew', pady=8)
-        root.rowconfigure(actions_row + 2, weight=1)
+        self.log.grid(row=actions_row + 3, column=0, columnspan=3, sticky='nsew', pady=8)
+        root.rowconfigure(actions_row + 3, weight=1)
         self.open_button = ttk.Button(root, text='打开报告目录', command=self._open, state='disabled')
-        self.open_button.grid(row=actions_row + 3, column=2)
+        self.open_button.grid(row=actions_row + 4, column=2)
         self.prefab_button = ttk.Button(root, text='打开 Prefab 目录', command=self._open_prefab, state='disabled')
-        self.prefab_button.grid(row=actions_row + 3, column=1, sticky='e')
-        ttk.Label(root, text='成功清理临时文件；失败保留现场。').grid(row=actions_row + 3, column=0, sticky='w')
+        self.prefab_button.grid(row=actions_row + 4, column=1, sticky='e')
+        ttk.Label(root, text='动态预制存入 INI 同名子目录。').grid(row=actions_row + 4, column=0, sticky='w')
         self.repair_button = ttk.Button(root, text='检查/修复资源引用', command=self._repair)
-        self.repair_button.grid(row=actions_row + 4, column=0, sticky='w', pady=8)
-        ttk.Label(root, text='Cocos 完成导入后，可检查当前 INI 对应的 Prefab。').grid(row=actions_row + 4, column=1, columnspan=2, sticky='w')
-        ttk.Label(root, textvariable=self.generation_time).grid(row=actions_row + 5, column=0, columnspan=3, sticky='w')
+        self.repair_button.grid(row=actions_row + 5, column=0, sticky='w', pady=8)
+        ttk.Label(root, text='Cocos 完成导入后，可检查当前 INI 对应的 Prefab。').grid(row=actions_row + 5, column=1, columnspan=2, sticky='w')
+        ttk.Label(root, textvariable=self.generation_time).grid(row=actions_row + 6, column=0, columnspan=3, sticky='w')
 
     def _browse(self, var, kind):
         if kind == 'dir':
             value = filedialog.askdirectory()
+        elif kind == 'json':
+            value = filedialog.askopenfilename(filetypes=[('节点依赖检测结果', '*.json')])
         else:
             value = filedialog.askopenfilename(filetypes=[('INI', '*.ini')])
         if value:
@@ -98,6 +105,9 @@ class App(tk.Tk):
                       preserve_hierarchy=True,
                       generate_prefab_meta=self.generate_prefab_meta.get(),
                       progress=lambda message: self.events.put(('log', message)))
+        if self.dependency_report.get().strip():
+            kwargs.update(dependency_report=Path(self.dependency_report.get().strip()),
+                          include_ai_widgets=self.include_ai_widgets.get())
         self.running = True
         started = time.perf_counter()
         self.generation_time.set('生成耗时：生成中…')
@@ -124,7 +134,8 @@ class App(tk.Tk):
         if not self.ini.get().strip() or not self.output.get().strip():
             messagebox.showerror('缺少路径', '请选择源 INI 并填写 Prefab 输出目录。')
             return
-        prefab = Path(self.output.get().strip()) / (Path(self.ini.get().strip()).stem + '.prefab')
+        stem = Path(self.ini.get().strip()).stem
+        prefab = Path(self.output.get().strip()) / (stem if self.dependency_report.get().strip() else '') / (stem + '.prefab')
         self._save_settings()
         self.running = True
         self.run_button.configure(state='disabled')
@@ -185,6 +196,9 @@ class App(tk.Tk):
                             if payload.report.get('cleanup') == 'failed':
                                 self.log.insert('end', '临时清理失败：' + payload.report.get('cleanupError', '') + '\n')
                             self.log.insert('end', f"\nPrefab：{payload.prefab_path}\n自动简化操作：{review.get('selected', 0)}；保留项：{review.get('retained', 0)}\n静态转换已完成，转换告警和运行时待确认项见报告。\n")
+                            if payload.report.get('widgetManifest'):
+                                info = payload.report['widgetManifest']
+                                self.log.insert('end', f"动态 Widget：{len(payload.report.get('widgets', []))} 个；未解析入口：{len(info['pending'])} 个；未采用 AI 建议：{info['excludedAi']} 个。\n")
                         else:
                             self.log.insert('end', '转换失败：' + payload.report.get('error', '') + '\n现场：' + payload.report.get('workDirectory', '') + '\n')
                     if duration_text:
@@ -200,6 +214,7 @@ class App(tk.Tk):
         try:
             save_settings(self.settings_file, {'ini': self.ini.get(), 'prefab_root': self.output.get(),
                 'atlas_output_root': self.atlas.get(),
+                'dependency_report': self.dependency_report.get(),
                 'preserve_hierarchy': True})
         except OSError as exc:
             if hasattr(self, 'log'): self.log.insert('end', '路径配置保存失败：' + str(exc) + '\n')

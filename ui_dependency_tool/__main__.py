@@ -12,7 +12,7 @@ def main():
             stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="独立的 INI/Lua 节点加载关系采集工具；无参数启动中文界面")
     commands = parser.add_subparsers(dest="command")
-    collect = commands.add_parser("scan", help="只读扫描 Default 及同客户端 ui/Script")
+    collect = commands.add_parser("scan", help="只读检测单个 INI，或扫描整个 Default 目录")
     collect.add_argument("path")
     collect.add_argument("--out", required=True)
     export = commands.add_parser("export-tasks", help="导出未解析项 AI 任务包")

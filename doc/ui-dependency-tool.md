@@ -6,13 +6,43 @@
 
 双击 `ui_dependency_tool/dist/UIDependencyTool.exe` 或 `ui_dependency_tool/start.cmd`。
 
-1. 选择 `ui\Config\Default`。也接受其所属的 `ui`、客户端目录或包含 `client/ui/Config/Default` 的工程目录。扫描仅覆盖该 `Default` 的 INI/Lua 和同客户端 `ui/Script` 的 Lua。
+1. 点击「选择单个 INI」只检测一个界面，或「选择目录」检测整个 `ui\Config\Default`。目录模式也接受其所属的 `ui`、客户端目录或包含 `client/ui/Config/Default` 的工程目录。
 2. 点击「开始扫描」。完成后自动保存结果，搜索框支持 INI、分节、接口和表达式；回车或点击「筛选」。可按未解析、AI 待复核、INI 声明引用、模板缓存筛选。
 3. 选中一行查看原始调用、变量表达式、宿主／模板关系、未解析原因、证据行号。Ctrl+A 选中当前筛选结果。
 4. 需要 AI 时，先「读取可用模型」，选择模型和该模型支持的推理强度，再选中未解析项，点击「AI 分析选中项」。每批最多 5 条，逐批保存；可取消，已完成批次保留。
 5. 也可「导出 AI 任务包」：选中行时导出所选未解析项，没有选中行时导出当前筛选范围的未解析项。将任务包交给能读取本机源文件的 AI，完成后用「导入 AI 结果」导入 `response.json`。
 
 「保存／导出结果」可另选输出目录；禁止把结果写入客户端 `ui` 源目录。「打开已有结果」可继续处理旧扫描；AI 分析或导入前会校验文件清单及哈希，变化后需重新扫描。
+
+单界面模式先找同目录同名 Lua，不存在时按 INI 文件名定向找脚本，然后沿语法树中的字面量 `require/dofile/loadfile` 查依赖。不会把注释中的依赖当成代码，也不会分析整个目录的其他 Lua 入口。INI/Lua 仍会建立全目录索引用于跨文件定位和 AI 按需读取公共模块；实际参与界面分析的文件数与索引数量分别记录在 `ini_files/lua_files`、`indexed_ini_files/indexed_lua_files`。直接引用的 INI 子树中的嵌套 `RefPath/RefNode` 也会纳入检测；未显式引用的全局公共模块仍需 AI 按需追踪。
+
+## 与 INI 转 Prefab 配合
+
+扫描结果自动增加 `conversion-manifest.json`。在本项目转换界面的「动态模板检测结果（可选）」中选择它或完整的 `scan.json`，再执行一键转换，即可生成主界面及模板 Widget。
+
+```text
+<Prefab 输出目录>/ActionBarBind/
+  ActionBarBind.prefab
+  WidgetCheckBox_Kungfu1_adbec4ba70.prefab
+  WidgetCheckBox_State1_692cc8efe9.prefab
+  WidgetHandle_TypeMode_7f7373c080.prefab
+  ActionBarBind.widgets.json
+```
+
+每个 Widget 只导出目标分节及其后代，根节点名称与文件名相同，不附加 Panel 外壳。主预制继续使用现有转换规则。模板根的位置由实例控制；后代相对布局、组件和图片字体映射沿用原转换链路。只使用目标已有组件，不增加适配脚本或额外游戏运行时库。
+
+以「源 INI + 模板分节」去重，多个调用和实例名不会生成重复文件。稳定后缀区分不同 INI 的同名模板，并保持重复转换的资产身份。明确位于已引用子树中的嵌套模板也会继续导出。检测到的模板目标已知、但宿主仍未知时，可以导出模板资源；挂载疑问仍保留在清单和转换报告中，不能据此认定挂载关系已解析。目录模式同名 Lua 只作为界面候选关联，不能作为宿主已证明的依据。
+
+AI 建议模板默认不参与转换，需显式勾选「包含已自行复核的 AI 模板建议」。主界面、Widget 和资源共用一次资源准备与发布事务；源快照变化、任何 Widget 生成失败或最终校验失败都会停止整包发布。生成 META 时复用已有主预制及 Widget 的 UUID。不选择检测结果时保持原来的单预制输出方式。
+
+同目录的 `<INI名>.widgets.json` 保存模板源文件／分节到 Widget 文件名的对应关系、调用证据和未解析入口。这里只生成可实例化资源，不执行 Lua，不自动移植循环、条件或动态加载逻辑。静态原树继续保留，不自动删除旧模板分支或之前输出的其他文件。输出目录已经属于另一份同名 INI 时停止，避免覆盖其他界面包。
+
+```powershell
+python ui_dependency_tool/run.py scan G:/HD/sword3-products/client/ui/Config/Default/ActionBarBind.ini --out ui_dependency_tool/output/ActionBarBind
+python -m ini_to_prefab.cli auto --ini G:/HD/sword3-products/client/ui/Config/Default/ActionBarBind.ini --dependency-report ui_dependency_tool/output/ActionBarBind/conversion-manifest.json
+```
+
+`--include-ai-widgets` 显式采用自行复核的 AI 模板建议。低层 `plan/run/convert` 仍针对单份预制；整包 Widget 导出使用 GUI 一键转换或 `cli auto`。
 
 ## AI 接入
 
@@ -45,6 +75,7 @@ AI 输出校验扫描 ID、任务 ID、INI／分节存在性、证据文件、�
 默认保存在 `ui_dependency_tool/output/年月日-时分秒/`：
 
 - `scan.json`：完整快照、文件哈希、入口、静态关系、其他上下文、AI 记录、告警。
+- `conversion-manifest.json`：供转换器消费的分界面模板清单、稳定文件名、来源证据和源文件快照。
 - `relations.csv`：Excel 可读的 UTF-8 BOM 静态关系表；同一入口多条关系分行保存。
 - `unresolved.json`：未解析入口。
 - `ai-reviews.json`：独立保存的 AI 分析与证据。
@@ -79,3 +110,4 @@ python -m pytest ui_dependency_tool/tests -q -p no:cacheprovider
 - 对 `G:/HD/sword3-products/client/ui/Config/Default` 及 `ui/Script` 完成全量扫描，索引 1893 个 INI、1793 个 Lua，保留 2489 个加载／引用／缓存入口；输出中包含重复键、语法错误及分析上限告警。
 - 本机 Codex 模型发现成功；通过一个隔离样例实际完成源文件工具读取、结构化分析及回填。
 - 界面表格、筛选、多选、详情与模型选择已检查；独立 EXE 的扫描和 JSON／CSV 输出已验证。
+- 1.1 增加单界面检测、字面量脚本依赖及嵌套声明引用；已用真实 `AddFriendPanel.ini`、`ActionBarBind.ini` 生成主预制与 Widget。回归覆盖去重、跨 INI 子树导出、AI 显式选择、源文件变化、META 保留和整包回滚。

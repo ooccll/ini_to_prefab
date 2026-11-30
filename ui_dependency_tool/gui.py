@@ -52,7 +52,7 @@ class App:
         self.effort = tk.StringVar(value="默认")
         self.search = tk.StringVar()
         self.filter = tk.StringVar(value="全部")
-        self.status = tk.StringVar(value="选择 ui\\Config\\Default 所在目录，然后开始扫描。")
+        self.status = tk.StringVar(value="选择单个 INI 界面或 ui\\Config\\Default 目录，然后开始扫描。")
         self.counts = tk.StringVar(value="静态扫描不调用 AI；AI 分析由你单独启动。")
         self.buttons = []
         self.build()
@@ -76,6 +76,7 @@ class App:
         source.pack(fill="x")
         ttk.Entry(source, textvariable=self.path).pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.button(source, "选择目录", self.browse, side="left", padx=3)
+        self.button(source, "选择单个 INI", self.browse_ini, side="left", padx=3)
         self.button(source, "开始扫描", self.scan, side="left", padx=3)
         self.button(source, "打开已有结果", self.open_report, side="left", padx=3)
         ai = ttk.LabelFrame(main, text="2. 可选 AI 分析 · 复用本机 Codex 登录配置", padding=8)
@@ -200,6 +201,11 @@ class App:
         if path:
             self.path.set(path)
 
+    def browse_ini(self):
+        path = filedialog.askopenfilename(title='选择要检测的 INI 界面', filetypes=[('INI 界面', '*.ini')])
+        if path:
+            self.path.set(path)
+
     def browse_exe(self):
         path = filedialog.askopenfilename(title="选择 codex.exe", filetypes=[("Codex", "*.exe"), ("所有文件", "*")])
         if path:
@@ -216,7 +222,7 @@ class App:
 
     def scanned(self, result):
         self.report, self.sources, self.output = result
-        self.path.set(self.report["default_root"])
+        self.path.set(str(Path(self.report['ui_root']).parent / self.report['selected_ini']) if self.report.get('selected_ini') else self.report["default_root"])
         self.populate()
         self.status.set(f"已保存：{self.output}")
         self.save_settings()
@@ -330,7 +336,7 @@ class App:
         if directory:
             try:
                 save_report(self.report, output_guard(directory, self.report))
-                self.status.set("已导出 scan.json、relations.csv、unresolved.json")
+                self.status.set("已导出扫描结果及 conversion-manifest.json，可交给 INI 转 Prefab")
             except Exception as exc:
                 messagebox.showerror("导出失败", str(exc))
 

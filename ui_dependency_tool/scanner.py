@@ -502,8 +502,10 @@ def arg_nodes_at(node, index):
 def summary(report):
     records = report["records"]
     return {
-        "ini_files": sum(f["path"].casefold().endswith(".ini") for f in report["files"]),
-        "lua_files": sum(f["path"].casefold().endswith(".lua") for f in report["files"]),
+        "ini_files": len(report['analyzed_ini']) if report.get('scan_mode') == 'interface' else sum(f["path"].casefold().endswith(".ini") for f in report["files"]),
+        'indexed_ini_files': sum(f['path'].casefold().endswith('.ini') for f in report['files']),
+        "lua_files": len(report['analyzed_lua']) if report.get('scan_mode') == 'interface' else sum(f["path"].casefold().endswith(".lua") for f in report["files"]),
+        'indexed_lua_files': sum(f['path'].casefold().endswith('.lua') for f in report['files']),
         "records": len(records), "resolved": sum(r["status"] == "resolved" for r in records),
         "unresolved": sum(r["status"] == "unresolved" for r in records),
         "ai_suggestions": sum(bool(r.get("ai_reviews")) for r in records),
@@ -515,8 +517,38 @@ def scan(path, progress=lambda _: None, cancelled=lambda: False):
     sources = Sources(path)
     sources.load(progress, cancelled)
     records = []
+    reference_sections = None
+    if sources.selected_ini:
+        selected = sources.ini(sources.relative(sources.selected_ini))
+        reference_sections = {selected.path.casefold(): set(selected.sections)}
+        pending = [(selected, name) for name in selected.sections]
+        visited = set()
+        while pending:
+            current, name = pending.pop()
+            identity = (current.path.casefold(), name)
+            if identity in visited:
+                continue
+            visited.add(identity)
+            cfg = current.sections[name]
+            target = sources.ini(cfg.get('RefPath', '')) if cfg.get('RefPath') else None
+            root = cfg.get('RefNode', '')
+            if not target or root not in target.sections:
+                continue
+            nodes = [root]
+            while nodes:
+                node = nodes.pop()
+                allowed = reference_sections.setdefault(target.path.casefold(), set())
+                if node in allowed:
+                    continue
+                allowed.add(node)
+                pending.append((target, node))
+                nodes += target.children.get(node, [])
     for ini in sources.inis.values():
+        if reference_sections is not None and ini.path.casefold() not in reference_sections:
+            continue
         for node, cfg in ini.sections.items():
+            if reference_sections is not None and node not in reference_sections[ini.path.casefold()]:
+                continue
             if not cfg.get("RefPath") and not cfg.get("RefNode"):
                 continue
             target = sources.ini(cfg.get("RefPath", "")) if cfg.get("RefPath") else None
@@ -557,11 +589,23 @@ def scan(path, progress=lambda _: None, cancelled=lambda: False):
                     if record["id"] not in existing:
                         records.append(dict(record, relations=analyzer.variants.get(offset, []),
                                             status="unresolved", reasons=["lua_analysis_failed"]))
-    report = {"schema_version": 1, "tool_version": "1.0.0", "created_at": datetime.now(timezone.utc).isoformat(),
+    report = {"schema_version": 1, "tool_version": "1.1.0", "created_at": datetime.now(timezone.utc).isoformat(),
               "default_root": str(sources.default), "ui_root": str(sources.ui), "scope": [str(sources.default), str(sources.ui / 'Script')],
               "coverage": "bounded_static_analysis", "limits": ["运行时条件与触发次数未执行", "跨文件公共函数、动态路径、循环值和未知上下文保留为未解析", "已确定关系表示可证明的加载关系，不表示已覆盖该调用的所有运行时上下文"],
               "files": list(sources.files.values()), "records": sorted(records, key=lambda r: (r["file"], r["line"], r["id"])),
               "warnings": sources.warnings}
-    report["scan_id"] = digest("\n".join(f["path"] + ":" + f["sha256"] for f in report["files"]).encode())
+    report['scan_mode'] = 'interface' if sources.selected_ini else 'directory'
+    report['selected_ini'] = sources.relative(sources.selected_ini) if sources.selected_ini else None
+    report['analyzed_lua'] = sources.lua_files
+    if sources.selected_ini:
+        relevant = {k for k in reference_sections}
+        relevant.update(relation['target_ini'].casefold() for r in records for relation in r.get('relations', []) if relation.get('target_ini'))
+        report['analyzed_ini'] = [ini.path for key, ini in sources.inis.items() if key in relevant]
+        allowed = relevant | {p.casefold() for p in sources.lua_files}
+        report['index_warnings'] = [w for w in report['warnings'] if w.get('path', '').replace('\\', '/').casefold() not in allowed and w.get('code') in ('duplicate_key', 'duplicate_section')]
+        report['warnings'] = [w for w in report['warnings'] if w not in report['index_warnings']]
+        report['scope'] = [str(sources.selected_ini), *[str(sources.client / p) for p in sources.lua_files]]
+        report['limits'].append('单界面检测分析同名或定向匹配脚本及字面量依赖；未显式引用的全局公共模块需 AI 按需追踪')
+    report["scan_id"] = digest((report['scan_mode'] + ':' + str(report['selected_ini']) + '\n' + "\n".join(f["path"] + ":" + f["sha256"] for f in report["files"])).encode())
     report["summary"] = summary(report)
     return report, sources

@@ -63,7 +63,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
                       progress: Callable[[str], None] | None = None,
                       work_root: Path | None = None, atlas_destination: Path | None = None,
                       publication=None, existing_prefab: Path | None = None,
-                      atlas_asset_subdir: Path | None = None) -> ConversionResult:
+                      atlas_asset_subdir: Path | None = None,
+                      dependency_report: Path | None = None, include_ai_widgets=False) -> ConversionResult:
     ini = ini.resolve()
     if not ini.is_file():
         raise FileNotFoundError(ini)
@@ -81,7 +82,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
     assets = out_root / 'project/assets'
     atlas_asset_subdir = normalize_atlas_asset_subdir(atlas_asset_subdir or DEFAULT_ATLAS_ASSET_SUBDIR)
     atlas_stage_root = assets / atlas_asset_subdir
-    prefab = assets / 'Prefab' / (ini.stem + '.prefab')
+    prefab = assets / 'Prefab' / (ini.stem if dependency_report else '') / (ini.stem + '.prefab')
     report_path = out_root / 'result.json'
     artifacts = {'prefab': str(prefab), 'assets': str(assets), 'report': str(report_path)}
     report = {'kind': 'ini-automatic-conversion', 'ok': False, 'status': 'running',
@@ -119,12 +120,42 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         graph = audit['graph']
         if graph['cycles'] or graph['missingParents'] or len(graph['roots']) != 1:
             raise ValueError('source must have one root and no cycles or missing parents')
+        widget_audits = []
+        manifest = None
+        if dependency_report:
+            from .widget_export import load_manifest, subtree_audit
+            manifest = load_manifest(dependency_report, ini, client, include_ai=include_ai_widgets)
+            if publication and existing_prefab:
+                mapping_target = existing_prefab.parent / (ini.stem + '.widgets.json')
+                publication.add_destination(mapping_target)
+                publication.watch(mapping_target)
+                if mapping_target.is_file() and read_json(mapping_target).get('sourceIni') != ini.relative_to(client).as_posix():
+                    raise ValueError('INI 同名输出目录已属于另一个源界面，请选择不同的 Prefab 输出目录')
+            cache = {ini: audit}
+            for row in manifest['templates']:
+                source = row['source_path']
+                if source not in cache:
+                    cache[source] = audit_ini(source, [], probe_hidden_layout=True, discover_dependencies=True)
+                selected = subtree_audit(cache[source], row['node'])
+                row['manifest_inputs'] = manifest['inputs']
+                widget_audits.append((row, selected))
+                if publication and existing_prefab:
+                    target = existing_prefab.parent / (row['prefab_name'] + '.prefab')
+                    publication.add_destination(target)
+                    publication.watch(target)
+                    if generate_prefab_meta:
+                        publication.add_destination(target.with_suffix('.prefab.meta'))
+                        publication.watch(target.with_suffix('.prefab.meta'))
+            report['widgetManifest'] = {k: manifest[k] for k in ('path', 'scanId', 'pending', 'excludedAi', 'includeAi')}
+            report['widgetManifest']['inputs'] = manifest['inputs']
+            report['widgetManifest']['targetOnly'] = sum(any(not origin['host_proven'] for origin in row['origins']) for row, _ in widget_audits)
+            save('widget-manifest', read_json(dependency_report))
         report['stages'][stage] = 'success'
         begin('resources', '准备字体、图集及导入元数据')
         source_atlas = atlas_root or client / 'mui/UIAtlas2/dx'
         target_project = next((p.parent for p in existing_prefab.parents if p.name.casefold() == 'assets'),
                               None) if existing_prefab else None
-        visual = prepare_visual_assets([audit], client, source_atlas, assets, imported_font_root,
+        visual = prepare_visual_assets([audit, *[a for _, a in widget_audits]], client, source_atlas, assets, imported_font_root,
             work_root=work_root or out_root, atlas_destination=atlas_destination,
             state_root=PROJECT_ROOT / 'state/atlases', publication=publication,
             atlas_asset_subdir=atlas_asset_subdir,
@@ -172,6 +203,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             animation_target = authoring_project / 'assets/Prefab' / prefab.name
         plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=preserve_hierarchy,
                                      animation_target_prefab=animation_target)
+        if manifest:
+            plan['inputs'] += manifest['inputs']
         clips = plan['existingAnimationClips']
         if publication is not None:
             for resource in (resource for clip in clips.values() for resource in clip['inputs']):
@@ -213,6 +246,32 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         if existing_meta is not None:
             shutil.copy2(existing_meta, prefab.with_suffix('.prefab.meta'))
         report['stages'][stage] = 'success'
+        if manifest:
+            begin('widgets', '生成动态模板 Widget 预制')
+            from .widget_export import generate_widget
+            report['widgets'] = []
+            for row, selected in widget_audits:
+                if progress:
+                    progress(f"动态模板：{row['source_path'].name} [{row['node']}] → {row['prefab_name']}.prefab")
+                widget = generate_widget(row, selected, client=client, visual=visual, prefab_dir=prefab.parent,
+                    report_dir=out_root / 'widget-reports' / row['prefab_name'], namespace=identity_namespace,
+                    store=report_store, generate_meta=generate_prefab_meta,
+                    existing_dir=existing_prefab.parent if existing_prefab else None,
+                    publication=publication, progress=progress, atlas_root=atlas_stage_root)
+                report['widgets'].append(widget)
+            from .planning import check_snapshot
+            check_snapshot(manifest['inputs'])
+            if manifest['pending']:
+                report['warnings'].append({'code': 'dynamic_widget_relations_unresolved', 'count': len(manifest['pending'])})
+            save('widgets', {'widgets': report['widgets'], 'manifest': report['widgetManifest']})
+            mapping = prefab.parent / (ini.stem + '.widgets.json')
+            write_json(mapping, {'kind': 'ini-prefab-bundle', 'schemaVersion': 1, 'sourceIni': ini.relative_to(client).as_posix(),
+                'scanId': manifest['scanId'], 'mainPrefab': prefab.name,
+                'widgets': [{'sourceIni': Path(w['sourceIni']).relative_to(client).as_posix(), 'sourceNode': w['sourceNode'],
+                             'prefab': Path(w['prefab']).name, 'resolution': w['resolution'], 'origins': w['origins']} for w in report['widgets']],
+                'pending': manifest['pending'], 'runtimeLoading': 'not_implemented'})
+            artifacts['widgetMapping'] = str(mapping)
+            report['stages'][stage] = 'success'
         begin('references', '检查 Prefab 结构与资源引用')
         save('tree', call_json('prefab_tool', 'tree', prefab))
         references = call_json('prefab_tool', 'uuid', prefab, '--resolve')
@@ -262,13 +321,18 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
                       prefab_root: Path | None = None, atlas_output_root: Path | None = None,
                       lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
                       preserve_hierarchy=False, generate_prefab_meta=True,
-                      progress: Callable[[str], None] | None = None) -> ConversionResult:
+                      progress: Callable[[str], None] | None = None,
+                      dependency_report: Path | None = None, include_ai_widgets=False) -> ConversionResult:
     if out_root is not None and (prefab_root is not None or atlas_output_root is not None):
         raise ValueError('--out-root cannot be combined with final output directories')
+    if include_ai_widgets and dependency_report is None:
+        raise ValueError('包含 AI 模板建议时必须同时选择动态模板检测结果')
     kwargs = dict(client_root=client_root, atlas_root=atlas_root, imported_font_root=imported_font_root,
                   lua_paths=lua_paths, identity_namespace=identity_namespace,
                   preserve_hierarchy=preserve_hierarchy, generate_prefab_meta=generate_prefab_meta,
                   progress=progress)
+    if dependency_report is not None:
+        kwargs.update(dependency_report=Path(dependency_report), include_ai_widgets=include_ai_widgets)
     if out_root is not None:
         if out_root.exists(): raise FileExistsError(out_root)
         if not ini.is_file(): raise FileNotFoundError(ini)
@@ -291,7 +355,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
     from .publication import Publication
     prefab_root = (prefab_root or DEFAULT_PREFAB_ROOT).absolute()
     atlas_output_root = (atlas_output_root or DEFAULT_ATLAS_ROOT).absolute()
-    final_prefab = prefab_root / (ini.stem + '.prefab')
+    final_prefab = prefab_root / (ini.stem if dependency_report else '') / (ini.stem + '.prefab')
     final_meta = final_prefab.with_suffix('.prefab.meta')
     task = scratch_directory(PROJECT_ROOT / 'temp', datetime.now().strftime('publish_%Y%m%d_%H%M%S_'))
     token = uuid.uuid4().hex
@@ -326,7 +390,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         report.update({k: v for k, v in result.report.items() if k in
                        {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications', 'visualBindings', 'localizationTables',
                         'hdCapabilities', 'targetProject',
-                        'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'resourceCache', 'layoutRefresh', 'sourceFrameCount', 'gameIndex', 'fontMappings', 'fallbackFont'}})
+                        'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'resourceCache', 'layoutRefresh', 'sourceFrameCount', 'gameIndex', 'fontMappings', 'fallbackFont', 'widgets', 'widgetManifest'}})
         if not result.ok:
             raise RuntimeError(result.report.get('error', 'Conversion failed'))
         if result.report.get('resourceReferences', {}).get('unresolved'):
@@ -337,6 +401,17 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         publication.add(result.prefab_path, final_prefab)
         if generate_prefab_meta:
             publication.add(result.prefab_path.with_suffix('.prefab.meta'), final_meta)
+        final_prefabs = [final_prefab]
+        if dependency_report:
+            publication.add(result.prefab_path.parent / (ini.stem + '.widgets.json'), final_prefab.parent / (ini.stem + '.widgets.json'))
+        for widget in report.get('widgets', []):
+            source = Path(widget['prefab'])
+            target = final_prefab.parent / source.name
+            publication.add(source, target)
+            if generate_prefab_meta:
+                publication.add(source.with_suffix('.prefab.meta'), target.with_suffix('.prefab.meta'))
+            widget['prefab'] = str(target)
+            final_prefabs.append(target)
         staged_assets = task / 'package/project/assets'
         reused_files = {Path(target).resolve(): Path(source) for target, source in visual.get('reusedFiles', {}).items()}
         reused_stage_paths = set(reused_files.values())
@@ -347,7 +422,8 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
                     if source.is_file() and source not in reused_stage_paths:
                         publication.add(source, target_root / source.relative_to(source_root))
         animation_metas = {}
-        for binding in report.get('visualBindings', {}).values():
+        all_bindings = [report.get('visualBindings', {}), *[w.get('visualBindings', {}) for w in report.get('widgets', [])]]
+        for binding in (binding for bindings in all_bindings for binding in bindings.values()):
             if binding.get('animationSource') == 'existing':
                 path = (assets / (binding['animationAsset'] + '.meta')).resolve()
                 animation_metas[path] = path
@@ -358,21 +434,29 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         report['stages']['publication'] = 'running'
 
         def validate_final():
+            if report.get('widgetManifest'):
+                from .planning import check_snapshot
+                check_snapshot(report['widgetManifest']['inputs'])
             verify_published_identities(identities)
-            check = call_json('prefab_tool', 'validate', final_prefab)
-            if check.get('errors', 0): raise RuntimeError('Final prefab validation failed')
-            refs = call_json('prefab_tool', 'uuid', final_prefab, '--resolve')
-            from .asset_identity import include_embedded_textures
-            refs = include_embedded_textures(final_prefab, refs)
-            from .animations import clip_dependencies
-            animation_refs = clip_dependencies(final_prefab, refs.get('refs', []))
-            if not animation_refs['ok']:
-                raise RuntimeError('Published animation clips contain unresolved SpriteFrame references')
-            from .core import SPRITE_MATERIAL_UUID
-            missing = [r for r in refs.get('refs', []) if r.get('asset') == '(未找到)' and r.get('uuid') != SPRITE_MATERIAL_UUID]
-            if missing: raise RuntimeError('Final Creator project cannot resolve published resources')
-            report['finalValidation'] = {'errors': check.get('errors', 0), 'references': refs.get('count', 0),
-                                         'unresolved': missing, 'animationFrames': animation_refs}
+            for current in final_prefabs:
+                check = call_json('prefab_tool', 'validate', current)
+                if check.get('errors', 0): raise RuntimeError('Final prefab validation failed')
+                refs = call_json('prefab_tool', 'uuid', current, '--resolve')
+                from .asset_identity import include_embedded_textures
+                refs = include_embedded_textures(current, refs)
+                from .animations import clip_dependencies
+                animation_refs = clip_dependencies(current, refs.get('refs', []))
+                if not animation_refs['ok']:
+                    raise RuntimeError('Published animation clips contain unresolved SpriteFrame references')
+                from .core import SPRITE_MATERIAL_UUID
+                missing = [r for r in refs.get('refs', []) if r.get('asset') == '(未找到)' and r.get('uuid') != SPRITE_MATERIAL_UUID]
+                if missing: raise RuntimeError('Final Creator project cannot resolve published resources')
+                validation = {'errors': check.get('errors', 0), 'references': refs.get('count', 0),
+                              'unresolved': missing, 'animationFrames': animation_refs}
+                if current == final_prefab:
+                    report['finalValidation'] = validation
+                else:
+                    next(w for w in report['widgets'] if w['prefab'] == str(current))['validation'] = validation
 
         # Persist useful decisions before deleting any intermediate evidence.
         report_dir.mkdir(parents=True, exist_ok=True)
@@ -381,6 +465,11 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             write_json(report_dir / (name+'.json'), read_json(task / 'package' / (name+'.json')))
         contract = read_json(task / 'package/runtime-contract.json')
         write_json(report_dir / 'runtime-summary.json', {k: contract.get(k) for k in ('required', 'status', 'unknowns', 'bindings', 'targetRuntimeVerified')})
+        if report.get('widgetManifest'):
+            write_json(report_dir / 'widgets.json', {'widgets': report.get('widgets', []), 'manifest': report['widgetManifest']})
+        if report.get('widgetManifest'):
+            from .planning import check_snapshot
+            check_snapshot(report['widgetManifest']['inputs'])
         report['files'] = publication.commit(validate_final)
         report['stages']['publication'] = 'success'
         if report.get('gameIndex'):
@@ -388,6 +477,9 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         report.update(ok=True, status='needs_review', artifacts={
             'prefab': str(final_prefab), 'atlas': str(atlas_output_root), 'fonts': str(fonts),
             'report': str(report_path), 'simplificationReview': str(report_dir/'simplification-review.json')})
+        if report.get('widgetManifest'):
+            report['artifacts'].update(widgets=str(report_dir / 'widgets.json'), prefabDirectory=str(final_prefab.parent),
+                                       widgetMapping=str(final_prefab.parent / (ini.stem + '.widgets.json')))
         if 'textureOutput' in report:
             report['artifacts']['texture'] = report['textureOutput']
         # No successful report points into storage that is about to be removed.

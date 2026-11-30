@@ -12,6 +12,7 @@ DEFAULTS = {
     'prefab_root': DEFAULT_PREFAB_ROOT.as_posix(),
     'atlas_output_root': DEFAULT_ATLAS_ROOT.as_posix(),
     'preserve_hierarchy': True,
+    'dependency_report': '',
 }
 
 
@@ -39,7 +40,7 @@ def save_settings(path: Path, values: dict):
     pending = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     try:
         with pending.open('x', encoding='utf-8', newline='\n') as stream:
-            json.dump({k: values[k] for k in DEFAULTS}, stream, ensure_ascii=False, indent=2)
+            json.dump({k: values.get(k, default) for k, default in DEFAULTS.items()}, stream, ensure_ascii=False, indent=2)
             stream.write('\n')
         os.replace(pending, path)
     finally:

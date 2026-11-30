@@ -57,6 +57,8 @@ def save_report(report, directory):
     directory = Path(directory)
     report["summary"] = summary(report)
     write_json(directory / "scan.json", report)
+    from .manifest import build_manifest
+    write_json(directory / 'conversion-manifest.json', build_manifest(report))
     headers = ["记录ID", "类型", "静态状态", "宿主INI", "挂载节点", "挂载路径", "挂载节点定义INI", "模板INI", "模板分节", "实例名", "接口", "证据文件", "证据行", "未解析原因", "AI建议数"]
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "relations.csv").open("w", encoding="utf-8-sig", newline="") as output:
@@ -72,7 +74,8 @@ def save_report(report, directory):
 
 
 def sources_for(report):
-    sources = Sources(report["default_root"])
+    path = Path(report['ui_root']).parent / report['selected_ini'] if report.get('selected_ini') else report['default_root']
+    sources = Sources(path)
     sources.load()
     expected = {f["path"].casefold(): f["sha256"] for f in report["files"]}
     actual = {k: f["sha256"] for k, f in sources.files.items()}

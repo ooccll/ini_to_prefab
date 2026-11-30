@@ -48,6 +48,8 @@ def main() -> int:
     auto.add_argument('--lua', action='append', type=Path, default=[])
     auto.add_argument('--identity-namespace', default='legacy-ui')
     auto.add_argument('--preserve-hierarchy', action='store_true')
+    auto.add_argument('--dependency-report', type=Path, help='节点依赖工具的 conversion-manifest.json 或 scan.json；导出主界面及动态 Widget 到 INI 同名目录')
+    auto.add_argument('--include-ai-widgets', action='store_true', help='显式包含已自行复核的 AI 建议模板')
 
     prepare=commands.add_parser('prepare-visual')
     prepare.add_argument('--audit',action='append',type=Path,required=True)
@@ -105,6 +107,7 @@ def main() -> int:
                 prefab_root=args.prefab_root, atlas_output_root=args.atlas_output_root,
                 atlas_root=args.atlas_root, imported_font_root=args.imported_font_root, lua_paths=args.lua,
                 identity_namespace=args.identity_namespace, preserve_hierarchy=args.preserve_hierarchy,
+                dependency_report=args.dependency_report, include_ai_widgets=args.include_ai_widgets,
                 progress=lambda message: print(message, file=sys.stderr, flush=True)).report
         elif args.command == 'repair-references':
             from .reference_repair import repair_references
