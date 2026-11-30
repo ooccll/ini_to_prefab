@@ -52,7 +52,7 @@ class App:
         self.effort = tk.StringVar(value="默认")
         self.search = tk.StringVar()
         self.filter = tk.StringVar(value="全部")
-        self.status = tk.StringVar(value="选择单个 INI 界面或 ui\\Config\\Default 目录，然后开始扫描。")
+        self.status = tk.StringVar(value="选择单个 INI、Default 目录或其子目录，然后开始扫描。")
         self.counts = tk.StringVar(value="静态扫描不调用 AI；AI 分析由你单独启动。")
         self.buttons = []
         self.build()
@@ -197,7 +197,7 @@ class App:
         self.root.after(100, self.poll)
 
     def browse(self):
-        path = filedialog.askdirectory(title="选择 ui\\Config\\Default 所在目录", initialdir=self.path.get() or None)
+        path = filedialog.askdirectory(title="选择 Default、其子目录或所属客户端目录", initialdir=self.path.get() or None)
         if path:
             self.path.set(path)
 
@@ -222,7 +222,8 @@ class App:
 
     def scanned(self, result):
         self.report, self.sources, self.output = result
-        self.path.set(str(Path(self.report['ui_root']).parent / self.report['selected_ini']) if self.report.get('selected_ini') else self.report["default_root"])
+        selected = self.report.get('selected_ini') or self.report.get('selected_directory')
+        self.path.set(str(Path(self.report['ui_root']).parent / selected) if selected else self.report["default_root"])
         self.populate()
         self.status.set(f"已保存：{self.output}")
         self.save_settings()

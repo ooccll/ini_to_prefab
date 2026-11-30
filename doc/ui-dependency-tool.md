@@ -6,7 +6,7 @@
 
 双击 `ui_dependency_tool/dist/UIDependencyTool.exe` 或 `ui_dependency_tool/start.cmd`。
 
-1. 点击「选择单个 INI」只检测一个界面，或「选择目录」检测整个 `ui\Config\Default`。目录模式也接受其所属的 `ui`、客户端目录或包含 `client/ui/Config/Default` 的工程目录。
+1. 点击「选择单个 INI」只检测一个界面，或「选择目录」检测整个 `ui\Config\Default` 或其任意层级的子目录。目录模式也接受其所属的 `ui`、客户端目录或包含 `client/ui/Config/Default` 的工程目录。
 2. 点击「开始扫描」。完成后自动保存结果，搜索框支持 INI、分节、接口和表达式；回车或点击「筛选」。可按未解析、AI 待复核、INI 声明引用、模板缓存筛选。
 3. 选中一行查看原始调用、变量表达式、宿主／模板关系、未解析原因、证据行号。Ctrl+A 选中当前筛选结果。
 4. 需要 AI 时，先「读取可用模型」，选择模型和该模型支持的推理强度，再选中未解析项，点击「AI 分析选中项」。每批最多 5 条，逐批保存；可取消，已完成批次保留。
@@ -15,6 +15,8 @@
 「保存／导出结果」可另选输出目录；禁止把结果写入客户端 `ui` 源目录。「打开已有结果」可继续处理旧扫描；AI 分析或导入前会校验文件清单及哈希，变化后需重新扫描。
 
 单界面模式先找同目录同名 Lua，不存在时按 INI 文件名定向找脚本，然后沿语法树中的字面量 `require/dofile/loadfile` 查依赖。不会把注释中的依赖当成代码，也不会分析整个目录的其他 Lua 入口。INI/Lua 仍会建立全目录索引用于跨文件定位和 AI 按需读取公共模块；实际参与界面分析的文件数与索引数量分别记录在 `ini_files/lua_files`、`indexed_ini_files/indexed_lua_files`。直接引用的 INI 子树中的嵌套 `RefPath/RefNode` 也会纳入检测；未显式引用的全局公共模块仍需 AI 按需追踪。
+
+选择 `Default/ChatPanel` 等子目录时，只把所选目录及其后代的 INI/Lua 作为检测入口，并沿明确的 INI 引用和字面量 Lua 依赖继续查询。仍使用真正的 Default 根和同客户端 `ui/Script` 建立索引，跨目录公共模板不会因此报不存在。报告记录 `scan_mode=subdirectory` 和 `selected_directory`；打开旧结果、继续 AI 分析或再次检测时保留原子目录范围。
 
 ## 与 INI 转 Prefab 配合
 

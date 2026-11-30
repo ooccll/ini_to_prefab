@@ -26,7 +26,11 @@ def default_path(path: str | Path) -> Path:
     for candidate in (path, path / "Config/Default", path / "ui/Config/Default", path / "client/ui/Config/Default"):
         if candidate.is_dir() and [p.casefold() for p in candidate.parts[-3:]] == ["ui", "config", "default"]:
             return candidate
-    raise ValueError("请选择 ui\\Config\\Default，或包含它的 ui／客户端目录。")
+    if path.is_dir():
+        for parent in path.parents:
+            if [part.casefold() for part in parent.parts[-3:]] == ['ui', 'config', 'default']:
+                return parent
+    raise ValueError("请选择 ui\\Config\\Default、它的子目录，或包含它的 ui／客户端目录。")
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,7 @@ class Sources:
             self.default = root
         else:
             self.default = default_path(path)
+        self.selected_directory = selected if selected.is_dir() and selected != self.default and selected.is_relative_to(self.default) else None
         self.ui = self.default.parent.parent
         self.client = self.ui.parent
         self.inis: dict[str, Ini] = {}
@@ -123,7 +128,12 @@ class Sources:
     def load(self, progress: Callable[[str], None] = lambda _: None, cancelled=lambda: False):
         paths = sorted(self.default.rglob("*.ini"))
         script = self.ui / "Script"
-        analyzed = set(self.interface_scripts()) if self.selected_ini else None
+        if self.selected_ini:
+            analyzed = set(self.interface_scripts())
+        elif self.selected_directory:
+            analyzed = set(self.script_dependencies(sorted(self.selected_directory.rglob('*.lua')), self.selected_directory))
+        else:
+            analyzed = None
         # Index other scripts for on-demand AI reads, without analyzing their calls.
         paths += sorted(self.default.rglob('*.lua'))
         if script.is_dir():
@@ -166,10 +176,6 @@ class Sources:
     def interface_scripts(self):
         """Same-name first, then literal dependencies; never scan every Lua as an entry point."""
         selected = self.selected_ini
-        from tree_sitter import Language, Parser
-        import tree_sitter_lua
-        from .scanner import lua_string
-        parser = Parser(Language(tree_sitter_lua.language()))
         same = selected.with_suffix('.lua')
         pending = [same] if same.is_file() else []
         if not pending:
@@ -180,13 +186,24 @@ class Sources:
                         pending.append(path)
                 except (OSError, UnicodeError):
                     continue
+        found = self.script_dependencies(pending, selected)
+        if not found:
+            self.warnings.append({'code': 'interface_lua_not_found', 'path': str(selected)})
+        return found
+
+    def script_dependencies(self, pending, origin):
+        from tree_sitter import Language, Parser
+        import tree_sitter_lua
+        from .scanner import lua_string
+        parser = Parser(Language(tree_sitter_lua.language()))
+        limit = max(128, len(pending) * 2)
         found = []
         while pending:
             path = pending.pop(0).resolve()
             if path in found or not path.is_file() or not (path.is_relative_to(self.default) or path.is_relative_to(self.ui / 'Script')):
                 continue
-            if len(found) >= 128:
-                self.warnings.append({'code': 'interface_dependency_limit', 'path': str(selected)})
+            if len(found) >= limit:
+                self.warnings.append({'code': 'interface_dependency_limit', 'path': str(origin)})
                 break
             found.append(path)
             try:
@@ -216,8 +233,6 @@ class Sources:
                         self.warnings.append({'code': 'literal_lua_dependency_missing', 'path': self.relative(path), 'expression': dependency})
             except (OSError, UnicodeError) as exc:
                 self.warnings.append({'code': 'source_read_failed', 'path': str(path), 'message': str(exc)})
-        if not found:
-            self.warnings.append({'code': 'interface_lua_not_found', 'path': str(selected)})
         return found
 
     def parse_ini(self, path: str, text: str) -> Ini:

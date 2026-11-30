@@ -74,7 +74,8 @@ def save_report(report, directory):
 
 
 def sources_for(report):
-    path = Path(report['ui_root']).parent / report['selected_ini'] if report.get('selected_ini') else report['default_root']
+    selected = report.get('selected_ini') or report.get('selected_directory')
+    path = Path(report['ui_root']).parent / selected if selected else report['default_root']
     sources = Sources(path)
     sources.load()
     expected = {f["path"].casefold(): f["sha256"] for f in report["files"]}

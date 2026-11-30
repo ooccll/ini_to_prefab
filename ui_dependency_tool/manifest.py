@@ -17,8 +17,10 @@ def build_manifest(report):
     files = {f['path'].replace('\\', '/').casefold(): f for f in report['files']}
     interfaces = {}
     selected = report.get('selected_ini')
+    entries = {p.casefold() for p in report.get('entry_ini', [])} if report.get('scan_mode') == 'subdirectory' else None
     for entry in report['files']:
-        if entry['path'].lower().endswith('.ini') and (not selected or entry['path'].casefold() == selected.casefold()):
+        if (entry['path'].lower().endswith('.ini') and (not selected or entry['path'].casefold() == selected.casefold())
+                and (entries is None or entry['path'].casefold() in entries)):
             interfaces[entry['path']] = {'templates': [], 'ai_templates': [], 'pending': [], 'inputs': {entry['path']: entry['sha256']}}
     for record in report['records']:
         associated = files.get((record['file'][:-4] + '.ini').casefold()) if record['file'].lower().endswith('.lua') else files.get(record['file'].casefold())
@@ -83,5 +85,6 @@ def build_manifest(report):
             interface[key].sort(key=lambda t: (t['ini'].casefold(), t['node']))
     return {'kind': 'ini-widget-manifest', 'schema_version': 1, 'scan_id': report['scan_id'],
             'default_root': report['default_root'], 'ui_root': report['ui_root'], 'selected_ini': selected,
+            'selected_directory': report.get('selected_directory'),
             'interfaces': interfaces, 'limits': report.get('limits', []),
             'note': '模板目标已知时可独立导出；宿主仍未知的入口保留原始证据和告警。AI 建议默认不参与自动转换。'}
