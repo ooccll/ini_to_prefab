@@ -1,0 +1,567 @@
+"""Bounded Lua syntax analysis. Unknown values never become guessed node identities."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import itertools
+import re
+from pathlib import Path
+
+from tree_sitter import Language, Parser
+import tree_sitter_lua
+
+from .source import Ref, Sources, Template, digest
+
+
+APIS = {
+    "AppendItemFromIni": (0, 1, 2), "AppendContentFromIni": (0, 1, 2),
+    "AppendSubModuleFromIni": (0, 1, 2), "AppendTreeLeafFromIni": (0, 1, 2),
+    "InsertItemFromIni": (2, 3, 4), "CreateItemData": (0, 1, None),
+    "AppendItemFromData": (None, None, 1),
+}
+UNKNOWN = None
+
+
+def walk(node):
+    yield node
+    for child in node.named_children:
+        yield from walk(child)
+
+
+def txt(node):
+    return node.text.decode("utf-8") if node is not None else ""
+
+
+def field(node, name):
+    return node.child_by_field_name(name) if node is not None else None
+
+
+def method_name(node):
+    member = field(node, "method") or field(node, "field")
+    return lua_string(txt(member)) if member is not None and member.type == "string" else txt(member)
+
+
+def lua_string(raw):
+    long = re.fullmatch(r"\[(=*)\[(.*)\]\1\]", raw, re.S)
+    if long:
+        return re.sub(r"^\r?\n", "", long[2])
+    if len(raw) < 2 or raw[0] not in "\"'":
+        return None
+    value = raw[1:-1]
+    def replace(m):
+        value = m[1]
+        if value.isdigit():
+            n = int(value)
+            return chr(n) if n <= 255 else "\ufffd"
+        mapping = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+        return mapping.get(value, value)
+    return re.sub(r"\\(\d{1,3}|.)", replace, value, flags=re.S)
+
+
+@dataclass(eq=False)
+class Function:
+    node: object
+    name: str
+    closure: dict
+
+
+@dataclass
+class Binding:
+    value: object
+
+
+class Analyzer:
+    def __init__(self, sources: Sources, path: str, parser: Parser):
+        self.sources, self.path = sources, path
+        self.text = sources.read(path, check_hash=True)
+        self.tree = parser.parse(self.text.encode("utf-8"))
+        self.records: dict[int, dict] = {}
+        self.variants: dict[int, list[dict]] = {}
+        self.stack: list[int] = []
+        self.steps = 0
+        self.function_name = "<文件顶层>"
+        self.depth = 0
+        self.fields: dict[tuple, object] = {}
+        self.parents: dict[Ref, Ref] = {}
+        self.created: dict[Ref, list[int]] = {}
+        self.moved: set[Ref] = set()
+        self.locals: list[set[str]] = []
+        self.globals: dict = {}
+        self.base: dict = {}
+        self.module = ""
+        self.functions: list[Function] = []
+        self.scan_calls()
+
+    def call_parts(self, node):
+        name = field(node, "name")
+        args = field(node, "arguments")
+        return name, list(args.named_children) if args else []
+
+    def scan_calls(self):
+        for node in walk(self.tree.root_node):
+            if node.type != "function_call":
+                continue
+            name, args = self.call_parts(node)
+            method = method_name(name)
+            if txt(name) == "module" and args and args[0].type == "string":
+                self.module = lua_string(txt(args[0])) or ""
+            if method not in APIS:
+                continue
+            parent = node.parent
+            function = "<文件顶层>"
+            while parent:
+                if parent.type in ("function_declaration", "function_definition"):
+                    function = txt(field(parent, "name")) or "<匿名函数>"
+                    break
+                parent = parent.parent
+            identity = f"{self.path}:{node.start_point.row + 1}:{node.start_point.column + 1}:{method}"
+            self.records[node.start_byte] = {
+                "id": digest(identity.encode())[:20], "kind": "template_cache" if method == "CreateItemData" else "lua_load",
+                "method": method, "file": self.path, "line": node.start_point.row + 1,
+                "column": node.start_point.column + 1, "function": function,
+                "receiver_expression": txt(field(name, "table")),
+                "arguments": [txt(a) for a in args], "source": txt(node),
+            }
+
+    def value(self, node, env):
+        if node is None:
+            return UNKNOWN
+        self.steps += 1
+        if self.steps > 80000:
+            return UNKNOWN
+        kind = node.type
+        if kind == "string":
+            return lua_string(txt(node))
+        if kind == "number":
+            try:
+                value = float(txt(node))
+                return int(value) if value.is_integer() else value
+            except ValueError:
+                return UNKNOWN
+        if kind == "identifier":
+            binding = env.get(txt(node)) or self.globals.get(txt(node))
+            return binding.value if isinstance(binding, Binding) else UNKNOWN
+        if kind == "parenthesized_expression":
+            return self.value(node.named_children[0], env)
+        if kind == "function_definition":
+            return Function(node, "<匿名函数>", env.copy())
+        if kind == "table_constructor":
+            table, index = {}, 1
+            for member in node.named_children:
+                if member.type != "field":
+                    continue
+                key = field(member, "name")
+                k = txt(key) if key is not None and key.type == "identifier" else self.value(key, env)
+                if key is None:
+                    k, index = index, index + 1
+                if isinstance(k, (str, int)):
+                    table[k] = self.value(field(member, "value"), env)
+            return table
+        if kind in ("dot_index_expression", "bracket_index_expression"):
+            obj = self.value(field(node, "table"), env)
+            key = txt(field(node, "field")) if kind == "dot_index_expression" else self.value(field(node, "field"), env)
+            if isinstance(obj, dict):
+                return obj.get(key) if isinstance(key, (str, int)) else UNKNOWN
+            if isinstance(obj, Ref) and isinstance(key, str):
+                return self.fields.get((obj, key)) or self.sources.exported(obj, key)
+            return UNKNOWN
+        if kind == "binary_expression":
+            left, right = self.value(field(node, "left"), env), self.value(field(node, "right"), env)
+            op = txt(field(node, "operator"))
+            if op == ".." and type(left) in (str, int, float) and type(right) in (str, int, float):
+                return str(left) + str(right)
+            if type(left) in (int, float) and type(right) in (int, float) and op in ("+", "-", "*"):
+                return {"+": lambda: left + right, "-": lambda: left - right, "*": lambda: left * right}[op]()
+            return UNKNOWN
+        if kind == "function_call":
+            return self.call(node, env)
+        return UNKNOWN
+
+    def assign(self, target, value, env):
+        if target.type == "identifier":
+            name = txt(target)
+            if self.locals and name not in self.locals[-1]:
+                value = UNKNOWN  # A captured/global write is not an initialization proof.
+            if name in env:
+                env[name].value = value
+            else:
+                binding = Binding(value)
+                env[name] = binding
+                self.globals[name] = binding
+        elif target.type == "dot_index_expression":
+            table, key = self.value(field(target, "table"), env), txt(field(target, "field"))
+            if isinstance(table, dict):
+                table[key] = value
+            elif isinstance(table, Ref):
+                # Conflicting cache writes remain unknown. Do not infer arbitrary UI fields.
+                if isinstance(value, Template):
+                    old = self.fields.get((table, key), value)
+                    self.fields[(table, key)] = value if old == value else UNKNOWN
+                elif (table, key) in self.fields:
+                    self.fields[(table, key)] = UNKNOWN
+
+    def invoke(self, fn: Function, args: list):
+        token = fn.node.start_byte
+        if token in self.stack or len(self.stack) >= 5 or self.steps > 80000:
+            return UNKNOWN
+        self.stack.append(token)
+        self.locals.append(self.local_names(fn.node))
+        old_name, self.function_name = self.function_name, fn.name
+        env = dict(fn.closure)
+        params = field(fn.node, "parameters")
+        if params:
+            for param, arg in itertools.zip_longest(params.named_children, args):
+                if param is not None and param.type == "identifier":
+                    env[txt(param)] = Binding(arg)
+        # Only an explicit module/root and this specific lifecycle bind `this`.
+        if fn.name == "OnFrameCreate" and self.module:
+            env["this"] = Binding(self.sources.frame(self.module))
+        try:
+            returned = self.block(field(fn.node, "body"), env)
+            return returned[0] if returned else UNKNOWN
+        finally:
+            self.stack.pop()
+            self.locals.pop()
+            self.function_name = old_name
+
+    @staticmethod
+    def local_names(node):
+        params = field(node, "parameters")
+        names = {txt(p) for p in params.named_children if p.type == "identifier"} if params else set()
+        def visit(child):
+            if child.type in ("function_declaration", "function_definition"):
+                if child.type == "function_declaration" and txt(child).startswith("local "):
+                    names.add(txt(field(child, "name")))
+                return
+            if child.type == "variable_declaration":
+                for member in walk(child):
+                    if member.type == "variable_list":
+                        names.update(txt(v) for v in member.named_children if v.type == "identifier")
+            for member in child.named_children:
+                visit(member)
+        body = field(node, "body")
+        if body:
+            visit(body)
+        return names
+
+    def block(self, node, env):
+        if node is None:
+            return []
+        for statement in node.named_children:
+            if self.steps > 80000:
+                return []
+            kind = statement.type
+            if kind == "variable_declaration":
+                assignment = next((c for c in statement.named_children if c.type == "assignment_statement"), None)
+                if assignment:
+                    self.statement_assignment(assignment, env, local=True)
+                else:
+                    for c in statement.named_children:
+                        if c.type == "variable_list":
+                            for name in c.named_children:
+                                env[txt(name)] = Binding(UNKNOWN)
+            elif kind == "assignment_statement":
+                self.statement_assignment(statement, env)
+            elif kind == "function_declaration":
+                name = field(statement, "name")
+                fn = Function(statement, txt(name), env.copy())
+                if name.type == "identifier" and txt(statement).startswith("local "):
+                    env[txt(name)] = Binding(fn)
+                else:
+                    self.assign(name, fn, env)
+                self.functions.append(fn)
+            elif kind == "function_call":
+                self.value(statement, env)
+            elif kind == "return_statement":
+                expressions = next((n for n in statement.named_children if n.type == "expression_list"), None)
+                return [self.value(n, env) for n in expressions.named_children] if expressions else []
+            elif kind == "if_statement":
+                # Analyze every arm, including the unchanged fall-through path.
+                self.value(field(statement, "condition"), env)
+                self.invalidate_conditional_writes(statement, env)
+                branches = [env.copy()]
+                for arm in [statement, *[n for n in statement.named_children if n.type in ("elseif_statement", "else_statement")]]:
+                    self.value(field(arm, "condition"), env)
+                    body = field(arm, "consequence") or field(arm, "body")
+                    branch = self.clone(env)
+                    self.block(body, branch)
+                    branches.append(branch)
+                self.merge(env, branches)
+            elif kind in ("for_statement", "while_statement", "repeat_statement", "do_statement"):
+                self.invalidate_conditional_writes(statement, env)
+                branch = self.clone(env)
+                clause = field(statement, "clause")
+                if clause:
+                    for c in clause.named_children:
+                        if c.type == "identifier":
+                                branch[txt(c)] = Binding(UNKNOWN)
+                self.value(field(statement, "condition"), branch)
+                self.block(field(statement, "body"), branch)
+                self.merge(env, [env.copy(), branch])
+            elif kind != "comment":
+                # Calls inside unsupported statements still appear in the initial inventory.
+                pass
+        return []
+
+    @staticmethod
+    def clone(env):
+        memo = {}
+        def copy(value):
+            if not isinstance(value, dict):
+                return value
+            if id(value) not in memo:
+                memo[id(value)] = {}
+                memo[id(value)].update({k: copy(v) for k, v in value.items()})
+            return memo[id(value)]
+        return {k: Binding(copy(v.value)) for k, v in env.items()}
+
+    @staticmethod
+    def merge(env, branches):
+        def equal(left, right, seen=None):
+            if left is right:
+                return True
+            if type(left) is not type(right):
+                return False
+            if isinstance(left, dict):
+                seen = seen or set()
+                pair = (id(left), id(right))
+                if pair in seen:
+                    return True
+                seen.add(pair)
+                return left.keys() == right.keys() and all(equal(left[k], right[k], seen) for k in left)
+            return left == right
+        # Reject disagreements rather than selecting whichever branch was visited last.
+        for key in set().union(*(b.keys() for b in branches)):
+            values = [b[key].value if key in b else UNKNOWN for b in branches]
+            value = values[0] if all(equal(v, values[0]) for v in values[1:]) else UNKNOWN
+            if key in env:
+                env[key].value = value
+            else:
+                env[key] = Binding(value)
+
+    @staticmethod
+    def invalidate_conditional_writes(node, env):
+        for child in walk(node):
+            if child.type != "assignment_statement" or child.parent.type == "variable_declaration":
+                continue
+            variables = next((c for c in child.named_children if c.type == "variable_list"), None)
+            if variables:
+                for target in variables.named_children:
+                    if target.type == "identifier" and txt(target) in env:
+                        env[txt(target)].value = UNKNOWN
+
+    def statement_assignment(self, node, env, local=False):
+        variables = next((c for c in node.named_children if c.type == "variable_list"), None)
+        expressions = next((c for c in node.named_children if c.type == "expression_list"), None)
+        values = [self.value(n, env) for n in expressions.named_children] if expressions else []
+        if variables:
+            for i, target in enumerate(variables.named_children):
+                value = values[i] if i < len(values) else UNKNOWN
+                if local and target.type == "identifier":
+                    env[txt(target)] = Binding(value)
+                else:
+                    self.assign(target, value, env)
+
+    def call(self, node, env):
+        name, arg_nodes = self.call_parts(node)
+        args = [self.value(a, env) for a in arg_nodes]
+        method = method_name(name)
+        receiver = self.value(field(name, "table"), env)
+        if isinstance(receiver, Ref) and receiver in self.moved:
+            receiver = UNKNOWN
+        if method in APIS:
+            if name.type != "method_index_expression":
+                if isinstance(receiver, Ref) and args and args[0] == receiver:
+                    args = args[1:]
+                else:
+                    receiver = UNKNOWN
+            return self.load_call(node, method, receiver, args, name.type != "method_index_expression" and isinstance(receiver, Ref))
+        if txt(name) == "Station.Lookup" and len(args) == 1 and isinstance(args[0], str):
+            return self.sources.frame(args[0])
+        if isinstance(receiver, Ref):
+            if method == "ChangeRelation":
+                self.moved.add(receiver)
+                for offset in self.created.get(receiver, []):
+                    for variant in self.variants.get(offset, []):
+                        if "reparenting_requires_review" not in variant["reasons"]:
+                            variant["reasons"].append("reparenting_requires_review")
+                return UNKNOWN
+            if method == "Lookup":
+                return self.sources.lookup(receiver, args)
+            if method == "GetParent":
+                if receiver in self.parents:
+                    return self.parents[receiver]
+                ini = self.sources.ini(receiver.ini)
+                parent = ini.sections[receiver.node].get("._Parent", "")
+                if parent in ini.sections and receiver.runtime_path.endswith("/" + receiver.node):
+                    return Ref(receiver.ini, parent, receiver.host_ini, receiver.runtime_path.rsplit("/", 1)[0])
+            if method == "GetRoot":
+                ini = self.sources.ini(receiver.host_ini)
+                root = receiver.runtime_path.split("/")[0]
+                return ini.ref(root) if ini else UNKNOWN
+        fn = self.value(name, env)
+        if isinstance(fn, Function):
+            return self.invoke(fn, ([receiver] if name.type == "method_index_expression" else []) + args)
+        return UNKNOWN
+
+    def load_call(self, node, method, receiver, args, explicit_self=False):
+        if node.start_byte not in self.records:
+            return UNKNOWN
+        positions = APIS[method]
+        arg = lambda i: args[i] if i is not None and i < len(args) else UNKNOWN
+        template = arg(0) if method == "AppendItemFromData" else None
+        ini_raw = template.ini if isinstance(template, Template) else arg(positions[0])
+        target = template.node if isinstance(template, Template) else arg(positions[1])
+        ini = self.sources.ini(ini_raw) if isinstance(ini_raw, str) else None
+        renamed = arg(positions[2])
+        evidence = [{"file": self.path, "line": node.start_point.row + 1}]
+        if isinstance(template, Template):
+            evidence.append({"file": template.file, "line": template.line})
+        relation = {
+            "host_ini": receiver.host_ini if isinstance(receiver, Ref) else "",
+            "host_node": receiver.node if isinstance(receiver, Ref) else "",
+            "host_path": receiver.runtime_path if isinstance(receiver, Ref) else "",
+            "receiver_ini": receiver.ini if isinstance(receiver, Ref) else "",
+            "target_ini": ini.path if ini else (ini_raw if isinstance(ini_raw, str) else ""),
+            "target_node": target if isinstance(target, str) else "",
+            "instance_name": renamed if isinstance(renamed, str) else "",
+            "evidence": evidence,
+        }
+        reasons = []
+        if not isinstance(receiver, Ref):
+            reasons.append("receiver_unresolved")
+        if not isinstance(ini_raw, str):
+            reasons.append("template_origin_unresolved" if method == "AppendItemFromData" else "ini_expression_unresolved")
+        elif ini is None:
+            reasons.append("target_ini_missing_or_outside_scope")
+        if not isinstance(target, str):
+            reasons.append("node_expression_unresolved")
+        elif ini and target not in ini.sections:
+            reasons.append("target_section_missing")
+        relation["reasons"] = reasons
+        variants = self.variants.setdefault(node.start_byte, [])
+        if relation not in variants:
+            variants.append(relation)
+        if ini and isinstance(target, str) and target in ini.sections:
+            if method == "CreateItemData":
+                return Template(ini.path, target, self.path, node.start_point.row + 1)
+            if isinstance(receiver, Ref):
+                # A dynamic instance name is retained as an expression, never a template rename.
+                instance = renamed if isinstance(renamed, str) and renamed else target
+                raw_index = positions[2] + int(explicit_self) if positions[2] is not None else None
+                if positions[2] is not None and len(args) > positions[2] and renamed is None and txt(arg_nodes_at(node, raw_index)) != "nil":
+                    instance = "{" + txt(arg_nodes_at(node, raw_index)) + "}"
+                created = Ref(ini.path, target, receiver.host_ini, receiver.runtime_path + "/" + instance)
+                self.parents[created] = receiver
+                self.created.setdefault(created, []).append(node.start_byte)
+                return created
+        return UNKNOWN
+
+    def analyze(self):
+        self.block(self.tree.root_node, self.base)
+        initial = list(self.functions)
+        # Invalidate captured variables written by any function before independent
+        # entry-point analysis; declaration order is not runtime invocation order.
+        for fn in initial:
+            local_names = self.local_names(fn.node)
+            body = field(fn.node, "body")
+            for child in walk(body) if body else []:
+                if child.type != "assignment_statement" or child.parent.type == "variable_declaration":
+                    continue
+                variables = next((c for c in child.named_children if c.type == "variable_list"), None)
+                for target in variables.named_children if variables else []:
+                    name = txt(target)
+                    if target.type == "identifier" and name not in local_names:
+                        binding = fn.closure.get(name) or self.globals.get(name)
+                        if binding:
+                            binding.value = UNKNOWN
+        # Initialize proven template caches before analyzing consumers.
+        initial.sort(key=lambda f: f.name != "OnFrameCreate")
+        for fn in initial:
+            self.invoke(fn, [])
+        for offset, record in self.records.items():
+            variants = self.variants.get(offset, [])
+            proven = [v for v in variants if not v["reasons"]]
+            record["other_contexts"] = [v for v in variants if v["reasons"]] if proven else []
+            record["relations"] = proven or variants
+            record["status"] = "resolved" if proven else "unresolved"
+            record["reasons"] = sorted({r for v in (proven or variants) for r in v["reasons"]}) or ([] if proven else ["unsupported_context"])
+            if self.tree.root_node.has_error:
+                record["status"] = "unresolved"
+                record["reasons"].append("lua_parse_error")
+            if self.steps > 80000:
+                record["analysis_limit_reached"] = True
+            yield record
+
+
+def arg_nodes_at(node, index):
+    args = field(node, "arguments")
+    return args.named_children[index] if args and index < len(args.named_children) else None
+
+
+def summary(report):
+    records = report["records"]
+    return {
+        "ini_files": sum(f["path"].casefold().endswith(".ini") for f in report["files"]),
+        "lua_files": sum(f["path"].casefold().endswith(".lua") for f in report["files"]),
+        "records": len(records), "resolved": sum(r["status"] == "resolved" for r in records),
+        "unresolved": sum(r["status"] == "unresolved" for r in records),
+        "ai_suggestions": sum(bool(r.get("ai_reviews")) for r in records),
+        "warnings": len(report["warnings"]),
+    }
+
+
+def scan(path, progress=lambda _: None, cancelled=lambda: False):
+    sources = Sources(path)
+    sources.load(progress, cancelled)
+    records = []
+    for ini in sources.inis.values():
+        for node, cfg in ini.sections.items():
+            if not cfg.get("RefPath") and not cfg.get("RefNode"):
+                continue
+            target = sources.ini(cfg.get("RefPath", "")) if cfg.get("RefPath") else None
+            reasons = []
+            if not target:
+                reasons.append("target_ini_missing_or_outside_scope")
+            if not cfg.get("RefNode") or (target and cfg["RefNode"] not in target.sections):
+                reasons.append("target_section_missing")
+            line = ini.key_lines.get((node, "RefPath"), ini.lines[node])
+            relation = {"host_ini": ini.path, "host_node": node, "host_path": "/".join(ini.chain(node)),
+                        "receiver_ini": ini.path, "target_ini": target.path if target else cfg.get("RefPath", ""),
+                        "target_node": cfg.get("RefNode", ""), "instance_name": "", "reasons": reasons,
+                        "evidence": [{"file": ini.path, "line": line}]}
+            records.append({"id": digest(f"{ini.path}:{node}:RefPath".encode())[:20], "kind": "ini_reference", "method": "RefPath/RefNode",
+                            "file": ini.path, "line": line, "function": "", "source": f"[{node}] RefPath={cfg.get('RefPath', '')}; RefNode={cfg.get('RefNode', '')}",
+                            "arguments": [cfg.get("RefPath", ""), cfg.get("RefNode", "")], "receiver_expression": node,
+                            "status": "unresolved" if reasons else "resolved", "reasons": reasons, "relations": [relation]})
+    parser = Parser(Language(tree_sitter_lua.language()))
+    for i, path in enumerate(sources.lua_files):
+        if cancelled():
+            raise InterruptedError("扫描已取消")
+        if i % 20 == 0:
+            progress(f"分析 Lua {i + 1}/{len(sources.lua_files)}：{Path(path).name}")
+        analyzer = None
+        try:
+            analyzer = Analyzer(sources, path, parser)
+            if analyzer.records:
+                records.extend(analyzer.analyze())
+            if analyzer.tree.root_node.has_error:
+                sources.warnings.append({"code": "lua_parse_error", "path": path})
+            if analyzer.steps > 80000:
+                sources.warnings.append({"code": "analysis_limit_reached", "path": path})
+        except (OSError, UnicodeError, ValueError, RecursionError) as exc:
+            sources.warnings.append({"code": "lua_analysis_failed", "path": path, "message": str(exc)})
+            if analyzer:
+                existing = {r["id"] for r in records}
+                for offset, record in analyzer.records.items():
+                    if record["id"] not in existing:
+                        records.append(dict(record, relations=analyzer.variants.get(offset, []),
+                                            status="unresolved", reasons=["lua_analysis_failed"]))
+    report = {"schema_version": 1, "tool_version": "1.0.0", "created_at": datetime.now(timezone.utc).isoformat(),
+              "default_root": str(sources.default), "ui_root": str(sources.ui), "scope": [str(sources.default), str(sources.ui / 'Script')],
+              "coverage": "bounded_static_analysis", "limits": ["运行时条件与触发次数未执行", "跨文件公共函数、动态路径、循环值和未知上下文保留为未解析", "已确定关系表示可证明的加载关系，不表示已覆盖该调用的所有运行时上下文"],
+              "files": list(sources.files.values()), "records": sorted(records, key=lambda r: (r["file"], r["line"], r["id"])),
+              "warnings": sources.warnings}
+    report["scan_id"] = digest("\n".join(f["path"] + ":" + f["sha256"] for f in report["files"]).encode())
+    report["summary"] = summary(report)
+    return report, sources

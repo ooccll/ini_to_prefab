@@ -1,0 +1,6 @@
+/build/
+/dist/*
+!/dist/UIDependencyTool.exe
+/output/
+/settings.json
+/__pycache__/
