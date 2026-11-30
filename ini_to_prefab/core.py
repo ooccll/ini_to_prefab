@@ -1063,8 +1063,10 @@ class PrefabBuilder:
         if rich:
             self.text_effect_ids[node_id] = [self.add(localization)]
             return self.add(rich)
-        special_layout = metadata and (metadata.get('vertical') or re.search(r'<[^>]+>', text))
-        if special_layout:
+        from .hd_label_layout import source_vertical
+        has_markup = bool(metadata and re.search(r'<[^>]+>', text))
+        special_layout = has_markup or source_vertical(self, cfg, metadata)
+        if has_markup:
             self.report['warnings'].append({'code': 'text_special_layout_requires_adapter', 'node': name})
         if (cfg.get('._WndType') == 'Text' and self._layout_resize(cfg) and obj['_N$overflow'] == 0
                 and target_font and not special_layout and metadata.get('measurementKnown')
@@ -1730,8 +1732,9 @@ class PrefabBuilder:
         if self.script_scrolls:
             from .script_scroll_graph import apply_script_scrolls
             apply_script_scrolls(self, self.script_scrolls)
-        from .hd_label_layout import bind_label_overflow
+        from .hd_label_layout import bind_label_overflow, bind_label_writing_modes
         bind_label_overflow(self)
+        bind_label_writing_modes(self)
         self._report_native_limits()
         return self.objects
 

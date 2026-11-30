@@ -4,7 +4,11 @@ from pathlib import Path
 import re
 
 from .core import _int, _literal_text_flag, _num
+from .hd_anchor_geometry import resolve_anchor_target
 from .hd_fonts import make_label_extension
+
+
+NONE, CLAMP, RESIZE_HEIGHT, RESIZE_WIDTH = 0, 1, 3, 5
 
 
 def fixed_text_box(cfg):
@@ -32,7 +36,7 @@ def dx_label_font(builder, label):
         return False
     # Creator imports OTF, but the installed game exporter only classifies TTF
     # and BMFont assets as non-system fonts. The store also supports explicit UUIDs.
-    return all(Path(font['path']).suffix.lower() in {'.ttf', '.fnt'}
+    return all(Path(font['path']).suffix in {'.ttf', '.TTF', '.fnt', '.FNT'}
                for font in builder.visual_assets.get('fonts', {}).values()
                if font.get('uuid') == font_uuid and font.get('path'))
 
@@ -40,6 +44,10 @@ def dx_label_font(builder, label):
 def positive_label_size(builder, label):
     size = builder.objects[label['node']['__id__']]['_contentSize']
     return all(math.isfinite(size[key]) and size[key] > 0 for key in ('width', 'height'))
+
+
+def has_rich_markup(cfg, text):
+    return _literal_text_flag(cfg.get('RichText', '1')) and bool(re.search(r'<[^>]+>', text))
 
 
 def ensure_label_extension(builder, label):
@@ -83,7 +91,7 @@ def bind_label_overflow(builder):
               label['_enableWrapText'] or label['_N$overflow'] not in (0, 1) or
               re.search(r'[\r\n]|\\[rn]', label['_string'])):
             reason = '最终文字不是固定框内的单行文本'
-        elif (_literal_text_flag(cfg.get('RichText', '1')) and re.search(r'<[^>]+>', label['_string'])):
+        elif has_rich_markup(cfg, label['_string']):
             reason = '源文本含富文本标记'
         elif not dx_label_font(builder, label):
             reason = '缺少游戏导出器可识别的字体资产'
@@ -95,3 +103,125 @@ def bind_label_overflow(builder):
             continue
         binding['reason'] = reason
         builder.report['warnings'].append({'code': 'hd_label_overflow_static', 'node': name, **binding})
+
+
+def _anchor_targets(builder):
+    targets = {spec.target for spec in builder.size_anchors.values()}
+    for name, cfg in builder.sections.items():
+        for field in ('AnchorDst', 'StretchAnchorDst'):
+            if path := cfg.get(field):
+                try:
+                    targets.add(resolve_anchor_target(name, path, builder.sections))
+                except ValueError:
+                    pass  # The anchor conversion reports unresolved references.
+    return targets
+
+
+def _resize_conflict(builder, name, cfg, label, axes, anchor_targets):
+    owner_id = label['node']['__id__']
+    # An interaction Text already has a separate display child. Its alignment
+    # Widget positions it within the source interaction rectangle without resizing it.
+    if owner_id != builder.node_ids[name]:
+        return '交互文字的换行尺寸跟随源约束，无法保留固定轴' if (
+            cfg.get('StretchAnchorDst') or cfg.get('StretchAnchorArgs')) else None
+    owner = builder.objects[owner_id]
+    if not owner['_parent'] or owner['_children'] or name in anchor_targets:
+        return '源文字框承载根位置、子节点或其它节点的锚点'
+    if cfg.get('AnchorDst') or cfg.get('AnchorArgs'):
+        return '源文字显式指定了定位锚点'
+    if cfg.get('StretchAnchorDst') or cfg.get('StretchAnchorArgs'):
+        size_anchor = builder.size_anchors.get(name)
+        if not size_anchor or any(size_anchor.offsets[axis] is not None for axis in axes):
+            return '同一轴的尺寸由源锚点控制'
+    transforms = (('PivotX', .5), ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0))
+    if any(_num(cfg.get(key), default) != default for key, default in transforms):
+        return '文字的自定义轴心或变换依赖原文字框'
+    parent = builder.objects[owner['_parent']['__id__']]
+    components = (builder.objects[ref['__id__']] for ref in parent['_components'])
+    if any(component['__type__'] == 'cc.Layout' and component.get('_enabled', True) and
+           (component.get('_N$layoutType', 0) or component.get('_resize', 0)) for component in components):
+        return '父级 Layout 使用原文字框的排版尺寸'
+    if builder.centered_layouts.get(cfg.get('._Parent'), {}).get('kind') == 'static':
+        return '父级保留源居中布局的静态矩形'
+    return None
+
+
+def _full_text_mode(builder, name, cfg, label, vertical, multiline, targets):
+    if _literal_text_flag(cfg.get('AutoSize')):
+        # KGUI removes the wrapping limit while measuring explicit AutoSize.
+        if label['_N$overflow'] == NONE:
+            return NONE, None
+        conflict = _resize_conflict(builder, name, cfg, label, (0, 1), targets)
+        return (None, conflict) if conflict else (NONE, None)
+    if not multiline:
+        conflict = _resize_conflict(builder, name, cfg, label, (0, 1), targets)
+        return (None, conflict) if conflict else (NONE, None)
+    axis = 0 if vertical else 1
+    key = 'Height' if vertical else 'Width'
+    bound = _num(cfg.get(key))
+    size = builder.objects[label['node']['__id__']]['_contentSize'][key.lower()]
+    if not (math.isfinite(bound) and bound >= 1 and math.isfinite(size) and size > 0):
+        return None, '缺少按行或列换行所需的固定边长'
+    if _literal_text_flag(cfg.get('MlAutoAdj')):
+        return None, '旧端按内容额外调整换行边长'
+    conflict = _resize_conflict(builder, name, cfg, label, (axis,), targets)
+    return (None, conflict) if conflict else (RESIZE_WIDTH if vertical else RESIZE_HEIGHT, None)
+
+
+def bind_label_writing_modes(builder):
+    caps = builder.visual_assets.get('hdCapabilities', {})
+    facts = (builder.visual_facts or {}).get('nodes', {})
+    targets = _anchor_targets(builder) if caps.get('labelVertical') or caps.get('labelResizeHeight') else set()
+    for name, cfg in builder.sections.items():
+        if cfg.get('._WndType') != 'Text':
+            continue
+        metadata = facts.get(name, {}).get('text', {})
+        vertical = source_vertical(builder, cfg, metadata)
+        multiline = bool(metadata.get('multiLine', _literal_text_flag(cfg.get('MultiLine'))))
+        full = source_show_all(cfg)
+        if not (vertical or (multiline and full)):
+            continue
+        label_id = builder._component(name, 'cc.Label')
+        if not vertical and label_id is None:
+            continue  # RichText uses its own max-width and has no Label height limit.
+        label = builder.objects[label_id] if label_id is not None else None
+        source = {key: cfg[key] for key in ('Vertical', 'VertLtoR', 'FontSpacing', 'RowSpacing', 'ShowAll',
+                                           'MultiLine', 'AutoSize', 'Width', 'Height', 'MlAutoAdj', 'FontScheme')
+                  if key in cfg}
+        binding = {'source': source, 'vertical': vertical, 'multiLine': multiline,
+                   'showAll': full, 'mapped': False}
+        builder.visual_bindings.setdefault(name, {})['labelWritingMode'] = binding
+        if not caps.get('labelVertical' if vertical else 'labelResizeHeight'):
+            reason = '目标编辑器或导出器缺少相应的 Label 排版能力'
+        elif label is None or has_rich_markup(cfg, label['_string']):
+            reason = '富文本无法使用普通 Label 的排版属性'
+        elif not dx_label_font(builder, label):
+            reason = '缺少游戏导出器可识别的字体资产'
+        elif label['_N$overflow'] not in (NONE, CLAMP):
+            if not vertical and label['_N$overflow'] == RESIZE_HEIGHT and label['_enableWrapText']:
+                binding.update(mapped=True, overflow='ResizeHeight', showAllMapped=True)
+                continue
+            reason = '已有滚动布局接管了文字的换行与尺寸'
+        else:
+            autosize = vertical and _literal_text_flag(cfg.get('AutoSize'))
+            mode, reason = (_full_text_mode(builder, name, cfg, label, vertical, multiline, targets)
+                            if full or autosize else (CLAMP, None))
+            if vertical and mode is None and positive_label_size(builder, label):
+                mode = CLAMP
+            if mode == CLAMP and not positive_label_size(builder, label):
+                mode, reason = None, '实际 Label 没有正宽高'
+            if mode is not None:
+                label.update({'_N$overflow': mode, '_enableWrapText': multiline and mode != NONE})
+                overflow = {NONE: 'None', CLAMP: 'Clamp', RESIZE_HEIGHT: 'ResizeHeight', RESIZE_WIDTH: 'ResizeWidth'}[mode]
+                binding.update(mapped=True, overflow=overflow, showAllMapped=full and mode != CLAMP)
+                if vertical:
+                    letter, column = label['_spacingX'], _int(cfg.get('RowSpacing'))
+                    if letter < 0 or column < 0:
+                        spacing_reason = 'DX 竖排间距的下限为零'
+                        reason = f'{reason}；{spacing_reason}' if reason else spacing_reason
+                    label.update(_writingMode=1, _columnDirection=int(_literal_text_flag(cfg.get('VertLtoR'))),
+                                 _verticalCharacterSpacing=max(0, letter), _verticalColumnSpacing=max(0, column))
+                    ensure_label_extension(builder, label)
+        if reason:
+            binding['reason'] = reason
+            builder.report['warnings'].append({'code': 'hd_label_writing_mode_partial', 'node': name, **binding})

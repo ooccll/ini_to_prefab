@@ -176,6 +176,21 @@ class HdCreator:
                 parser / 'Label.js': ('this._properties.autoEtc', 'this._properties.autoTip'),
                 schema: ('autoEtc:bool', 'autoTip:bool'),
             }),
+            'labelVertical': self.supports({
+                components / 'CCLabel.js': ('_writingMode:', '_columnDirection:', '_verticalCharacterSpacing:',
+                                             '_verticalColumnSpacing:', 'RESIZE_WIDTH: 5'),
+                components / 'CCLabelExt.js': ("labelProperty('writingMode'", "labelProperty('columnDirection'"),
+                parser / 'Label.js': ('this._properties.writingMode', 'this._properties.columnDirection',
+                                      'this._properties.verticalCharacterSpacing', 'this._properties.verticalColumnSpacing',
+                                      "'ResizeWidth'"),
+                schema: ('writingMode:LabelWritingMode', 'columnDirection:LabelColumnDirection',
+                         'verticalCharacterSpacing:float', 'verticalColumnSpacing:float', 'ResizeWidth'),
+            }),
+            'labelResizeHeight': self.supports({
+                components / 'CCLabel.js': ('RESIZE_HEIGHT: 3', '_enableWrapText:'),
+                parser / 'Label.js': ("'ResizeHeight'", "'enableWrap', '_enableWrapText'"),
+                schema: ('ResizeHeight', 'enableWrap:bool'),
+            }),
             'localization': self.supports({
                 components / 'CCLocalization.js': ('cc.Localization', 'tablePath:', 'key:'),
                 parser / 'Label.js': ('cc.Localization', 'textRef = localized.ref', 'labelText = localized.value'),

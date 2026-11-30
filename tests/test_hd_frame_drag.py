@@ -200,10 +200,15 @@ def test_installed_hd_exporter_keeps_drag_area_geometry_and_priority(tmp_path):
     if requires_bind:
         bind = root['object']['luaBind']
         assert bind['constVariables'] == [{'name': '_dragCount', 'value': '2'}]
-        assert {v['nodeName']: v['nodePath'] for v in bind['variables']} == {
-            '_dragHandle_1': 'Screen_dragArea_', '_dragTarget_1': '_r_o_o_t_',
+        expected = {
+            '_dragHandle_1': 'Screen_dragArea_',
             '_dragHandle_2': 'Dialog/Dialog_dragArea', '_dragTarget_2': 'Dialog',
         }
+        drag_parser = project / 'packages/creator-luacpp-support/core/parser/DragBindings.js'
+        # DX r6245 delegates an omitted drag target to the runtime's root default.
+        if 'targetReference == null ? undefined' not in drag_parser.read_text(encoding='utf-8-sig'):
+            expected['_dragTarget_1'] = '_r_o_o_t_'
+        assert {v['nodeName']: v['nodePath'] for v in bind['variables']} == expected
     drag_button = area["object"]
     assert drag_button.get("freedrag", False) is False
     assert drag_button.get("swallowTouches", True) is True

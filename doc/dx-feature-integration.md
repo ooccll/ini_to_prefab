@@ -78,6 +78,12 @@ Git 基线 `3dedb79` 在本机将 `buttonTouch` 和 `toggleFonts` 误判为假�
 
 `visualBindings.<文字>.labelOverflow` 记录源设置与映射结果。缺少目标能力或字体、自动大小、非正宽高、换行、竖排、富文本等情况保留原有转换结果，并记录 `hd_label_overflow_static`。如果公告滚动布局已经接管换行，优先保留滚动布局。
 
+### 3.7 Label 竖排和多行全显
+
+竖排从 `Vertical` 或源字体定义判断，`VertLtoR` 控制列方向，`FontSpacing` 和 `RowSpacing` 分别控制列内字距和列距。字段写入已有的 `cc.Label`，制作面板由 `cc.LabelExt` 提供。固定框裁剪用 `Clamp`，`MultiLine` 控制是否换列。显式 `AutoSize` 的竖排或多行全显文字使用 `None`，按原有显式换行测量尺寸。
+
+固定边长的 `ShowAll=1`、`MultiLine=1` 文字保留源换行限制。横排固定宽度、自动增高，竖排固定高度、自动扩宽。生成保留原初始矩形。父级 Layout、锚点或子节点依赖原文字框时，横排沿用先前的转换结果，竖排用 `Clamp` 保留原框和换列。竖排裁剪使用 DX 的字形度量和标点规则，负间距使用 DX 支持的零值。边界条件与无法等价的源设置写入 `visualBindings.<文字>.labelWritingMode` 和 `hd_label_writing_mode_partial`。
+
 ## 4. 多语言扩展与现有映射回归
 
 **富文本与五表限制。** [词条解析](../ini_to_prefab/hd_localization.py)处理公共表、根节点私表以及目标 TXT 优先、KBT 后备的规则。普通文字绑定到实际显示的 Label；启用富文本且词条包含可验证的 `<text>…</text>` 分段时，生成 `cc.RichText + cc.Localization`。支持分段文字、换行、引号、`<KEY …>` 和可用同一 TTF 表达的字号与颜色。分段含未知属性、不匹配的字体、描边或阴影时保留静态文字并告警。输入框和占位文字沿用静态文案。见[富文本映射](../ini_to_prefab/hd_rich_text.py)。

@@ -203,6 +203,11 @@ def test_auto_package_round_trips_new_dx_fields(tmp_path, monkeypatch):
                 'Art': {'._WndType': 'Handle', '._Parent': 'Dialog', 'Width': '90', 'Height': '70'},
                 'Message': {'._WndType': 'Text', '._Parent': 'Art', '$Text': 'STR_TONG_WAR_TIP', 'RichText': '1',
                             'Width': '100', 'Height': '44', 'FontScheme': '0', 'EventID': '1'}}
+    for name, extra in [('LabelTips', {'AutoTip': '1'}),
+                        ('WrappedLabel', {'MultiLine': '1'}),
+                        ('VerticalLabel', {'Vertical': '1', 'VertLtoR': '1', 'MultiLine': '1'})]:
+        sections[name] = {'._WndType': 'Text', '._Parent': 'Dialog', '$Text': 'Keep this entire label text',
+                          'OrgText': '1', 'Width': '60', 'Height': '32', 'FontScheme': '0', **extra}
     for name, extra in [('Glass', {'ImageType': '16', 'CommonAlpha': '1', 'EventID': '1'}),
                         ('Plain', {'CommonAlpha': '1'}), ('Neighbor', {'CommonAlpha': '0'})]:
         sections[name] = {'._WndType': 'Image', '._Parent': 'Art', 'Image': 'ui/Image/Screen/Glass.png',
@@ -232,6 +237,12 @@ def test_auto_package_round_trips_new_dx_fields(tmp_path, monkeypatch):
     assert states['checkedNormalFontSchemeId'] == 4 and states['labelTarget'].endswith('Caption')
     assert nodes['Message__text']['textRef']['key'] == 'STR_TONG_WAR_TIP'
     assert nodes['Message__text']['text'] == '<font>帮会正在开战中</font>'
+    assert nodes['LabelTips']['autoTip'] and nodes['LabelTips']['overflowType'] == 'Clamp'
+    assert nodes['WrappedLabel']['enableWrap'] and nodes['WrappedLabel']['overflowType'] == 'ResizeHeight'
+    assert nodes['VerticalLabel']['writingMode'] == 'Vertical' and nodes['VerticalLabel']['columnDirection'] == 'LeftToRight'
+    assert nodes['VerticalLabel']['enableWrap'] and nodes['VerticalLabel']['overflowType'] == 'ResizeWidth'
+    assert all(nodes[name]['labelText'] == 'Keep this entire label text'
+               for name in ('LabelTips', 'WrappedLabel', 'VerticalLabel'))
     # Resolve the exported references through the DX editor's two-language
     # preview contract using an isolated translation pack.
     localized = client / 'i18n/en_US/ui/Scheme/Case'

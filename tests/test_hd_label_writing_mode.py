@@ -1,0 +1,182 @@
+import json
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+from ini_to_prefab.default_paths import DEFAULT_ASSETS_ROOT
+from ini_to_prefab.planning import execute_plan
+from ini_to_prefab.target_creator import load_hd_project
+from test_existing_components_only import build, plan_for
+from test_hd_label_layout import DX, EXPORTER, FONT_UUID, FULL_TEXT, labels_in, text_section
+
+
+CAPABILITIES = {'labelVertical': True, 'labelResizeHeight': True}
+MULTILINE_TEXT = FULL_TEXT + '\n下一行也要完整保留'
+
+
+def box_for(label, objects):
+    size = objects[label['node']['__id__']]['_contentSize']
+    return size['width'], size['height']
+
+
+@pytest.mark.parametrize(('settings', 'direction', 'wrap'), [
+    ({}, 0, False),
+    ({'VertLtoR': '1', 'MultiLine': '1'}, 1, True),
+])
+def test_vertical_fixed_clip_maps_direction_spacing_and_wrap(settings, direction, wrap):
+    _, objects, _ = build({'Caption': text_section(Vertical='1', ShowAll='0', FontSpacing='2', RowSpacing='4',
+                                                   **settings)},
+                          visual_assets={'hdCapabilities': CAPABILITIES}, font_uuid=FONT_UUID)
+
+    label = labels_in(objects)['Caption']
+    assert label['_writingMode'] == 1
+    assert label['_columnDirection'] == direction
+    assert label['_verticalCharacterSpacing'] == 2
+    assert label['_verticalColumnSpacing'] == 4
+    assert label['_N$overflow'] == 1
+    assert label['_enableWrapText'] is wrap
+    assert label['_string'] == FULL_TEXT
+    assert box_for(label, objects) == (60, 22)
+    assert [obj['node'] for obj in objects if obj['__type__'] == 'cc.LabelExt'] == [label['node']]
+
+
+def test_font_definition_can_request_vertical_writing():
+    _, objects, _ = build({'Caption': text_section(FontScheme='5', ShowAll='0', FontSpacing='2')},
+                          font_schemes={5: {'FontID': '7', 'FontScale': '1.5'}},
+                          font_defs={7: {'Vertical': '1', 'Size': '12'}},
+                          visual_assets={'hdCapabilities': CAPABILITIES}, font_uuid=FONT_UUID)
+
+    label = labels_in(objects)['Caption']
+    assert label['_writingMode'] == 1
+    assert label['_verticalCharacterSpacing'] == 3
+
+
+def test_vertical_auto_size_uses_natural_dimensions_when_source_starts_at_zero():
+    _, objects, _ = build({'Caption': text_section(Vertical='1', AutoSize='1', MultiLine='1', ShowAll='0',
+                                                   Width='0', Height='0', **{'$Text': MULTILINE_TEXT})},
+                          visual_assets={'hdCapabilities': CAPABILITIES}, font_uuid=FONT_UUID)
+
+    label = labels_in(objects)['Caption']
+    assert label['_writingMode'] == 1
+    assert label['_N$overflow'] == 0
+    assert label['_enableWrapText'] is False
+    assert label['_string'] == MULTILINE_TEXT
+
+
+@pytest.mark.parametrize(('vertical', 'overflow'), [('0', 3), ('1', 5)])
+def test_multiline_show_all_wraps_and_resizes_only_the_correct_axis(vertical, overflow):
+    _, objects, _ = build({'Caption': text_section(Vertical=vertical, MultiLine='1', ShowAll='1',
+                                                   **{'$Text': MULTILINE_TEXT})},
+                          visual_assets={'hdCapabilities': CAPABILITIES}, font_uuid=FONT_UUID)
+
+    label = labels_in(objects)['Caption']
+    assert label.get('_writingMode', 0) == int(vertical)
+    assert label['_N$overflow'] == overflow
+    assert label['_enableWrapText'] is True
+    assert label['_string'] == label['_N$string'] == MULTILINE_TEXT
+    assert box_for(label, objects) == (60, 22)
+
+
+@pytest.mark.parametrize(('vertical', 'overflow', 'wrap'), [('0', 0, False), ('1', 1, True)])
+def test_multiline_show_all_keeps_conservative_overflow_under_parent_flow(vertical, overflow, wrap):
+    _, objects, report = build({
+        'Flow': {'._WndType': 'Handle', '._Parent': 'Root', 'Width': '100', 'Height': '80', 'HandleType': '3'},
+        'Caption': text_section(Vertical=vertical, MultiLine='1', ShowAll='1', **{'._Parent': 'Flow'}),
+    }, visual_assets={'hdCapabilities': CAPABILITIES}, font_uuid=FONT_UUID)
+
+    label = labels_in(objects)['Caption']
+    assert label.get('_writingMode', 0) == int(vertical)
+    assert label['_N$overflow'] == overflow
+    assert label['_enableWrapText'] is wrap
+    assert box_for(label, objects) == (60, 22)
+    assert any(w['code'] == 'hd_label_writing_mode_partial' and w['node'] == 'Caption'
+               for w in report['warnings'])
+
+
+@pytest.mark.parametrize(('vertical', 'anchor_args', 'overflow'), [
+    ('0', 'true,0,false,0', 3),
+    ('0', 'false,0,true,0', 0),
+    ('1', 'false,0,true,0', 5),
+    ('1', 'true,0,false,0', 1),
+])
+def test_multiline_show_all_respects_size_anchor_on_growing_axis(vertical, anchor_args, overflow):
+    _, objects, report = build({
+        'Target': {'._WndType': 'WndWindow', '._Parent': 'Root', 'Width': '60', 'Height': '22'},
+        'Caption': text_section(Vertical=vertical, MultiLine='1', ShowAll='1', StretchAnchorDst='Target',
+                                StretchAnchorArgs=anchor_args),
+    }, visual_assets={'hdCapabilities': dict(CAPABILITIES, widgetSizeAnchor=True)}, font_uuid=FONT_UUID)
+
+    label = labels_in(objects)['Caption']
+    assert label['_N$overflow'] == overflow
+    assert box_for(label, objects) == (60, 22)
+    assert any(w['code'] == 'hd_label_writing_mode_partial' and w['node'] == 'Caption'
+               for w in report['warnings']) == (overflow not in (3, 5))
+
+
+@pytest.mark.parametrize(('capabilities', 'font'), [({}, FONT_UUID), (CAPABILITIES, None)])
+def test_vertical_without_target_support_or_font_keeps_original_mapping(capabilities, font):
+    _, objects, report = build({'Caption': text_section(Vertical='1', MultiLine='1', ShowAll='0')},
+                               visual_assets={'hdCapabilities': capabilities}, font_uuid=font)
+
+    label = labels_in(objects)['Caption']
+    assert label.get('_writingMode', 0) == 0
+    assert label['_N$overflow'] == 1
+    assert label['_enableWrapText'] is True
+    assert label['_string'] == FULL_TEXT
+    assert any(w['code'] == 'hd_label_writing_mode_partial' and w['node'] == 'Caption'
+               for w in report['warnings'])
+
+
+def test_vertical_negative_spacing_keeps_source_values_in_partial_report():
+    _, objects, report = build({'Caption': text_section(Vertical='1', ShowAll='0', FontSpacing='-2',
+                                                        RowSpacing='-3')},
+                               visual_assets={'hdCapabilities': CAPABILITIES}, font_uuid=FONT_UUID)
+
+    label = labels_in(objects)['Caption']
+    assert label['_verticalCharacterSpacing'] == label['_verticalColumnSpacing'] == 0
+    warning, = (row for row in report['warnings'] if row['code'] == 'hd_label_writing_mode_partial')
+    assert warning['source']['FontSpacing'] == '-2'
+    assert warning['source']['RowSpacing'] == '-3'
+
+
+def test_label_writing_modes_round_trip_through_installed_dx_exporter(tmp_path):
+    schema = EXPORTER / 'CreatorReader.fbs'
+    font_meta = DEFAULT_ASSETS_ROOT / 'Fonts/fzht_GBK.TTF.meta'
+    if (not shutil.which('node') or not (EXPORTER / 'bin/flatc.exe').is_file()
+            or not font_meta.is_file() or not schema.is_file()
+            or 'verticalCharacterSpacing:' not in schema.read_text(encoding='utf-8-sig')):
+        pytest.skip('requires installed DX Label writing mode exporter, Node and font')
+    manifest = {'inputs': []}
+    assert load_hd_project(DX, manifest)
+    assert all(manifest['hdCapabilities'][key] for key in CAPABILITIES)
+    font_uuid = json.loads(font_meta.read_text(encoding='utf-8-sig'))['uuid']
+    _, objects, _ = build({
+        'VerticalClip': text_section(Vertical='1', VertLtoR='1', ShowAll='0', FontSpacing='2', RowSpacing='4'),
+        'VerticalFull': text_section(Vertical='1', MultiLine='1', **{'$Text': MULTILINE_TEXT}),
+        'HorizontalFull': text_section(Vertical='0', MultiLine='1', **{'$Text': MULTILINE_TEXT}),
+    }, visual_assets=manifest, font_uuid=font_uuid)
+
+    prefab = tmp_path / 'WritingModes.prefab'
+    generation = execute_plan(plan_for(objects), prefab, tmp_path / 'generation.json')
+    assert generation['ok'], generation
+    assert generation['validation']['errors'] == 0
+    result = subprocess.run(['node', Path(__file__).with_name('verify_hd_export.js'), prefab, DX],
+                            capture_output=True, encoding='utf-8', timeout=60)
+    assert result.returncode == 0, result.stderr
+
+    decoded = {child['object']['node']['name']: child['object']
+               for child in json.loads(result.stdout)['root']['children'] if child['object_type'] == 'Label'}
+    clipped = decoded['VerticalClip']
+    assert clipped['writingMode'] == 'Vertical'
+    assert clipped['columnDirection'] == 'LeftToRight'
+    assert clipped['verticalCharacterSpacing'] == 2
+    assert clipped['verticalColumnSpacing'] == 4
+    assert clipped['overflowType'] == 'Clamp'
+    assert clipped['labelText'] == FULL_TEXT
+    for name, mode in {'VerticalFull': 'ResizeWidth', 'HorizontalFull': 'ResizeHeight'}.items():
+        label = decoded[name]
+        assert label['overflowType'] == mode
+        assert label['enableWrap'] is True
+        assert label['labelText'] == MULTILINE_TEXT

@@ -172,7 +172,7 @@ def _axis_conflicts(objects, components, layouts, positions, handle_autosizes):
         label = _enabled(components, node, 'cc.Label')
         if label:
             overflow = label.get('_N$overflow', label.get('_overflow', 0))
-            auto_size = SIZE if overflow == 0 else HEIGHT if overflow == 3 else 0
+            auto_size = {0: SIZE, 3: HEIGHT, 5: WIDTH}.get(overflow, 0)
             block(node, auto_size, '节点尺寸由 Label 自动测量')
         scrollbar = _enabled(components, node, 'cc.Scrollbar')
         if scrollbar and not scrollbar.get('fixedHandleLength'):
