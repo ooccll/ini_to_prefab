@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from .incremental import file_index, input_hashes, interface_scripts, merge_scans, path_key, relation_paths, snapshot_entries, snapshot_record
 from .scanner import summary
 from .source import Sources, digest
 
@@ -43,6 +44,13 @@ def response_schema():
         "explanation": {"type": "string"}, "relations": {"type": "array", "items": relation}},
         "required": ["id", "status", "explanation", "relations"], "additionalProperties": False}
     return {"type": "object", "properties": {"scan_id": {"type": "string"}, "results": {"type": "array", "items": result}}, "required": ["scan_id", "results"], "additionalProperties": False}
+
+
+def response_ids(response):
+    results = response.get("results") if isinstance(response, dict) else None
+    if not isinstance(results, list):
+        return set()
+    return {result["id"] for result in results if isinstance(result, dict) and isinstance(result.get("id"), str)}
 
 
 def write_json(path: Path, value):
@@ -97,14 +105,33 @@ def _reuse_ai_reviews(report, previous_path):
             record["ai_reviews"] = saved
 
 
-def save_report(report, directory, *, if_missing=False, reuse_ai=False):
+def _merge_saved_reviews(report, previous):
+    if previous["scan_id"] != report["scan_id"] or Path(previous["ui_root"]) != Path(report["ui_root"]):
+        raise ValueError("固定目录中的扫描结果已更新，请重新打开最新扫描结果。")
+    reviews = {row["id"]: row["ai_reviews"] for row in report["records"] if row.get("ai_reviews")}
+    for row in previous["records"]:
+        if row["id"] in reviews:
+            saved = row.setdefault("ai_reviews", [])
+            saved.extend(review for review in reviews[row["id"]] if review not in saved)
+    return previous
+
+
+def save_report(report, directory, *, if_missing=False, reuse_ai=False, incremental=False, ai_update=False):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     previous = directory / "scan.json"
     with _report_write_lock(directory):
         if if_missing and previous.exists():
             return
-        if reuse_ai:
+        if incremental:
+            try:
+                saved = load_report(previous)
+            except (FileNotFoundError, ValueError):
+                saved = None
+            report.update(merge_scans(saved, report))
+        elif ai_update and previous.is_file():
+            report.update(_merge_saved_reviews(report, load_report(previous)))
+        elif reuse_ai:
             _reuse_ai_reviews(report, previous)
         with tempfile.TemporaryDirectory(prefix=".report-", dir=directory) as staging:
             staged = Path(staging)
@@ -152,11 +179,22 @@ def _write_report_files(report, directory):
     write_json(directory / "ai-reviews.json", {"scan_id": report["scan_id"], "records": [{"id": r["id"], "file": r["file"], "line": r["line"], "reviews": r["ai_reviews"]} for r in report["records"] if r.get("ai_reviews")]})
 
 
-def sources_for(report):
+def sources_for(report, ids=None, *, inis=()):
     selected = report.get('selected_ini') or report.get('selected_directory')
     path = Path(report['ui_root']).parent / selected if selected else report['default_root']
     sources = Sources(path)
     sources.load()
+    if report.get("scan_mode") == "incremental" or ids is not None or inis:
+        index = file_index(report)
+        entry_inputs = snapshot_entries(report, index) if inis else {}
+        snapshots = [entry_inputs.get(ini, {}) for ini in inis]
+        snapshots.extend(snapshot_record(record, index)["input_hashes"] for record in report["records"]
+                         if ids is None or record["id"] in ids)
+        for hashes in snapshots:
+            for source, expected in hashes.items():
+                if sources.files.get(path_key(source), {}).get("sha256") != expected:
+                    raise ValueError(f"源文件已变化，请先重新扫描对应 INI 或目录：{source}")
+        return sources
     expected = {f["path"].casefold(): f["sha256"] for f in report["files"]}
     actual = {k: f["sha256"] for k, f in sources.files.items()}
     if expected != actual:
@@ -173,29 +211,19 @@ def dynamic_load_groups(report):
     if selected:
         return {selected: [record["id"] for record in records]}
 
-    entry_ini = report.get("entry_ini")
-    paths = entry_ini if entry_ini is not None else (entry["path"] for entry in report["files"])
-    inis = {path.casefold(): path for path in paths if path.casefold().endswith(".ini")}
-    dependencies = {path.casefold(): [dep.casefold() for dep in targets]
-                    for path, targets in report.get("lua_dependencies", {}).items()}
+    by_ini = interface_scripts(report)
+    inis = {path_key(path): path for path in by_ini}
     script_owners = {}
-    for key, ini in inis.items():
-        pending = [key[:-4] + ".lua"]
-        visited = set()
-        while pending:
-            path = pending.pop()
-            if path in visited:
-                continue
-            visited.add(path)
-            script_owners.setdefault(path, set()).add(ini)
-            pending.extend(dependencies.get(path, ()))
+    for ini, paths in by_ini.items():
+        for path in paths:
+            script_owners.setdefault(path_key(path), set()).add(ini)
 
     groups = {}
     for record in records:
         relations = record["relations"] + record.get("other_contexts", [])
-        hosts = {relation.get("host_ini", "").casefold() for relation in relations}
+        hosts = {path_key(relation.get("host_ini", "")) for relation in relations}
         owners = {inis[host] for host in hosts if host in inis}
-        for ini in owners or script_owners.get(record["file"].casefold(), {""}):
+        for ini in owners or script_owners.get(path_key(record["file"]), {""}):
             groups.setdefault(ini, []).append(record["id"])
     return dict(sorted(groups.items(), key=lambda item: (not item[0], item[0].casefold())))
 
@@ -283,7 +311,8 @@ def merge_ai(report, sources, response, provider="外部 AI", allowed_ids=None, 
             for ini in (host, receiver, target):
                 sources.read(ini.path, check_hash=True)
         sources.read(record["file"], check_hash=True)
-        pending.append((record, dict(result, provider=provider, validation="文件、分节、行号及哈希通过；语义待人工复核")))
+        pending.append((record, dict(result, provider=provider, validation="文件、分节、行号及哈希通过；语义待人工复核",
+                                     input_hashes=input_hashes(relation_paths(relations), sources.files))))
     if allowed_ids is not None and seen != set(allowed_ids):
         raise ValueError("AI 返回的任务集合不完整；本批未回填")
     for record, result in pending:
@@ -291,3 +320,15 @@ def merge_ai(report, sources, response, provider="外部 AI", allowed_ids=None, 
             record["ai_reviews"].append(result)
     report["summary"] = summary(report)
     return len(pending)
+
+
+def save_ai_response(report, sources, response, directory, provider="外部 AI", allowed_ids=None, *,
+                     dynamic_only=False, protect_snapshot=False):
+    ids = response_ids(response)
+    records = [dict(row, ai_reviews=list(row.get("ai_reviews", []))) if row["id"] in ids else row
+               for row in report["records"]]
+    updated = dict(report, records=records)
+    count = merge_ai(updated, sources, response, provider, allowed_ids, dynamic_only=dynamic_only)
+    save_report(updated, directory, ai_update=protect_snapshot)
+    report.update(updated)
+    return count

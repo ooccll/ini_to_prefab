@@ -29,7 +29,7 @@ def main():
         run()
         return
     from .gui import output_guard, home_dir
-    from .report import export_tasks, merge_ai, save_report, sources_for
+    from .report import export_tasks, response_ids, save_ai_response, save_report, sources_for
     from .scanner import scan
     if args.command == "scan":
         report, _ = scan(args.path, lambda message: print(message, flush=True))
@@ -40,14 +40,16 @@ def main():
         print(json.dumps(list_models(find_codex(), home_dir()), ensure_ascii=False, indent=2))
     else:
         report = json.loads(Path(args.report).read_text(encoding="utf-8"))
-        sources = sources_for(report)
         output = output_guard(args.out, report)
         if args.command == "export-tasks":
+            ids = {record["id"] for record in report["records"] if record["status"] == "unresolved"}
+            sources = sources_for(report, ids=ids)
             print(export_tasks(report, sources, output))
         else:
             response = json.loads(Path(args.response).read_text(encoding="utf-8-sig"))
-            print(merge_ai(report, sources, response))
-            save_report(report, output)
+            sources = sources_for(report, ids=response_ids(response))
+            print(save_ai_response(report, sources, response, output,
+                                   protect_snapshot=Path(args.report).resolve() == output / "scan.json"))
 
 
 if __name__ == "__main__":

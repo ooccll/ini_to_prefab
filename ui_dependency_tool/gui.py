@@ -12,7 +12,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .codex import analyze_batch, find_codex, list_models
-from .report import dynamic_load_groups, export_tasks, load_report, merge_ai, save_report, sources_for, write_json
+from .incremental import scan_path
+from .report import dynamic_load_groups, export_tasks, load_report, response_ids, save_ai_response, save_report, sources_for, write_json
 from .scanner import scan
 
 
@@ -111,7 +112,7 @@ class App:
         self.button(second, "按 INI 分析", self.analyze, side="left", padx=3)
         self.button(second, "导出 AI 任务包", self.export_tasks, side="left", padx=3)
         self.button(second, "导入 AI 结果", self.import_ai, side="left", padx=3)
-        ttk.Label(ai, text="按 INI 分析该界面的全部动态加载，每批最多 5 条。AI 建议附来源证据，可重试或换模型。").pack(anchor="w", pady=(7, 0))
+        ttk.Label(ai, text="可选择多个 INI，分析所选界面的全部动态加载，每批最多 5 条。AI 建议附来源证据。").pack(anchor="w", pady=(7, 0))
         toolbar = ttk.Frame(main)
         toolbar.pack(fill="x", pady=(0, 8))
         ttk.Label(toolbar, text="显示").pack(side="left")
@@ -230,7 +231,7 @@ class App:
             if self.cancel.is_set():
                 raise InterruptedError("扫描已取消")
             output = output_guard(self.default_output, report)
-            save_report(report, output, reuse_ai=True)
+            save_report(report, output, incremental=True)
             return report, sources, output
         self.launch(operation, self.scanned)
 
@@ -238,8 +239,7 @@ class App:
         if result is None:
             return
         self.report, self.sources, self.output = result
-        selected = self.report.get('selected_ini') or self.report.get('selected_directory')
-        self.path.set(str(Path(self.report['ui_root']).parent / selected) if selected else self.report["default_root"])
+        self.path.set(scan_path(self.report))
         self.populate()
         self.set_detail("")
         self.status.set(f"{message}：{self.output}")
@@ -365,7 +365,7 @@ class App:
         query = tk.StringVar(master=window)
         entry = ttk.Entry(frame, textvariable=query)
         entry.grid(row=0, column=1, columnspan=2, sticky="ew", pady=(0, 8))
-        table = ttk.Treeview(frame, columns=("ini", "loads"), show="headings", selectmode="browse")
+        table = ttk.Treeview(frame, columns=("ini", "loads"), show="headings", selectmode="extended")
         table.heading("ini", text="INI 路径")
         table.heading("loads", text="动态加载条数")
         table.column("ini", minwidth=250)
@@ -376,41 +376,51 @@ class App:
         table.configure(yscrollcommand=scroll.set)
 
         paths = {str(index): path for index, path in enumerate(groups)}
+        selected = set(paths) if len(paths) == 1 else set()
 
         def analyze_selection():
-            selected = table.selection()
+            sync_selection()
             if selected:
-                path = paths[selected[0]]
+                chosen = {path: groups[path] for row, path in paths.items() if row in selected}
                 window.destroy()
-                self.analyze_ini(path, groups[path])
+                self.analyze_inis(chosen)
 
         actions = ttk.Frame(frame)
-        actions.grid(row=2, column=0, columnspan=3, sticky="e", pady=(8, 0))
-        ttk.Button(actions, text="取消", command=window.destroy).pack(side="left", padx=(0, 8))
+        actions.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        ttk.Label(actions, text="Ctrl 或 Shift 多选").pack(side="left")
+        selection_count = tk.StringVar(master=window)
+        ttk.Label(actions, textvariable=selection_count).pack(side="left", padx=12)
         confirm = ttk.Button(actions, text="分析", command=analyze_selection, state="disabled")
-        confirm.pack(side="left")
+        confirm.pack(side="right")
+        ttk.Button(actions, text="取消", command=window.destroy).pack(side="right", padx=(0, 8))
 
-        def update_confirm(_=None):
-            confirm.configure(state="normal" if table.selection() else "disabled")
+        def update_confirm():
+            selection_count.set(f"已选 {len(selected)} 项")
+            confirm.configure(state="normal" if selected else "disabled")
+
+        def sync_selection(_=None):
+            # Keep choices that are currently hidden by the search.
+            selected.difference_update(table.get_children())
+            selected.update(table.selection())
+            update_confirm()
 
         def refresh(*_):
-            selected = table.selection()
+            sync_selection()
             table.delete(*table.get_children())
             text = query.get().strip().replace("\\", "/").casefold()
             for row_id, path in paths.items():
                 label = analysis_ini_label(path)
                 if text in (path or label).casefold():
                     table.insert("", "end", iid=row_id, values=(label, len(groups[path])))
-            shown = table.get_children()
-            if selected and selected[0] in shown:
-                table.selection_set(selected[0])
-            elif len(shown) == 1:
-                table.selection_set(shown[0])
-            update_confirm()
+            table.selection_set([row for row in table.get_children() if row in selected])
+
+        def select_visible(_):
+            table.selection_add(table.get_children())
+            return "break"
 
         query.trace_add("write", refresh)
-        table.bind("<<TreeviewSelect>>", update_confirm)
-        table.bind("<Double-1>", lambda event: analyze_selection() if table.identify_row(event.y) else None)
+        table.bind("<<TreeviewSelect>>", sync_selection)
+        table.bind("<Control-a>", select_visible)
         window.bind("<Return>", lambda _: analyze_selection())
         window.bind("<Escape>", lambda _: window.destroy())
         refresh()
@@ -418,27 +428,38 @@ class App:
         entry.focus_set()
         return window
 
-    def analyze_ini(self, ini_path, ids):
+    def analyze_inis(self, groups):
         executable = self.exe.get()
         model = self.selected_model()
         model_id = model["id"] if model else ""
         effort = "" if self.effort.get() == "默认" else self.effort.get()
         output, report = self.output, self.report
-        label = analysis_ini_label(ini_path)
+        seen = set()
+        batches = []
+        scopes = {}
+        for ini, ids in groups.items():
+            for ident in ids:
+                scopes.setdefault(ident, []).append(ini)
+            unique = [ident for ident in ids if ident not in seen]
+            seen.update(unique)
+            batches.extend((ini, unique[index:index + 5]) for index in range(0, len(unique), 5))
+
         def operation(progress):
-            sources = sources_for(report)
-            for index in range(0, len(ids), 5):
+            sources = sources_for(report, ids=seen, inis=groups)
+            run = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            for index, (ini, batch) in enumerate(batches, 1):
                 if self.cancel.is_set():
                     raise InterruptedError("AI 分析已取消，已完成的批次保留在结果中")
-                batch = ids[index:index + 5]
-                progress(f"{label} · AI 批次 {index // 5 + 1}/{(len(ids) + 4) // 5}")
-                response = analyze_batch(executable, model_id, effort, report, sources, batch, home_dir(), progress, self.cancel.is_set, interface_ini=ini_path)
-                write_json(output / f"ai-response-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{index // 5 + 1}.json", response)
+                progress(f"{analysis_ini_label(ini)} · AI 批次 {index}/{len(batches)}")
+                context = {ident: scopes[ident] for ident in batch if len(scopes[ident]) > 1}
+                response = analyze_batch(executable, model_id, effort, report, sources, batch, home_dir(),
+                                         progress, self.cancel.is_set, interface_ini=ini, interface_context=context)
+                write_json(output / f"ai-response-{run}-{index}.json", response)
                 provider = response.get("provider_metadata", {}).get("model") or model_id or "Codex CLI 默认模型"
-                merge_ai(report, sources, response, provider, set(batch), dynamic_only=True)
-                save_report(report, output)
-            return len(ids)
-        self.launch(operation, lambda count: (self.populate(), self.status.set(f"{label} · AI 已处理 {count} 条，建议待复核")))
+                save_ai_response(report, sources, response, output, provider, set(batch), dynamic_only=True,
+                                 protect_snapshot=output == self.default_output.resolve())
+            return len(seen)
+        self.launch(operation, lambda count: (self.populate(), self.status.set(f"AI 已处理 {count} 条，建议待复核")))
 
     def export(self):
         if not self.report:
@@ -461,7 +482,7 @@ class App:
             return
         report = self.report
         def operation(progress):
-            sources = sources_for(report)
+            sources = sources_for(report, ids=ids)
             return export_tasks(report, sources, output_guard(Path(directory) / "ai-tasks", report), ids)
         self.launch(operation, lambda count: self.status.set(f"已导出 {count} 条任务，可交给外部 AI 分析后导入 response.json"))
 
@@ -473,10 +494,10 @@ class App:
             return
         report = self.report
         def operation(progress):
-            sources = sources_for(report)
-            count = merge_ai(report, sources, json.loads(Path(path).read_text(encoding="utf-8-sig")))
-            save_report(report, self.output)
-            return count
+            response = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+            sources = sources_for(report, ids=response_ids(response))
+            return save_ai_response(report, sources, response, self.output,
+                                    protect_snapshot=self.output == self.default_output.resolve())
         self.launch(operation, lambda count: (self.populate(), self.status.set(f"已导入 {count} 条 AI 分析，建议待复核")))
 
     def show_warnings(self):

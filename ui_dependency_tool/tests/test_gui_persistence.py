@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("tkinter")
 
 from ui_dependency_tool import gui
-from ui_dependency_tool.report import save_report
+from ui_dependency_tool.report import dynamic_load_groups, save_report
 from ui_dependency_tool.scanner import scan
 
 
@@ -101,10 +101,11 @@ def test_fixed_scan_restores_imported_ai_and_refreshes_when_source_changes(tmp_p
         assert not any(path.is_dir() for path in output.iterdir())
 
 
-def test_choose_ini_analyzes_all_its_dynamic_loads_across_batches(tmp_path, source_ini, open_app, monkeypatch):
+def test_choose_multiple_inis_analyzes_their_dynamic_loads_across_batches(tmp_path, source_ini, open_app, monkeypatch):
     ini_path = "ui/Config/Default/Panel/Panel.ini"
+    import_call = 'dofile("Shared.lua")\n'
     source_ini.with_suffix(".lua").write_text(
-        f'local INI = "{ini_path}"\n'
+        import_call + f'local INI = "{ini_path}"\n'
         'local panel = Station.Lookup("Panel")\n'
         'panel:AppendItemFromIni(INI, "Template")\n'
         + 'unknown:AppendItemFromIni(INI, "Template")\n' * 5,
@@ -112,16 +113,18 @@ def test_choose_ini_analyzes_all_its_dynamic_loads_across_batches(tmp_path, sour
     )
     other_ini = source_ini.with_name("Other.ini")
     other_ini.write_text("[Other]\n._WndType=WndFrame\n", encoding="utf-8")
-    other_ini.with_suffix(".lua").write_text(
-        f'unknown:AppendItemFromIni("{ini_path}", "Template")\n', encoding="utf-8",
-    )
+    load = f'unknown:AppendItemFromIni("{ini_path}", "Template")\n'
+    other_ini.with_suffix(".lua").write_text(import_call + load, encoding="utf-8")
+    source_ini.with_name("Shared.lua").write_text(load, encoding="utf-8")
+    source_ini.with_name("Distractor.ini").write_text("[Distractor]\n._WndType=WndFrame\n", encoding="utf-8")
+    source_ini.with_name("Distractor.lua").write_text(load, encoding="utf-8")
     with source_ini.open("a", encoding="utf-8") as config:
         config.write("[Reference]\n._Parent=Panel\nRefPath=Panel/Other.ini\nRefNode=Other\n")
 
     calls = []
 
-    def mock_analyze(_exe, _model, _effort, report, _sources, ids, *_args, interface_ini):
-        calls.append((interface_ini, list(ids)))
+    def mock_analyze(_exe, _model, _effort, report, _sources, ids, *_args, interface_ini, interface_context):
+        calls.append((interface_ini, list(ids), interface_context))
         return {"scan_id": report["scan_id"], "results": [
             {"id": ident, "status": "unresolved", "explanation": "Test review", "relations": []}
             for ident in ids
@@ -131,12 +134,15 @@ def test_choose_ini_analyzes_all_its_dynamic_loads_across_batches(tmp_path, sour
     with open_app() as app:
         app.path.set(str(source_ini.parent))
         app.scan()
-        expected = [record for record in app.report["records"] if record["file"] == ini_path[:-4] + ".lua"]
-        ids = [record["id"] for record in expected]
-        static = {record["id"]: record["status"] for record in expected}
-        assert len(ids) == 6 and set(static.values()) == {"resolved", "unresolved"}
+        dynamic = [record for record in app.report["records"] if record["kind"] == "lua_load"]
+        panel_ids = [r["id"] for r in dynamic if r["file"].endswith("/Panel.lua")]
+        other_ids = [r["id"] for r in dynamic if r["file"].endswith(("/Other.lua", "/Shared.lua"))]
+        expected_ids = set(panel_ids + other_ids)
+        static = {r["id"]: r["status"] for r in dynamic if r["id"] in expected_ids}
+        assert len(panel_ids) == 6 and len(other_ids) == 2
+        assert set(static.values()) == {"resolved", "unresolved"}
 
-        app.search.set("Other.lua")
+        app.search.set("Distractor.lua")
         app.populate()
         other, = app.table.get_children()
         app.table.selection_set(other)
@@ -147,11 +153,22 @@ def test_choose_ini_analyzes_all_its_dynamic_loads_across_batches(tmp_path, sour
         search = next(widget for widget in contents.winfo_children() if isinstance(widget, gui.ttk.Entry))
         search.insert(0, "Panel\\Panel.ini")
         table = next(widget for widget in contents.winfo_children() if isinstance(widget, gui.ttk.Treeview))
-        assert table.item(table.selection()[0], "values") == ("Panel/Panel.ini", "6")
+        panel, = table.get_children()
+        assert table.item(panel, "values") == ("Panel/Panel.ini", "7")
+        table.selection_set(panel)
+        search.delete(0, "end")
+        search.insert(0, "Other.ini")
+        other, = table.get_children()
+        table.selection_set(other)
+        search.delete(0, "end")
+        assert set(table.selection()) == {panel, other}
         actions = next(widget for widget in contents.winfo_children() if isinstance(widget, gui.ttk.Frame))
         next(button for button in actions.winfo_children() if button.cget("text") == "分析").invoke()
 
-        assert calls == [(ini_path, ids[:5]), (ini_path, ids[5:])]
+        other_ini = "ui/Config/Default/Panel/Other.ini"
+        shared, = [r["id"] for r in dynamic if r["file"].endswith("/Shared.lua")]
+        assert calls == [(other_ini, other_ids, {shared: [other_ini, ini_path]}),
+                         (ini_path, panel_ids[:5], {}), (ini_path, panel_ids[5:], {})]
         stored = read_json(tmp_path / "output/scan.json")["records"]
         assert {r["id"]: r["status"] for r in stored if r.get("ai_reviews")} == static
 
@@ -215,3 +232,66 @@ def test_failed_report_replacement_rolls_back_all_files(tmp_path, source_ini, mo
 
     assert report_bytes(output) == before
     assert not any(path.is_dir() for path in output.iterdir())
+
+
+@pytest.mark.parametrize("legacy_report", [False, True], ids=["incremental-report", "legacy-report"])
+def test_partial_rescans_keep_other_results_and_validate_only_selected_ai(tmp_path, source_ini, open_app, monkeypatch, legacy_report):
+    panel = "ui/Config/Default/Panel/Panel.ini"
+    other = "ui/Config/Default/Other/Other.ini"
+    deleted = source_ini.with_name("Deleted.ini")
+    deleted.write_text("[Deleted]\n._WndType=WndFrame\n", encoding="utf-8")
+    deleted.with_suffix(".lua").write_text(f'unknown:AppendItemFromIni("{panel}", "Template")\n', encoding="utf-8")
+    second = source_ini.parent.parent / "Other/Other.ini"
+    second.parent.mkdir()
+    second.write_text("[Other]\n._WndType=WndFrame\n[Item]\n._Parent=Other\n", encoding="utf-8")
+    second.with_suffix(".lua").write_text(f'unknown:AppendItemFromIni("{other}", "Item")\n', encoding="utf-8")
+
+    requests = []
+
+    def mock_analyze(_exe, _model, _effort, report, _sources, ids, *_args, interface_ini, interface_context):
+        requests.append(interface_ini)
+        return {"scan_id": report["scan_id"], "results": [
+            {"id": ident, "status": "unresolved", "explanation": interface_ini, "relations": []} for ident in ids
+        ]}
+
+    monkeypatch.setattr(gui, "analyze_batch", mock_analyze)
+    path = tmp_path / "output/scan.json"
+    if legacy_report:
+        original, _ = scan(source_ini.parent)
+        save_report(original, path.parent)
+    with open_app() as app:
+        if not legacy_report:
+            app.path.set(str(source_ini.parent))
+            app.scan()
+        previous = {record["id"] for record in app.report["records"]}
+        assert len(previous) == 2
+
+        app.path.set(str(second))
+        assert set(app.table.get_children()) == previous
+        app.scan()
+        groups = dynamic_load_groups(app.report)
+        assert {record["id"] for record in read_json(path)["records"]} == previous | set(groups[other])
+
+        script = source_ini.with_suffix(".lua")
+        script.write_text("-- changed since scan\n" + script.read_text(encoding="utf-8"), encoding="utf-8")
+        deleted.unlink()
+        deleted.with_suffix(".lua").unlink()
+        app.scan()
+        assert set(app.table.get_children()) == previous | set(groups[other])
+        app.analyze_inis({other: groups[other]})
+        with pytest.raises(ValueError, match="Panel/Panel.lua"):
+            app.analyze_inis({panel: groups[panel]})
+        assert requests == [other]
+
+        app.path.set(str(source_ini.parent))
+        app.scan()
+        refreshed = dynamic_load_groups(app.report)
+        assert set(refreshed) == {panel, other}
+        assert refreshed[panel] != groups[panel]
+        assert refreshed[other] == groups[other]
+
+    with open_app() as app:
+        assert Path(app.path.get()) == source_ini.parent
+        assert dynamic_load_groups(app.report) == refreshed
+        assert app.table.set(refreshed[other][0], "status") == "AI 待复核"
+        assert app.table.set(refreshed[panel][0], "status") == "未解析"

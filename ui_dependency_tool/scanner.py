@@ -508,10 +508,11 @@ def arg_nodes_at(node, index):
 
 def summary(report):
     records = report["records"]
+    scoped = report.get('scan_mode') in ('interface', 'subdirectory', 'incremental')
     return {
-        "ini_files": len(report['analyzed_ini']) if report.get('scan_mode') in ('interface', 'subdirectory') else sum(f["path"].casefold().endswith(".ini") for f in report["files"]),
+        "ini_files": len(report['analyzed_ini']) if scoped else sum(f["path"].casefold().endswith(".ini") for f in report["files"]),
         'indexed_ini_files': sum(f['path'].casefold().endswith('.ini') for f in report['files']),
-        "lua_files": len(report['analyzed_lua']) if report.get('scan_mode') in ('interface', 'subdirectory') else sum(f["path"].casefold().endswith(".lua") for f in report["files"]),
+        "lua_files": len(report['analyzed_lua']) if scoped else sum(f["path"].casefold().endswith(".lua") for f in report["files"]),
         'indexed_lua_files': sum(f['path'].casefold().endswith('.lua') for f in report['files']),
         "records": len(records), "resolved": sum(r["status"] == "resolved" for r in records),
         "unresolved": sum(r["status"] == "unresolved" for r in records),

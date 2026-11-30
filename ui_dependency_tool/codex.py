@@ -179,7 +179,8 @@ def dynamic_tools():
             spec("ini_node", "查询指定 INI 分节的原始属性、父链及直接子节点。", {"file": string, "node": string})]
 
 
-def analyze_batch(executable, model, effort, report, sources, ids, cwd, progress=lambda _: None, cancelled=lambda: False, timeout=600, *, interface_ini=None):
+def analyze_batch(executable, model, effort, report, sources, ids, cwd, progress=lambda _: None, cancelled=lambda: False,
+                  timeout=600, *, interface_ini=None, interface_context=None):
     dynamic_only = interface_ini is not None
     payload = task_payload(report, sources, ids, dynamic_only=dynamic_only)
     if len(payload["records"]) > 10:
@@ -194,6 +195,9 @@ def analyze_batch(executable, model, effort, report, sources, ids, cwd, progress
             "\n逐条分析这批动态加载和模板缓存，包括已有静态关系的调用。核对已有证据，并说明无法证明的上下文。"
             "analysis_ini 是用户选择的界面范围，不能当成宿主证据。为空时表示调用的界面归属尚未确定。"
         )
+        if interface_context:
+            payload["analysis_inis_by_record"] = interface_context
+            payload["instructions"] += "\n共享调用按 analysis_inis_by_record 中列出的每个界面核对上下文。"
     for snippet in payload["snippets"]:
         for line in snippet["lines"]:
             if len(line["text"]) > 1500:
@@ -246,6 +250,8 @@ def analyze_batch(executable, model, effort, report, sources, ids, cwd, progress
                 response["provider_metadata"] = {"model": actual_model, "effort": effort or "CLI 默认"}
                 if dynamic_only:
                     response["provider_metadata"]["analysis_ini"] = interface_ini
+                    if interface_context:
+                        response["provider_metadata"]["analysis_inis_by_record"] = interface_context
                 return response
             elif method in ("model/rerouted", "model/reroute"):
                 raise RuntimeError("Codex 报告了模型切换，本批未回填；请重新选择可用模型")
