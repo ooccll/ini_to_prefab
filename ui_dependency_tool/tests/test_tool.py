@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from ui_dependency_tool.report import export_tasks, merge_ai, save_report, sources_for
+from ui_dependency_tool.manifest import build_manifest
+from ui_dependency_tool.report import dynamic_load_groups, export_tasks, merge_ai, save_report, sources_for, task_payload
 from ui_dependency_tool.scanner import scan
 
 
@@ -153,6 +154,59 @@ def test_ai_roundtrip_validation_and_stale_source(client, tmp_path):
     with (client / "A.lua").open("a", encoding="gbk") as out: out.write("-- changed\n")
     with pytest.raises(ValueError): sources_for(report)
     with pytest.raises(ValueError): merge_ai(report, sources, response)
+
+
+def test_dynamic_groups_use_host_before_script_and_include_literal_dependencies(client):
+    a, b = "ui/Config/Default/A.ini", "ui/Config/Default/B.ini"
+    source = (client / "A.ini").read_text(encoding="gbk")
+    (client / "B.ini").write_text(source.replace("[A]", "[B]").replace("._Parent=A", "._Parent=B"), encoding="gbk")
+    script(client, f'''dofile("ui/Script/Shared.lua")
+unknown:AppendItemFromIni("{b}", "Mod")
+Station.Lookup("Normal/B"):Lookup("Wnd", ""):AppendItemFromIni("{a}", "Mod")
+''')
+    shared = client.parent.parent / "Script"
+    for name in ("Shared", "Loose"):
+        (shared / f"{name}.lua").write_text(f'function Load(h) h:AppendItemFromIni("{a}", "Mod") end\n', encoding="gbk")
+    report, _ = scan(client)
+    ids = {(Path(r["file"]).name, r["line"]): r["id"] for r in report["records"]}
+    assert dynamic_load_groups(report) == {
+        a: [ids["A.lua", 2], ids["Shared.lua", 1]],
+        b: [ids["A.lua", 3]],
+        "": [ids["Loose.lua", 1]],
+    }
+
+    report.pop("lua_dependencies")
+    assert dynamic_load_groups(report)[a] == [ids["A.lua", 2]]
+
+
+def test_built_in_ai_can_review_resolved_load_without_changing_static_relations(client, tmp_path):
+    script(client, '''local h=Station.Lookup("Normal/A"):Lookup("Wnd", "")
+h:AppendItemFromIni("ui/Config/Default/A.ini", "Mod")
+''')
+    report, sources = scan(client)
+    record, = report["records"]
+    assert record["status"] == "resolved"
+    original_relations = copy.deepcopy(record["relations"])
+    suggestion = dict(original_relations[0], target_node="Other")
+    response = {"scan_id": report["scan_id"], "results": [{"id": record["id"], "status": "suggested",
+                                                         "explanation": "待复核", "relations": [suggestion]}]}
+    ids = {record["id"]}
+    with pytest.raises(ValueError):
+        task_payload(report, sources, ids)
+    with pytest.raises(ValueError):
+        merge_ai(report, sources, response)
+
+    assert task_payload(report, sources, ids, dynamic_only=True)["records"] == [record]
+    assert merge_ai(report, sources, response, "Codex", ids, dynamic_only=True) == 1
+    assert record["status"] == "resolved" and record["relations"] == original_relations
+    assert record["ai_reviews"][0]["relations"] == [suggestion]
+    assert not build_manifest(report)["interfaces"]["ui/Config/Default/A.ini"]["ai_templates"]
+
+    output = tmp_path / "output"
+    save_report(report, output)
+    refreshed, _ = scan(client)
+    save_report(refreshed, output, reuse_ai=True)
+    assert refreshed["records"][0]["ai_reviews"] == record["ai_reviews"]
 
 
 def test_ai_read_boundary_and_cancel(client):

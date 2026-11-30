@@ -33,7 +33,8 @@ def build_manifest(report):
             if source:
                 entry['inputs'][source['path']] = source['sha256']
         groups = [(record.get('relations', []), False)]
-        groups += [(review['relations'], True) for review in record.get('ai_reviews', []) if review.get('status') == 'suggested']
+        if record['status'] == 'unresolved':
+            groups += [(review['relations'], True) for review in record.get('ai_reviews', []) if review.get('status') == 'suggested']
         for relations, ai in groups:
             for relation in relations:
                 owner = selected if selected and record['kind'] == 'ini_reference' else relation.get('host_ini')

@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Callable
 
 
+LUA_DEPENDENCY_CALLS = ("require", "dofile", "loadfile")
+
+
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -191,6 +194,12 @@ class Sources:
             self.warnings.append({'code': 'interface_lua_not_found', 'path': str(selected)})
         return found
 
+    def resolve_script_dependency(self, source: Path, expression: str) -> Path | None:
+        raw = expression.replace('\\', '/')
+        relative = Path(raw if raw.lower().endswith('.lua') else raw.replace('.', '/') + '.lua')
+        candidates = [relative] if relative.is_absolute() else [base / relative for base in (source.parent, self.ui / 'Script', self.client)]
+        return next((path for path in candidates if path.is_file()), None)
+
     def script_dependencies(self, pending, origin):
         from tree_sitter import Language, Parser
         import tree_sitter_lua
@@ -213,7 +222,7 @@ class Sources:
                     node = nodes.pop()
                     nodes.extend(node.named_children)
                     name = node.child_by_field_name('name') if node.type == 'function_call' else None
-                    if name is None or name.text.decode('utf-8') not in ('require', 'dofile', 'loadfile'):
+                    if name is None or name.text.decode('utf-8') not in LUA_DEPENDENCY_CALLS:
                         continue
                     arguments = node.child_by_field_name('arguments')
                     argument = arguments.named_children[0] if arguments and arguments.named_children else None
@@ -223,10 +232,7 @@ class Sources:
                     else:
                         calls.append(value)
                 for dependency in calls:
-                    raw = dependency.replace('\\', '/')
-                    relative = Path(raw if raw.lower().endswith('.lua') else raw.replace('.', '/') + '.lua')
-                    candidates = [relative] if relative.is_absolute() else [base / relative for base in (path.parent, self.ui / 'Script', self.client)]
-                    target = next((p for p in candidates if p.is_file()), None)
+                    target = self.resolve_script_dependency(path, dependency)
                     if target:
                         pending.append(target)
                     else:

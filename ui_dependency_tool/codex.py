@@ -179,14 +179,21 @@ def dynamic_tools():
             spec("ini_node", "查询指定 INI 分节的原始属性、父链及直接子节点。", {"file": string, "node": string})]
 
 
-def analyze_batch(executable, model, effort, report, sources, ids, cwd, progress=lambda _: None, cancelled=lambda: False, timeout=600):
-    payload = task_payload(report, sources, ids)
+def analyze_batch(executable, model, effort, report, sources, ids, cwd, progress=lambda _: None, cancelled=lambda: False, timeout=600, *, interface_ini=None):
+    dynamic_only = interface_ini is not None
+    payload = task_payload(report, sources, ids, dynamic_only=dynamic_only)
     if len(payload["records"]) > 10:
         raise ValueError("每批最多 10 条，界面会自动分批")
     # The model can query the complete index via tools; do not resend thousands
     # of file hashes in every small batch.
     payload.pop("files", None)
     payload["indexed_file_count"] = len(report["files"])
+    if dynamic_only:
+        payload["analysis_ini"] = interface_ini
+        payload["instructions"] += (
+            "\n逐条分析这批动态加载和模板缓存，包括已有静态关系的调用。核对已有证据，并说明无法证明的上下文。"
+            "analysis_ini 是用户选择的界面范围，不能当成宿主证据。为空时表示调用的界面归属尚未确定。"
+        )
     for snippet in payload["snippets"]:
         for line in snippet["lines"]:
             if len(line["text"]) > 1500:
@@ -218,7 +225,8 @@ def analyze_batch(executable, model, effort, report, sources, ids, cwd, progress
             turn["model"] = model
         if effort:
             turn["effort"] = effort
-        progress(f"Codex 正在分析 {len(payload['records'])} 条未解析项…")
+        unit = "动态加载记录" if dynamic_only else "未解析项"
+        progress(f"Codex 正在分析 {len(payload['records'])} 条{unit}…")
         client.rpc("turn/start", turn)
         final_messages = []
         deadline = time.monotonic() + timeout
@@ -236,6 +244,8 @@ def analyze_batch(executable, model, effort, report, sources, ids, cwd, progress
                     raise ValueError("Codex 没有返回分析结果")
                 response = json.loads(final_messages[-1])
                 response["provider_metadata"] = {"model": actual_model, "effort": effort or "CLI 默认"}
+                if dynamic_only:
+                    response["provider_metadata"]["analysis_ini"] = interface_ini
                 return response
             elif method in ("model/rerouted", "model/reroute"):
                 raise RuntimeError("Codex 报告了模型切换，本批未回填；请重新选择可用模型")

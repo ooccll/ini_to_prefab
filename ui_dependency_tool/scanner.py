@@ -10,7 +10,7 @@ from pathlib import Path
 from tree_sitter import Language, Parser
 import tree_sitter_lua
 
-from .source import Ref, Sources, Template, digest
+from .source import LUA_DEPENDENCY_CALLS, Ref, Sources, Template, digest
 
 
 APIS = {
@@ -89,6 +89,7 @@ class Analyzer:
         self.globals: dict = {}
         self.base: dict = {}
         self.module = ""
+        self.literal_dependencies: set[str] = set()
         self.functions: list[Function] = []
         self.scan_calls()
 
@@ -103,8 +104,14 @@ class Analyzer:
                 continue
             name, args = self.call_parts(node)
             method = method_name(name)
-            if txt(name) == "module" and args and args[0].type == "string":
-                self.module = lua_string(txt(args[0])) or ""
+            callee = txt(name)
+            if args and args[0].type == "string":
+                if callee == "module":
+                    self.module = lua_string(txt(args[0])) or ""
+                elif callee in LUA_DEPENDENCY_CALLS:
+                    dependency = lua_string(txt(args[0]))
+                    if dependency is not None:
+                        self.literal_dependencies.add(dependency)
             if method not in APIS:
                 continue
             parent = node.parent
@@ -568,6 +575,8 @@ def scan(path, progress=lambda _: None, cancelled=lambda: False):
                             "arguments": [cfg.get("RefPath", ""), cfg.get("RefNode", "")], "receiver_expression": node,
                             "status": "unresolved" if reasons else "resolved", "reasons": reasons, "relations": [relation]})
     parser = Parser(Language(tree_sitter_lua.language()))
+    analyzed_scripts = set(sources.lua_files)
+    lua_dependencies = {}
     for i, path in enumerate(sources.lua_files):
         if cancelled():
             raise InterruptedError("扫描已取消")
@@ -582,6 +591,18 @@ def scan(path, progress=lambda _: None, cancelled=lambda: False):
                 sources.warnings.append({"code": "lua_parse_error", "path": path})
             if analyzer.steps > 80000:
                 sources.warnings.append({"code": "analysis_limit_reached", "path": path})
+            dependencies = set()
+            for expression in analyzer.literal_dependencies:
+                try:
+                    target = sources.resolve_script_dependency(sources.client / path, expression)
+                    if target is not None:
+                        dependencies.add(sources.relative(target))
+                except (OSError, ValueError):
+                    # An inaccessible or out-of-client target cannot contribute to an INI group.
+                    continue
+            dependencies.intersection_update(analyzed_scripts)
+            if dependencies:
+                lua_dependencies[path] = sorted(dependencies)
         except (OSError, UnicodeError, ValueError, RecursionError) as exc:
             sources.warnings.append({"code": "lua_analysis_failed", "path": path, "message": str(exc)})
             if analyzer:
@@ -599,6 +620,7 @@ def scan(path, progress=lambda _: None, cancelled=lambda: False):
     report['selected_ini'] = sources.relative(sources.selected_ini) if sources.selected_ini else None
     report['selected_directory'] = sources.relative(sources.selected_directory) if sources.selected_directory else None
     report['analyzed_lua'] = sources.lua_files
+    report['lua_dependencies'] = lua_dependencies
     if sources.selected_ini or sources.selected_directory:
         report['entry_ini'] = [ini.path for ini in seeds]
         relevant = {k for k in reference_sections}

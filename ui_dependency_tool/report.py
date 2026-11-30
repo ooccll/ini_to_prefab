@@ -12,6 +12,9 @@ from .scanner import summary
 from .source import Sources, digest
 
 
+DYNAMIC_KINDS = {"lua_load", "template_cache"}
+
+
 INSTRUCTIONS = """你正在分析剑网3 INI/Lua 的节点加载关系。只读分析，不修改源文件。
 目标：宿主 INI、最终挂载节点、模板 INI、模板分节。模板分节与运行时实例名必须分开。
 不要把同名 Lua 文件直接当成宿主。追踪 Station.Lookup、Lookup、变量赋值、函数参数、
@@ -87,10 +90,11 @@ def _reuse_ai_reviews(report, previous_path):
         return
     if previous["scan_id"] != report["scan_id"] or Path(previous["ui_root"]) != Path(report["ui_root"]):
         return
-    reviews = {record["id"]: record["ai_reviews"] for record in previous["records"] if record.get("ai_reviews")}
+    reviews = {(record["id"], record["status"]): record["ai_reviews"] for record in previous["records"] if record.get("ai_reviews")}
     for record in report["records"]:
-        if record["status"] == "unresolved" and record["id"] in reviews:
-            record["ai_reviews"] = reviews[record["id"]]
+        saved = reviews.get((record["id"], record["status"]))
+        if saved:
+            record["ai_reviews"] = saved
 
 
 def save_report(report, directory, *, if_missing=False, reuse_ai=False):
@@ -160,10 +164,47 @@ def sources_for(report):
     return sources
 
 
-def task_payload(report, sources, ids=None):
-    selected = [r for r in report["records"] if r["status"] == "unresolved" and (ids is None or r["id"] in ids)]
+def dynamic_load_groups(report):
+    """Group call IDs by interface, using script association only when the host is unknown."""
+    records = [record for record in report["records"] if record["kind"] in DYNAMIC_KINDS]
+    if not records:
+        return {}
+    selected = report.get("selected_ini")
+    if selected:
+        return {selected: [record["id"] for record in records]}
+
+    entry_ini = report.get("entry_ini")
+    paths = entry_ini if entry_ini is not None else (entry["path"] for entry in report["files"])
+    inis = {path.casefold(): path for path in paths if path.casefold().endswith(".ini")}
+    dependencies = {path.casefold(): [dep.casefold() for dep in targets]
+                    for path, targets in report.get("lua_dependencies", {}).items()}
+    script_owners = {}
+    for key, ini in inis.items():
+        pending = [key[:-4] + ".lua"]
+        visited = set()
+        while pending:
+            path = pending.pop()
+            if path in visited:
+                continue
+            visited.add(path)
+            script_owners.setdefault(path, set()).add(ini)
+            pending.extend(dependencies.get(path, ()))
+
+    groups = {}
+    for record in records:
+        relations = record["relations"] + record.get("other_contexts", [])
+        hosts = {relation.get("host_ini", "").casefold() for relation in relations}
+        owners = {inis[host] for host in hosts if host in inis}
+        for ini in owners or script_owners.get(record["file"].casefold(), {""}):
+            groups.setdefault(ini, []).append(record["id"])
+    return dict(sorted(groups.items(), key=lambda item: (not item[0], item[0].casefold())))
+
+
+def task_payload(report, sources, ids=None, *, dynamic_only=False):
+    selected = [r for r in report["records"] if (ids is None or r["id"] in ids)
+                and (r["kind"] in DYNAMIC_KINDS if dynamic_only else r["status"] == "unresolved")]
     if not selected:
-        raise ValueError("没有选中未解析项")
+        raise ValueError("没有选中动态加载记录" if dynamic_only else "没有选中未解析项")
     snippets = []
     spans = {}
     for record in selected:
@@ -189,7 +230,7 @@ def export_tasks(report, sources, directory, ids=None):
     return len(payload["records"])
 
 
-def merge_ai(report, sources, response, provider="外部 AI", allowed_ids=None):
+def merge_ai(report, sources, response, provider="外部 AI", allowed_ids=None, *, dynamic_only=False):
     """Validate the whole response before appending anything. Static facts never change."""
     if not isinstance(response, dict) or response.get("scan_id") != report["scan_id"]:
         raise ValueError("AI 结果的 scan_id 与当前扫描不一致")
@@ -205,7 +246,9 @@ def merge_ai(report, sources, response, provider="外部 AI", allowed_ids=None):
             raise ValueError(f"未知、重复或未提交的任务 ID：{ident}")
         seen.add(ident)
         record = records[ident]
-        if record["status"] != "unresolved":
+        if dynamic_only and record["kind"] not in DYNAMIC_KINDS:
+            raise ValueError("按 INI 分析仅接受 Lua 动态加载与模板缓存记录")
+        if not dynamic_only and record["status"] != "unresolved":
             raise ValueError("AI 不能覆盖已确定的静态关系")
         status = result.get("status")
         relations = result.get("relations")

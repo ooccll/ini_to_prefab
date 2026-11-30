@@ -43,6 +43,7 @@ def test_single_ini_literal_dependencies_and_recursive_references(tmp_path):
     (script / 'Helper.lua').write_text('function f(h) h:AppendItemFromIni("ui/Config/Default/C.ini","Leaf") end', encoding='gbk')
     report, _ = scan(root / 'A.ini')
     assert len(report['analyzed_lua']) == 2
+    assert report['lua_dependencies'] == {'ui/Config/Default/A.lua': ['ui/Script/Helper.lua']}
     refs = [r for r in report['records'] if r['kind'] == 'ini_reference']
     assert len(refs) == 2
     assert all(r['status'] == 'resolved' for r in refs)
@@ -83,6 +84,7 @@ def test_default_subdirectory_keeps_selected_scope_and_cross_directory_access(tm
     assert report['selected_directory'] == 'ui/Config/Default/ChatPanel/SubPage'
     assert report['entry_ini'] == ['ui/Config/Default/ChatPanel/SubPage/Panel.ini']
     assert set(report['analyzed_lua']) == {'ui/Config/Default/ChatPanel/SubPage/Panel.lua', 'ui/Script/Shared.lua'}
+    assert report['lua_dependencies'] == {'ui/Config/Default/ChatPanel/SubPage/Panel.lua': ['ui/Script/Shared.lua']}
     assert len(report['records']) == 2
     assert all('Unrelated' not in r['file'] for r in report['records'])
     assert sources.ini('ui/Config/Default/Templates.ini') is not None
@@ -92,6 +94,7 @@ def test_default_subdirectory_keeps_selected_scope_and_cross_directory_access(tm
     assert len(manifest['interfaces'][report['entry_ini'][0]]['templates']) == 1
     full, _ = scan(root)
     assert full['scan_id'] != report['scan_id']
+    assert full['lua_dependencies'] == report['lua_dependencies']
     assert len(full['records']) > len(report['records'])
 
 

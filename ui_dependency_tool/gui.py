@@ -12,7 +12,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .codex import analyze_batch, find_codex, list_models
-from .report import export_tasks, load_report, merge_ai, save_report, sources_for, write_json
+from .report import dynamic_load_groups, export_tasks, load_report, merge_ai, save_report, sources_for, write_json
 from .scanner import scan
 
 
@@ -34,6 +34,10 @@ def output_guard(path, report):
 def read_saved_report(path):
     report = load_report(path)
     return report, None, output_guard(path.parent, report)
+
+
+def analysis_ini_label(path):
+    return path.split("/", 3)[-1] if path else "归属待确认的脚本"
 
 
 class App:
@@ -104,10 +108,10 @@ class App:
         ttk.Label(second, text="推理强度").pack(side="left")
         self.effort_box = ttk.Combobox(second, textvariable=self.effort, state="readonly", values=["默认"], width=10)
         self.effort_box.pack(side="left", padx=8)
-        self.button(second, "AI 分析选中项", self.analyze, side="left", padx=3)
+        self.button(second, "按 INI 分析", self.analyze, side="left", padx=3)
         self.button(second, "导出 AI 任务包", self.export_tasks, side="left", padx=3)
         self.button(second, "导入 AI 结果", self.import_ai, side="left", padx=3)
-        ttk.Label(ai, text="选中表格中的未解析项后分析，每批最多 5 条。AI 建议单独保留，带来源证据，可重试或换模型。").pack(anchor="w", pady=(7, 0))
+        ttk.Label(ai, text="按 INI 分析该界面的全部动态加载，每批最多 5 条。AI 建议附来源证据，可重试或换模型。").pack(anchor="w", pady=(7, 0))
         toolbar = ttk.Frame(main)
         toolbar.pack(fill="x", pady=(0, 8))
         ttk.Label(toolbar, text="显示").pack(side="left")
@@ -128,7 +132,7 @@ class App:
         pane.add(table_frame, weight=3)
         columns = ("status", "method", "host", "target", "source")
         self.table = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="extended")
-        for name, title, width in zip(columns, ("状态", "加载方式", "宿主／挂载节点", "模板 INI／分节", "证据位置"), (100, 185, 330, 340, 220)):
+        for name, title, width in zip(columns, ("状态", "加载方式", "宿主／挂载节点", "模板 INI／分节", "证据位置"), (140, 185, 330, 340, 220)):
             self.table.heading(name, text=title)
             self.table.column(name, width=width, minwidth=75)
         scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.table.yview)
@@ -288,9 +292,10 @@ class App:
             relations = record["relations"]
             def column(keys):
                 return " | ".join(dict.fromkeys(" / ".join(r[k] for k in keys if r.get(k)).replace("ui/Config/Default/", "") for r in relations))
-            state = "已解析" if record["status"] == "resolved" else "未解析"
+            resolved = record["status"] == "resolved"
+            state = "已解析" if resolved else "未解析"
             if record.get("ai_reviews"):
-                state = "AI 待复核"
+                state = "已解析 · AI 待复核" if resolved else "AI 待复核"
             host = column(("host_ini", "host_node")) or record["receiver_expression"] + "（未定位）"
             self.table.insert("", "end", iid=record["id"], values=(state, record["method"], host, column(("target_ini", "target_node")), f"{Path(record['file']).name}:{record['line']}"))
         if self.report:
@@ -339,28 +344,101 @@ class App:
         self.effort.set("默认")
 
     def analyze(self):
-        ids = self.chosen()
-        if not ids:
-            messagebox.showinfo("选择未解析项", "请先选中需要 AI 分析的未解析项（支持多选和 Ctrl+A）。")
+        groups = dynamic_load_groups(self.report) if self.report else {}
+        if not groups:
+            messagebox.showinfo("没有动态加载", "当前扫描结果中没有动态加载记录。", parent=self.root)
             return
+        self.pick_analysis_ini(groups)
+
+    def pick_analysis_ini(self, groups):
+        window = tk.Toplevel(self.root)
+        window.title("选择要分析的 INI")
+        window.transient(self.root)
+        window.geometry("680x420")
+        window.minsize(480, 300)
+        frame = ttk.Frame(window, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+        frame.rowconfigure(1, weight=1)
+
+        ttk.Label(frame, text="搜索 INI").grid(row=0, column=0, padx=(0, 8))
+        query = tk.StringVar(master=window)
+        entry = ttk.Entry(frame, textvariable=query)
+        entry.grid(row=0, column=1, columnspan=2, sticky="ew", pady=(0, 8))
+        table = ttk.Treeview(frame, columns=("ini", "loads"), show="headings", selectmode="browse")
+        table.heading("ini", text="INI 路径")
+        table.heading("loads", text="动态加载条数")
+        table.column("ini", minwidth=250)
+        table.column("loads", width=120, anchor="center", stretch=False)
+        table.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=table.yview)
+        scroll.grid(row=1, column=2, sticky="ns")
+        table.configure(yscrollcommand=scroll.set)
+
+        paths = {str(index): path for index, path in enumerate(groups)}
+
+        def analyze_selection():
+            selected = table.selection()
+            if selected:
+                path = paths[selected[0]]
+                window.destroy()
+                self.analyze_ini(path, groups[path])
+
+        actions = ttk.Frame(frame)
+        actions.grid(row=2, column=0, columnspan=3, sticky="e", pady=(8, 0))
+        ttk.Button(actions, text="取消", command=window.destroy).pack(side="left", padx=(0, 8))
+        confirm = ttk.Button(actions, text="分析", command=analyze_selection, state="disabled")
+        confirm.pack(side="left")
+
+        def update_confirm(_=None):
+            confirm.configure(state="normal" if table.selection() else "disabled")
+
+        def refresh(*_):
+            selected = table.selection()
+            table.delete(*table.get_children())
+            text = query.get().strip().replace("\\", "/").casefold()
+            for row_id, path in paths.items():
+                label = analysis_ini_label(path)
+                if text in (path or label).casefold():
+                    table.insert("", "end", iid=row_id, values=(label, len(groups[path])))
+            shown = table.get_children()
+            if selected and selected[0] in shown:
+                table.selection_set(selected[0])
+            elif len(shown) == 1:
+                table.selection_set(shown[0])
+            update_confirm()
+
+        query.trace_add("write", refresh)
+        table.bind("<<TreeviewSelect>>", update_confirm)
+        table.bind("<Double-1>", lambda event: analyze_selection() if table.identify_row(event.y) else None)
+        window.bind("<Return>", lambda _: analyze_selection())
+        window.bind("<Escape>", lambda _: window.destroy())
+        refresh()
+        window.grab_set()
+        entry.focus_set()
+        return window
+
+    def analyze_ini(self, ini_path, ids):
         executable = self.exe.get()
         model = self.selected_model()
         model_id = model["id"] if model else ""
         effort = "" if self.effort.get() == "默认" else self.effort.get()
         output, report = self.output, self.report
+        label = analysis_ini_label(ini_path)
         def operation(progress):
             sources = sources_for(report)
             for index in range(0, len(ids), 5):
                 if self.cancel.is_set():
                     raise InterruptedError("AI 分析已取消，已完成的批次保留在结果中")
                 batch = ids[index:index + 5]
-                progress(f"AI 批次 {index // 5 + 1}/{(len(ids) + 4) // 5}")
-                response = analyze_batch(executable, model_id, effort, report, sources, batch, home_dir(), progress, self.cancel.is_set)
+                progress(f"{label} · AI 批次 {index // 5 + 1}/{(len(ids) + 4) // 5}")
+                response = analyze_batch(executable, model_id, effort, report, sources, batch, home_dir(), progress, self.cancel.is_set, interface_ini=ini_path)
                 write_json(output / f"ai-response-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{index // 5 + 1}.json", response)
-                merge_ai(report, sources, response, response.get("provider_metadata", {}).get("model") or model_id or "Codex CLI 默认模型", set(batch))
+                provider = response.get("provider_metadata", {}).get("model") or model_id or "Codex CLI 默认模型"
+                merge_ai(report, sources, response, provider, set(batch), dynamic_only=True)
                 save_report(report, output)
             return len(ids)
-        self.launch(operation, lambda count: (self.populate(), self.status.set(f"AI 已处理 {count} 条，建议待复核；已保存到 {output}")))
+        self.launch(operation, lambda count: (self.populate(), self.status.set(f"{label} · AI 已处理 {count} 条，建议待复核")))
 
     def export(self):
         if not self.report:

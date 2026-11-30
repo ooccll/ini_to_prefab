@@ -101,6 +101,61 @@ def test_fixed_scan_restores_imported_ai_and_refreshes_when_source_changes(tmp_p
         assert not any(path.is_dir() for path in output.iterdir())
 
 
+def test_choose_ini_analyzes_all_its_dynamic_loads_across_batches(tmp_path, source_ini, open_app, monkeypatch):
+    ini_path = "ui/Config/Default/Panel/Panel.ini"
+    source_ini.with_suffix(".lua").write_text(
+        f'local INI = "{ini_path}"\n'
+        'local panel = Station.Lookup("Panel")\n'
+        'panel:AppendItemFromIni(INI, "Template")\n'
+        + 'unknown:AppendItemFromIni(INI, "Template")\n' * 5,
+        encoding="utf-8",
+    )
+    other_ini = source_ini.with_name("Other.ini")
+    other_ini.write_text("[Other]\n._WndType=WndFrame\n", encoding="utf-8")
+    other_ini.with_suffix(".lua").write_text(
+        f'unknown:AppendItemFromIni("{ini_path}", "Template")\n', encoding="utf-8",
+    )
+    with source_ini.open("a", encoding="utf-8") as config:
+        config.write("[Reference]\n._Parent=Panel\nRefPath=Panel/Other.ini\nRefNode=Other\n")
+
+    calls = []
+
+    def mock_analyze(_exe, _model, _effort, report, _sources, ids, *_args, interface_ini):
+        calls.append((interface_ini, list(ids)))
+        return {"scan_id": report["scan_id"], "results": [
+            {"id": ident, "status": "unresolved", "explanation": "Test review", "relations": []}
+            for ident in ids
+        ]}
+
+    monkeypatch.setattr(gui, "analyze_batch", mock_analyze)
+    with open_app() as app:
+        app.path.set(str(source_ini.parent))
+        app.scan()
+        expected = [record for record in app.report["records"] if record["file"] == ini_path[:-4] + ".lua"]
+        ids = [record["id"] for record in expected]
+        static = {record["id"]: record["status"] for record in expected}
+        assert len(ids) == 6 and set(static.values()) == {"resolved", "unresolved"}
+
+        app.search.set("Other.lua")
+        app.populate()
+        other, = app.table.get_children()
+        app.table.selection_set(other)
+        app.analyze()
+
+        picker = next(widget for widget in app.root.winfo_children() if isinstance(widget, gui.tk.Toplevel))
+        contents, = picker.winfo_children()
+        search = next(widget for widget in contents.winfo_children() if isinstance(widget, gui.ttk.Entry))
+        search.insert(0, "Panel\\Panel.ini")
+        table = next(widget for widget in contents.winfo_children() if isinstance(widget, gui.ttk.Treeview))
+        assert table.item(table.selection()[0], "values") == ("Panel/Panel.ini", "6")
+        actions = next(widget for widget in contents.winfo_children() if isinstance(widget, gui.ttk.Frame))
+        next(button for button in actions.winfo_children() if button.cget("text") == "分析").invoke()
+
+        assert calls == [(ini_path, ids[:5]), (ini_path, ids[5:])]
+        stored = read_json(tmp_path / "output/scan.json")["records"]
+        assert {r["id"]: r["status"] for r in stored if r.get("ai_reviews")} == static
+
+
 def test_startup_migrates_newest_valid_timestamped_report(tmp_path, source_ini, open_app):
     output = tmp_path / "output"
     first, _ = scan(source_ini)
