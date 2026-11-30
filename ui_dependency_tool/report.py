@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import csv
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 
 from .scanner import summary
@@ -53,14 +55,87 @@ def write_json(path: Path, value):
         Path(temporary).unlink(missing_ok=True)
 
 
-def save_report(report, directory):
+def load_report(path):
+    report = json.loads(Path(path).read_text(encoding="utf-8"))
+    if (not isinstance(report, dict) or report.get("schema_version") != 1
+            or not isinstance(report.get("records"), list) or not isinstance(report.get("summary"), dict)
+            or any(not isinstance(report.get(key), str) for key in ("scan_id", "ui_root", "default_root"))):
+        raise ValueError("不是受支持的扫描结果")
+    return report
+
+
+@contextmanager
+def _report_write_lock(directory):
+    # Closing the handle releases the lock even if the process is stopped.
+    with (directory / ".report.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise OSError(f"另一个任务正在保存扫描结果，请稍后重试：{directory}") from exc
+        yield
+
+
+def _reuse_ai_reviews(report, previous_path):
+    try:
+        previous = load_report(previous_path)
+    except (FileNotFoundError, ValueError):
+        return
+    if previous["scan_id"] != report["scan_id"] or Path(previous["ui_root"]) != Path(report["ui_root"]):
+        return
+    reviews = {record["id"]: record["ai_reviews"] for record in previous["records"] if record.get("ai_reviews")}
+    for record in report["records"]:
+        if record["status"] == "unresolved" and record["id"] in reviews:
+            record["ai_reviews"] = reviews[record["id"]]
+
+
+def save_report(report, directory, *, if_missing=False, reuse_ai=False):
     directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    previous = directory / "scan.json"
+    with _report_write_lock(directory):
+        if if_missing and previous.exists():
+            return
+        if reuse_ai:
+            _reuse_ai_reviews(report, previous)
+        with tempfile.TemporaryDirectory(prefix=".report-", dir=directory) as staging:
+            staged = Path(staging)
+            _write_report_files(report, staged)
+            _publish_report_files(staged, directory)
+
+
+def _publish_report_files(staged, directory):
+    # Publish the report that is restored on startup after all of its companion files.
+    files = ("relations.csv", "conversion-manifest.json", "unresolved.json", "ai-reviews.json", "scan.json")
+    backups = staged / "previous"
+    backups.mkdir()
+    for name in files[:-1]:
+        if (directory / name).exists():
+            shutil.copy2(directory / name, backups / name)
+    replaced = []
+    try:
+        for name in files:
+            os.replace(staged / name, directory / name)
+            replaced.append(name)
+    except OSError:
+        for name in reversed(replaced):
+            if (backups / name).exists():
+                os.replace(backups / name, directory / name)
+            else:
+                (directory / name).unlink()
+        raise
+
+
+def _write_report_files(report, directory):
     report["summary"] = summary(report)
     write_json(directory / "scan.json", report)
     from .manifest import build_manifest
     write_json(directory / 'conversion-manifest.json', build_manifest(report))
     headers = ["记录ID", "类型", "静态状态", "宿主INI", "挂载节点", "挂载路径", "挂载节点定义INI", "模板INI", "模板分节", "实例名", "接口", "证据文件", "证据行", "未解析原因", "AI建议数"]
-    directory.mkdir(parents=True, exist_ok=True)
     with (directory / "relations.csv").open("w", encoding="utf-8-sig", newline="") as output:
         writer = csv.writer(output)
         writer.writerow(headers)

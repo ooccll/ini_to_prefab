@@ -5,13 +5,14 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .codex import analyze_batch, find_codex, list_models
-from .report import export_tasks, merge_ai, save_report, sources_for, write_json
+from .report import export_tasks, load_report, merge_ai, save_report, sources_for, write_json
 from .scanner import scan
 
 
@@ -30,6 +31,11 @@ def output_guard(path, report):
     return path
 
 
+def read_saved_report(path):
+    report = load_report(path)
+    return report, None, output_guard(path.parent, report)
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -40,8 +46,9 @@ class App:
         self.events, self.cancel = queue.Queue(), threading.Event()
         self.busy = False
         self.worker = None
-        self.output = home_dir() / "output"
-        self.settings_path = home_dir() / "settings.json"
+        directory = home_dir()
+        self.default_output = self.output = directory / "output"
+        self.settings_path = directory / "settings.json"
         try:
             settings = json.loads(self.settings_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -58,6 +65,7 @@ class App:
         self.build()
         root.after(100, self.poll)
         root.protocol("WM_DELETE_WINDOW", self.close)
+        self.restore_report()
 
     def button(self, parent, text, command, **pack):
         button = ttk.Button(parent, text=text, command=command)
@@ -215,29 +223,53 @@ class App:
         path = self.path.get()
         def operation(progress):
             report, sources = scan(path, progress, self.cancel.is_set)
-            output = output_guard(home_dir() / "output" / datetime.now().strftime("%Y%m%d-%H%M%S"), report)
-            save_report(report, output)
+            if self.cancel.is_set():
+                raise InterruptedError("扫描已取消")
+            output = output_guard(self.default_output, report)
+            save_report(report, output, reuse_ai=True)
             return report, sources, output
         self.launch(operation, self.scanned)
 
-    def scanned(self, result):
+    def scanned(self, result, message="已保存"):
+        if result is None:
+            return
         self.report, self.sources, self.output = result
         selected = self.report.get('selected_ini') or self.report.get('selected_directory')
         self.path.set(str(Path(self.report['ui_root']).parent / selected) if selected else self.report["default_root"])
         self.populate()
-        self.status.set(f"已保存：{self.output}")
+        self.set_detail("")
+        self.status.set(f"{message}：{self.output}")
         self.save_settings()
+
+    def restore_report(self):
+        output = self.default_output
+        if not output.is_dir():
+            return
+
+        def operation(progress):
+            path = output / "scan.json"
+            try:
+                return read_saved_report(path)
+            except FileNotFoundError:
+                pass
+
+            for directory in sorted(output.iterdir(), reverse=True):
+                if not re.fullmatch(r"[0-9]{8}-[0-9]{6}", directory.name) or not directory.is_dir():
+                    continue
+                try:
+                    report, _, _ = read_saved_report(directory / "scan.json")
+                except (OSError, ValueError):
+                    continue
+                save_report(report, output_guard(output, report), if_missing=True)
+                return read_saved_report(path)
+            return None
+
+        self.launch(operation, lambda result: self.scanned(result, "已恢复结果"))
 
     def open_report(self):
         path = filedialog.askopenfilename(title="打开 scan.json", filetypes=[("扫描结果", "*.json")])
-        if not path:
-            return
-        def operation(progress):
-            report = json.loads(Path(path).read_text(encoding="utf-8"))
-            if report.get("schema_version") != 1 or "records" not in report:
-                raise ValueError("不是受支持的扫描结果")
-            return report, None, output_guard(Path(path).parent, report)
-        self.launch(operation, self.scanned)
+        if path:
+            self.launch(lambda progress: read_saved_report(Path(path)), lambda result: self.scanned(result, "已打开结果"))
 
     def filtered(self):
         if not self.report:
