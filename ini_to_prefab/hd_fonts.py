@@ -147,7 +147,6 @@ def prepare_schemes(hd, manifest, client_root, used_ids):
 
 
 def label_extension(builder, name, node_id, cfg, label, metadata):
-    from .core import _color
     catalog = builder.visual_assets.get('targetFontSchemes')
     if catalog is None or cfg.get('._WndType') != 'Text':
         return None
@@ -185,9 +184,14 @@ def label_extension(builder, name, node_id, cfg, label, metadata):
     builder.visual_bindings.setdefault(name, {})['fontScheme'] = binding
     if reason and not color:
         return None
+    return make_label_extension(node_id, -1 if reason else int(key), color, use_node_color)
+
+
+def make_label_extension(node_id, scheme_id=-1, color='', use_node_color=False):
+    from .core import _color
     return {'__type__': 'cc.LabelExt', '_name': '', '_objFlags': 0, 'node': {'__id__': node_id},
             '_enabled': True, '_id': '', 'fontID': 0, 'tenThousand': False, 'tenThousandDecimal': 0,
-            'fontSchemeId': -1 if reason else int(key), 'fontSchemeColorName': color,
+            'fontSchemeId': scheme_id, 'fontSchemeColorName': color,
             'fontSchemeUseNodeColor': use_node_color,
             '_enbaleGradient': False, **{'_gradientColor_' + corner: _color(255, 255, 255)
                                          for corner in ('bl', 'br', 'tl', 'tr')}}

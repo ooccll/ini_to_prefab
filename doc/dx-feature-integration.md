@@ -72,6 +72,12 @@ Git 基线 `3dedb79` 在本机将 `buttonTouch` 和 `toggleFonts` 误判为假�
 
 由 Lua 播放的独立子节点动画继续沿用 `Animate` 的转换流程。例如登录界面的 `PlayBtnAnimate` 同时控制子动画与文字显隐，属于独立的脚本交互。
 
+### 3.6 Label 省略号与 Tips 全显
+
+支持这两个开关的 DX 目标会为有可导出字体的横排单行固定框写入 `cc.Label._autoEtc`、`_autoTip`，使用 `Clamp` 并关闭换行。固定框内的 `AutoTip=1` 按旧端优先级覆盖 `ShowAll`，DX 的 Tips 自带省略行为。仅开 `AutoEtc` 时沿用 `ShowAll` 的全显优先级。Prefab 和游戏导出均保留全文及已有词条引用。制作面板复用已有 `cc.LabelExt`。
+
+`visualBindings.<文字>.labelOverflow` 记录源设置与映射结果。缺少目标能力或字体、自动大小、非正宽高、换行、竖排、富文本等情况保留原有转换结果，并记录 `hd_label_overflow_static`。如果公告滚动布局已经接管换行，优先保留滚动布局。
+
 ## 4. 多语言扩展与现有映射回归
 
 **富文本与五表限制。** [词条解析](../ini_to_prefab/hd_localization.py)处理公共表、根节点私表以及目标 TXT 优先、KBT 后备的规则。普通文字绑定到实际显示的 Label；启用富文本且词条包含可验证的 `<text>…</text>` 分段时，生成 `cc.RichText + cc.Localization`。支持分段文字、换行、引号、`<KEY …>` 和可用同一 TTF 表达的字号与颜色。分段含未知属性、不匹配的字体、描边或阴影时保留静态文字并告警。输入框和占位文字沿用静态文案。见[富文本映射](../ini_to_prefab/hd_rich_text.py)。

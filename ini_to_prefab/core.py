@@ -675,7 +675,9 @@ class PrefabBuilder:
             component_ids.append(self._toggle(name, node_id, cfg))
             component_ids.append(self._toggle_index(name, node_id))
         elif typ == "Text":
-            component_ids.append(self._label(name, node_id, cfg))
+            label_id = self._label(name, node_id, cfg)
+            component_ids.append(label_id)
+            self.component_ids[name, self.objects[label_id]['__type__']] = label_id
         elif typ == "WndEdit":
             edit_components, edit_children = self._editbox(name, node_id, cfg)
             component_ids.extend(edit_components)
@@ -1299,7 +1301,6 @@ class PrefabBuilder:
                 fields = [k for k in ('CheckAndEnable', 'UnCheckAndEnable', 'CheckAndDisable',
                           'UnCheckAndDisable', 'Checking', 'UnChecking') if k in cfg]
             elif typ == 'Text':
-                fields = [k for k in ('AutoEtc', 'AutoTip') if _bool(cfg.get(k))]
                 if self.layout_facts and self._layout_resize(cfg) and cfg.get('._Parent') not in self.flex_row_grids:
                     fields.append('AutoSize')
             elif typ == 'WndNewScrollBar' and not self.visual_bindings.get(name, {}).get('nativeScrollbar', {}).get('interactionMapped'):
@@ -1729,6 +1730,8 @@ class PrefabBuilder:
         if self.script_scrolls:
             from .script_scroll_graph import apply_script_scrolls
             apply_script_scrolls(self, self.script_scrolls)
+        from .hd_label_layout import bind_label_overflow
+        bind_label_overflow(self)
         self._report_native_limits()
         return self.objects
 

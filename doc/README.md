@@ -96,7 +96,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 | 锚点 / 大小关联 | 使用现有 Widget 表达挂靠。HD 工程支持独立的尺寸目标、宽高开关及各轴增量，详见 [Widget 尺寸跟随](hd-native-mapping.md#widget-尺寸跟随) | 目标不唯一、同轴成环或无法等价表达时保留静态结果并报告原因 |
 | 按钮 / 复选框 | HD 支持普通按钮四态字体和特效、勾选框八态图和特效及五项字体。分页继续使用 ToggleObject/ToggleGroup | 多帧状态组、独立禁用悬停和无法唯一绑定的文字或特效保留源证据及告警 |
 | Animate | 在目标工程 `assets/Animation` 下查找与 INI 同名的界面目录，按节点名匹配 `.anim`，并用原有 UUID 设置 `cc.Animation` 的默认片段和片段列表。多个同名候选优先匹配 Prefab 的相对目录。LoopCount=0 保持静止 | 缺少可唯一匹配的有效片段时保留静态图，在生成日志中提示节点名 |
-| Text | 使用 Label。`ShowAll=1` 或缺省时使用 NONE，`ShowAll=0` 时使用 CLAMP。在已映射的 FlexHandle Grid 内，按 AutoSize 决定是否自适应，固定宽高文字使用 CLAMP 保留排版尺寸。有布局快照时保留序列化初始矩形，刷新后的差异记录在 layoutRefresh | 固定文本框会裁剪超出的文字。省略号、AutoTip、竖排等没有等价映射时记录告警 |
+| Text | 使用 Label。`ShowAll=1` 或缺省时使用 NONE，`ShowAll=0` 时使用 CLAMP。在已映射的 FlexHandle Grid 内，按 AutoSize 决定是否自适应，固定宽高文字使用 CLAMP 保留排版尺寸。有布局快照时保留序列化初始矩形，刷新后的差异记录在 layoutRefresh | 支持相应开关的 DX 可转换横排单行固定框的 `AutoEtc` 与 `AutoTip`。不能等价表达的文字排版记录源设置与告警 |
 | WndEdit | 按目标工程实际存储格式使用 _N$textLabel/_N$placeholderLabel/_N$background 组件引用及 _N$inputFlag/_N$inputMode；保留独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox，不能等价的设置告警 |
 | WndNewScrollBar | HD 工程把直属轨道、滑块及方向按钮绑定到 `cc.Scrollbar` 和 `cc.ScrollView`，按源步长换算滚轮与按钮位移。满足迁移条件的同级方向按钮移入轨道 | 无法迁移的方向按钮、不能等价的翻页距离、双轴滚轮和滚动动画在报告中说明。旧工程沿用已有的显示同步映射 |
 | FlexHandle | 固定尺寸、从左向右、起点对齐并允许换行时，按源最终矩形核对行序。匹配的容器使用原生 Grid，保留 Flex 内边距，按可见子项的实际宽度换行 | 反向、弹性伸缩、尺寸限制、影响后续行的逐项外边距或布局证据不足时，保留源布局并报告原因。WndFlexContainer 沿用原有转换 |

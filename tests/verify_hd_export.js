@@ -14,6 +14,8 @@ const path = require('node:path');
 
 function assetDatabase(project, roots, scratch) {
     const imports = Object.create(null);
+    // Legacy exporters index by UUID, while newer releases read Map.get(uuid).
+    Object.defineProperty(imports, 'get', {value: uuid => imports[uuid]});
     const records = new Map();
     const metas = Object.create(null);
     const isUuid = uuid => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(uuid || '');

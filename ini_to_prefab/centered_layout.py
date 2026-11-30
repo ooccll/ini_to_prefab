@@ -4,10 +4,12 @@ from __future__ import annotations
 import math
 
 from .core import _bool, _int, _num
+from .hd_label_layout import source_show_all, source_vertical
 
 
 def centered_layouts(builder):
     sections, children = builder.sections, builder.children
+    dx_overflow = builder.visual_assets.get('hdCapabilities', {}).get('labelOverflow')
     facts = (builder.layout_facts or {}).get('nodes', {})
     result = {}
     explicit = {spec.get('content') for spec in builder.scroll_specs.values()}
@@ -84,12 +86,13 @@ def centered_layouts(builder):
             for child in items:
                 plain(child)
                 ccfg = sections[child]
+                show_all = source_show_all(ccfg) if dx_overflow else _bool(ccfg.get('ShowAll'), True)
                 if (ccfg.get('._WndType') != 'Text' or children.get(child)
-                        or not _bool(ccfg.get('ShowAll'), True) or _bool(ccfg.get('MultiLine'))):
+                        or not show_all or _bool(ccfg.get('MultiLine'))):
                     raise ValueError('The row must consist of independent, auto-measured single-line Labels')
                 text = (builder.visual_facts or {}).get('nodes', {}).get(child, {}).get('text', {})
                 resolved = text.get('resolved', ccfg.get('$Text', ''))
-                if any(m in resolved for m in ('\n', '\r', r'\n', r'\r')) or text.get('vertical'):
+                if any(m in resolved for m in ('\n', '\r', r'\n', r'\r')) or source_vertical(builder, ccfg, text):
                     raise ValueError('Multiline or vertical text cannot use a single-row Layout')
                 rs.append(rect(child))
             width = sum(cr['w'] for cr in rs)

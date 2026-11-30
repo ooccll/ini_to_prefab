@@ -170,6 +170,12 @@ class HdCreator:
                 components / 'CCToggle.js': ('stateSFXEnabled:', 'uncheckedNormalSFX:', 'checkedDisabledSFX:'),
                 parser / 'StateSFX.js': ('toggles.filter(component => component.stateSFXEnabled)', 'toggleFields'),
             }),
+            'labelOverflow': self.supports({
+                components / 'CCLabel.js': ('_autoEtc:', '_autoTip:'),
+                components / 'CCLabelExt.js': ("labelProperty('autoEtc'", "labelProperty('autoTip'"),
+                parser / 'Label.js': ('this._properties.autoEtc', 'this._properties.autoTip'),
+                schema: ('autoEtc:bool', 'autoTip:bool'),
+            }),
             'localization': self.supports({
                 components / 'CCLocalization.js': ('cc.Localization', 'tablePath:', 'key:'),
                 parser / 'Label.js': ('cc.Localization', 'textRef = localized.ref', 'labelText = localized.value'),
