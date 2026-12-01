@@ -34,6 +34,7 @@ WINDOW_EVENTS = {
     "OnEditChanged": "WndEdit",
     "OnEditSpecialKeyDown": "WndEdit",
 }
+CONTENT_CONTAINERS = {"WndContainer", "WndFlexContainer", "WndList", "WndTreeList", "WndTreeNode"}
 # KGUI elem/Managers/itemeventmgr.h and itemeventmgr.cpp.
 ITEM_EVENTS = {
     "OnItemLButtonDown": 0x01, "OnItemRButtonDown": 0x02,
@@ -236,6 +237,10 @@ class Analyzer:
         # Unlike the accumulated report provenance, these facts belong to one
         # execution path and participate in branch and entry-point rollback.
         self.dynamic_children: dict[tuple, object] = {}
+        self.live_mounts: dict[Ref, tuple[tuple[str, int], ...] | None] = {}
+        self.mount_context_conflicts: dict[tuple[int, object], bool] = {}
+        self.read_mount_conflicts: set[tuple[int, object]] = set()
+        self.mount_replay_state: dict[str, bool] = {}
         self.instance_names: dict[Ref, str] = {}
         self.moved: set[Ref] = set()
         self.reparented_children: set[ChildOf] = set()
@@ -334,8 +339,15 @@ class Analyzer:
 
     def global_value(self, name):
         if name in self.module_table:
+            self.note_mount_read(self.module_table, name)
             return self.module_table[name]
+        self.note_mount_read(self.globals, name)
         return self.globals[name].value if name in self.globals else UNKNOWN
+
+    def note_mount_read(self, table, key):
+        if (self.read_mount_conflicts and not self.mount_replay_state
+                and (id(table), key) in self.read_mount_conflicts):
+            self.write_shared(self.mount_replay_state, "conflicted", True)
 
     def unshadowed(self, name, env):
         return name not in env and name not in self.globals and name not in self.module_table
@@ -364,6 +376,8 @@ class Analyzer:
             binding = env.get(name)
             if binding is None and name == "this" and self.bound_this is not UNKNOWN:
                 return self.bound_this
+            if binding is not None and self.read_mount_conflicts:
+                self.note_mount_read(self.branch_origins.get(binding, binding), "value")
             return binding.value if binding is not None else self.global_value(name)
         if kind == "parenthesized_expression":
             return self.value(node.named_children[0], env)
@@ -393,12 +407,20 @@ class Analyzer:
             key = txt(field(node, "field")) if kind == "dot_index_expression" else self.value(field(node, "field"), env)
             if isinstance(obj, dict):
                 if isinstance(key, Alternatives):
+                    for option in key.values:
+                        if type(option) in (str, int):
+                            self.note_mount_read(obj, option)
                     return alternatives(obj.get(option) if type(option) in (str, int) else UNKNOWN for option in key.values)
-                return obj.get(key) if type(key) in (str, int) else UNKNOWN
+                if type(key) in (str, int):
+                    self.note_mount_read(obj, key)
+                    return obj.get(key)
+                return UNKNOWN
             if isinstance(obj, OptionalRef):
                 obj = obj.ref
             if isinstance(obj, Ref) and isinstance(key, str):
-                return self.fields.get((obj, key), UNKNOWN) if (obj, key) in self.fields else self.sources.exported(obj, key)
+                location = (obj, key)
+                self.note_mount_read(self.fields, location)
+                return self.fields.get(location, UNKNOWN) if location in self.fields else self.sources.exported(obj, key)
             return UNKNOWN
         if kind == "unary_expression":
             operand = field(node, "operand")
@@ -665,12 +687,28 @@ class Analyzer:
             self.branch_origins = previous_origins
             self.branch_local_bindings = previous_local_bindings
 
-    def join_branch_writes(self, branches):
+    def split_mount_writes(self, branches):
+        mounts = {location: old for branch in branches for location, (table, _, old, _) in branch.items()
+                  if table is self.live_mounts}
+        return any(len({isinstance(branch[location][3] if location in branch else old, tuple)
+                        for branch in branches}) > 1 for location, old in mounts.items())
+
+    def join_branch_writes(self, branches, *, split_mount=None):
         locations = {location: detail for branch in branches for location, detail in branch.items()}
+        if split_mount is None:
+            split_mount = self.split_mount_writes(branches)
         for location, (table, key, old, _) in locations.items():
             values = [branch[location][3] if location in branch else old for branch in branches]
+            if table is self.live_mounts:
+                # One surviving instance is enough to establish a possible event sender.
+                witness = next((value for value in values if isinstance(value, tuple)), ABSENT)
+                self.write_shared(table, key, witness)
+                continue
             if isinstance(table, Binding):
-                value = self.join_values([value for value, _ in values])
+                options = [value for value, _ in values]
+                value = self.join_values(options)
+                if split_mount and value is UNKNOWN and any(item is not UNKNOWN for item in options):
+                    self.write_shared(self.mount_context_conflicts, location, True)
                 conditions = frozenset.intersection(*(conditions for _, conditions in values))
                 self.write_shared(table, key, (value, conditions))
                 continue
@@ -680,6 +718,9 @@ class Analyzer:
                 value = PAGE_SELECTION_AMBIGUOUS
             else:
                 value = self.join_values(values)
+            if (split_mount and table is not self.mount_context_conflicts
+                    and value is UNKNOWN and any(item is not UNKNOWN for item in values)):
+                self.write_shared(self.mount_context_conflicts, location, True)
             self.write_shared(table, key, Binding(value) if table is self.globals else value)
 
     def invoke(self, fn: Function, args: list, *, event_this=None, call_line=None):
@@ -723,6 +764,10 @@ class Analyzer:
                 # paths. A merged caller cannot assume a matching pair.
                 field_keys = {key for table, key in writes.values() if isinstance(table, dict)}
                 for table, key in list(writes.values()):
+                    if table is self.live_mounts and falls_through:
+                        # The joined fallthrough states can witness a later event,
+                        # even when the function's returned value is ambiguous.
+                        continue
                     if isinstance(table, Binding):
                         if table in captured:
                             self.write_binding(captured[table], UNKNOWN)
@@ -983,8 +1028,10 @@ class Analyzer:
         return False
 
     def merge_paths(self, env, paths):
-        self.merge(env, [path.env for path in paths])
-        self.join_branch_writes([path.writes for path in paths])
+        writes = [path.writes for path in paths]
+        split_mount = self.split_mount_writes(writes)
+        self.merge(env, [path.env for path in paths], split_mount=split_mount)
+        self.join_branch_writes(writes, split_mount=split_mount)
 
     def follow_paths(self, node, first, env, paths):
         # Continue with the whole branch state so receiver and template choices
@@ -1342,13 +1389,18 @@ class Analyzer:
 
         return join(values, keep_alternatives)
 
-    def merge(self, env, branches):
+    def merge(self, env, branches, *, split_mount=False):
         for key in set().union(*(b.keys() for b in branches)):
             values = [b[key].value if key in b else UNKNOWN for b in branches]
             value = self.join_values(values)
             conditions = frozenset.intersection(*(b[key].conditions if key in b else frozenset() for b in branches))
             if key in env:
-                self.write_binding(env[key], value, conditions)
+                binding = env[key]
+                if (split_mount and (value is not values[0]
+                        or value is UNKNOWN and any(item is not UNKNOWN for item in values))):
+                    origin = self.branch_origins.get(binding, binding)
+                    self.write_shared(self.mount_context_conflicts, (id(origin), "value"), True)
+                self.write_binding(binding, value, conditions)
             else:
                 env[key] = Binding(value, conditions)
 
@@ -1398,8 +1450,10 @@ class Analyzer:
             key = self.value(field(name, "field"), env) if name.type == "bracket_index_expression" else method
             obj = receiver.ref if isinstance(receiver, OptionalRef) else receiver
             if isinstance(obj, dict) and type(key) in (str, int):
+                self.note_mount_read(obj, key)
                 fn = obj.get(key)
             elif isinstance(obj, Ref) and isinstance(key, str):
+                self.note_mount_read(self.fields, (obj, key))
                 fn = self.fields.get((obj, key))
             else:
                 fn = UNKNOWN
@@ -1468,6 +1522,10 @@ class Analyzer:
                     self.invalidate_dynamic_children(receiver)
                 if method == "Destroy":
                     self.invalidate_dynamic_node(receiver)
+                if method in {"ClearEvent", "RegisterEvent"} and not self.sources.node_type(receiver).startswith("Wnd"):
+                    self.write_shared(self.dynamic_children, ("item_event_changed", receiver), True)
+                if method == "RegisterSubModule" and isinstance(frame := self.root(receiver), Ref):
+                    self.write_shared(self.dynamic_children, ("submodule_registered", frame), True)
                 if (method in {"ActivePage", "AddPage", "RemovePage"}
                         and (receiver in self.page_selections or method in {"AddPage", "RemovePage"}
                              and self.sources.node_type(receiver) == "WndPageSet")):
@@ -1506,9 +1564,14 @@ class Analyzer:
                 return self.window_presence(self.sources.station_lookup(args, frame_hint=frame_hint), frame_hint)
             if (library, method) in {("Station", "SearchFrame"), ("Wnd", "LookupWindow")}:
                 return self.window_presence(self.sources.lookup_window(args, frame_hint=frame_hint), frame_hint)
-            if method == "CloseWindow" and frame_hint and args and isinstance(args[0], str):
-                if args[0].casefold() == frame_hint.runtime_path.casefold():
-                    self.station_frame_hint = UNKNOWN
+            if method == "CloseWindow" and args:
+                closing = args[0].ref if isinstance(args[0], OptionalRef) else args[0]
+                if isinstance(closing, str) and frame_hint and closing.casefold() == frame_hint.runtime_path.casefold():
+                    closing = frame_hint
+                if isinstance(closing, Ref) and self.sources.node_type(closing) == "WndFrame":
+                    self.invalidate_live_mounts(closing)
+                    if closing == frame_hint:
+                        self.station_frame_hint = UNKNOWN
             if method == "OpenWindow":
                 return self.open_window_call(args, node.start_point.row + 1, frame_hint)
         if callee == "IsMobileStreamingEnable" and not args and self.unshadowed(callee, env):
@@ -1635,6 +1698,7 @@ class Analyzer:
         return static[0] if len(static) == 1 else UNKNOWN
 
     def invalidate_dynamic_node(self, receiver, *, unknown_name=False):
+        self.invalidate_live_mounts(receiver)
         self.write_shared(self.dynamic_children, ("deleted", receiver), True)
         parent = self.parent(receiver)
         if isinstance(parent, Ref):
@@ -1647,12 +1711,24 @@ class Analyzer:
 
     def invalidate_dynamic_children(self, receiver):
         window = self.sources.node_type(receiver).startswith("Wnd")
+        self.invalidate_live_mounts(receiver, child_kind=window)
         self.write_shared(self.dynamic_children, ("cleared", receiver, window), True)
         for key, child in list(self.dynamic_children.items()):
             if key[0] == "child" and key[1] == receiver and key[2] == window:
                 if isinstance(child, Ref):
                     self.write_shared(self.dynamic_children, ("deleted", child), True)
                 self.write_shared(self.dynamic_children, key, UNKNOWN)
+
+    def invalidate_live_mounts(self, receiver, *, child_kind=None):
+        for node in list(self.live_mounts):
+            current, child, visited = node, None, set()
+            while isinstance(current, Ref) and current not in visited:
+                if current == receiver:
+                    if child_kind is None or child is not None and self.sources.node_type(child).startswith("Wnd") == child_kind:
+                        self.write_shared(self.live_mounts, node, ABSENT)
+                    break
+                visited.add(current)
+                child, current = current, self.parent(current)
 
     @staticmethod
     def page_choices(owner, pairs, projected):
@@ -1717,10 +1793,12 @@ class Analyzer:
                 yield frame, callbacks, evidence
 
     def frame_layout(self, frame):
-        if frame in self.frame_layouts:
-            return self.frame_layouts[frame]
-        nodes = []
-        pending = [(frame, frozenset(), False)]
+        if frame not in self.frame_layouts:
+            self.frame_layouts[frame] = list(self.layout_nodes(frame))
+        return self.frame_layouts[frame]
+
+    def layout_nodes(self, root, *, mounted=False):
+        pending = [(root, frozenset(), mounted)]
         while pending:
             sender, ancestors, ignore_delay = pending.pop()
             identity = (sender.ini, sender.node)
@@ -1734,20 +1812,23 @@ class Analyzer:
                 unloaded = int(props.get("UnLoad", "0"), 10) != 0
             except ValueError:
                 unloaded = True
-            if (unloaded and not ignore_delay) or (sender != frame and kind == "WndFrame"):
+            if (unloaded and not ignore_delay) or (kind == "WndFrame" and (mounted or sender != root)):
                 continue
-            nodes.append((sender, ini))
+            if mounted and (sender in self.moved or sender in self.renamed
+                            or self.removed_dynamic_node(sender) or props.get("Script")):
+                continue
+            yield sender, ini
             descendants = ancestors | {identity}
             if window:
                 # Imported windows are appended with bIgnoreDelay enabled.
-                pending.extend((child, descendants, ignore_delay or self.sources.reference_parents.get(child) == sender)
-                               for child in self.sources.child_nodes(sender, window=True))
+                children = self.sources.child_nodes(sender, window=True)
+                if not mounted or ("cleared", sender, True) not in self.dynamic_children:
+                    pending.extend((child, descendants, ignore_delay or self.sources.reference_parents.get(child) == sender)
+                                   for child in children)
                 pending.extend((child, descendants, ignore_delay) for child in self.sources.child_nodes(sender, window=False)
                                if self.sources.node_type(child) in ITEM_HANDLE_TYPES)
-            elif kind in ITEM_HANDLE_TYPES:
+            elif kind in ITEM_HANDLE_TYPES and (not mounted or ("cleared", sender, False) not in self.dynamic_children):
                 pending.extend((child, descendants, ignore_delay) for child in self.sources.child_nodes(sender, window=False))
-        self.frame_layouts[frame] = nodes
-        return nodes
 
     def class_fallback_evidence(self, frame, event):
         key = (frame, event)
@@ -1818,19 +1899,115 @@ class Analyzer:
                                    *self.sources.reference_evidence(sender, get_parent=self.parent)]
                 yield event, fn, sender, sender_evidence
 
+    def mounted_item_callbacks(self, frame, evidence, previous_mounts):
+        mounts = [(root, witness) for root, witness in self.live_mounts.items()
+                  if witness and self.root(root) == frame and not self.removed_dynamic_node(root)]
+        new_mounts = [(root, witness) for root, witness in mounts if previous_mounts.get(root) != witness]
+        if not new_mounts:
+            return
+        binding = self.globals.get(frame.runtime_path)
+        table = binding.value if binding else None
+        events = {event: fn for event, fn in table.items()
+                  if event in ITEM_EVENTS and isinstance(fn, Function)} if isinstance(table, dict) else {}
+        names = {event: {lua_string(self.original(node)) for node in walk(body) if node.type == "string"}
+                 for event, fn in events.items() if (body := field(fn.node, "body")) is not None}
+        # A registered submodule or a class on a mounted window can consume Item events.
+        allow_fallback = (("submodule_registered", frame) not in self.dynamic_children
+                          and not any(ini.sections[node.node].get("WndClassName")
+                                      for root, _ in mounts if self.sources.node_type(root).startswith("Wnd")
+                                      for node, ini in self.layout_nodes(root, mounted=True)))
+        candidates = {event: {} for event in ITEM_EVENTS}
+        for root, witness in new_mounts:
+            origin = [{"file": path, "line": line} for path, line in witness]
+            for sender, ini in self.layout_nodes(root, mounted=True):
+                props = ini.sections[sender.node]
+                if props.get("._WndType", "").startswith("Wnd") or ("item_event_changed", sender) in self.dynamic_children:
+                    continue
+                try:
+                    flags = int(props.get("EventID", "0"), 10)
+                except ValueError:
+                    continue
+                name = self.navigation_call(sender, "GetName", [])
+                if not name:
+                    continue
+                for event, mask in ITEM_EVENTS.items():
+                    fallback = events.get(event) if allow_fallback else None
+                    own = self.fields.get((sender, event), ABSENT)
+                    if (flags & mask and sender not in candidates[event]
+                            and (isinstance(own, Function) or fallback and own is not UNKNOWN)):
+                        sender_evidence = [*evidence, *origin, {"file": ini.path, "line": ini.key_lines[(sender.node, "EventID")]},
+                                           *self.sources.reference_evidence(sender, get_parent=self.parent)]
+                        explicit = isinstance(own, Function) or name in names.get(event, ())
+                        candidates[event][sender] = (explicit, (event, fallback, sender, sender_evidence, root))
+        for event, senders in candidates.items():
+            selected = list(senders.values())
+            if len(selected) > MAX_EVENT_SENDERS:
+                selected = [item for item in selected if item[0]][:MAX_EVENT_SENDERS]
+                warning = {"code": "node_callback_sender_limit", "path": self.path, "event": event,
+                           "frame": frame.runtime_path, "candidates": len(senders), "analyzed": len(selected),
+                           "sender_kind": "mounted_item"}
+                if warning not in self.sources.warnings:
+                    self.sources.warnings.append(warning)
+            yield from (item[1] for item in selected)
+
+    def analyze_mounted_callbacks(self, initial, entries, previous_mounts):
+        if not self.live_mounts or self.live_mounts == previous_mounts:
+            return
+        candidates = [candidate for frame, _, evidence in entries
+                      for candidate in self.mounted_item_callbacks(frame, evidence, previous_mounts)]
+        if not candidates:
+            return
+        previous_tables = self.shared_tables
+        frame_registrations = list(self.frame_registrations)
+        global_registrations = list(self.global_registrations)
+        restore = self.state_checkpoint([*initial, *(fn for _, fn, _ in global_registrations)])
+        collected = self.variants
+        self.read_mount_conflicts = set(self.mount_context_conflicts)
+        try:
+            for event, fallback, sender, evidence, mount in candidates:
+                if self.cancelled():
+                    raise InterruptedError("扫描已取消")
+                self.variants = {}
+                self.invoke_node_callback(event, fallback, sender, [], evidence, mount=mount)
+                for offset, variants in self.variants.items():
+                    existing = collected.setdefault(offset, [])
+                    existing.extend(relation for relation in variants if relation not in existing)
+                restore()
+                self.frame_registrations[:] = frame_registrations
+                self.global_registrations[:] = global_registrations
+        finally:
+            self.variants = collected
+            self.read_mount_conflicts = set()
+            self.shared_tables = previous_tables
+
     @staticmethod
     def calls_frame(value):
         options = value.values if isinstance(value, Alternatives) else (value,)
         return any(type(option) in (int, float) and int(option) & 2 for option in options)
 
-    def invoke_node_callback(self, event, fallback, sender, args, evidence, *, frame_discoverable=True):
+    def mounted_sender_cleared(self, sender, mount):
+        if not self.live_mounts.get(mount):
+            return True
+        visited = set()
+        while sender != mount and isinstance(sender, Ref) and sender not in visited:
+            visited.add(sender)
+            parent = self.parent(sender)
+            window = self.sources.node_type(sender).startswith("Wnd")
+            if ("cleared", parent, window) in self.dynamic_children:
+                return True
+            sender = parent
+        return sender != mount
+
+    def invoke_node_callback(self, event, fallback, sender, args, evidence, *, frame_discoverable=True, mount=None):
         own = self.fields.get((sender, event), ABSENT)
         if own is UNKNOWN:
             return
         if isinstance(own, Function):
             root = self.root(sender)
             result = self.invoke_frame_callback(own, sender, args, evidence, frame_discoverable=frame_discoverable)
-            if not self.calls_frame(result) or self.root(sender) != root:
+            if not self.calls_frame(result) or self.root(sender) != root or self.removed_dynamic_node(sender):
+                return
+            if mount is not None and self.mounted_sender_cleared(sender, mount):
                 return
             evidence = [*evidence, {"file": self.path, "line": own.node.start_point.row + 1}]
         if fallback:
@@ -1878,6 +2055,7 @@ class Analyzer:
                     capture(child)
 
         for value in (self.globals, self.module_table, self.base, self.fields, self.dynamic_children,
+                      self.live_mounts, self.mount_context_conflicts, self.mount_replay_state,
                       self.parents, self.created, self.instance_names, *functions):
             capture(value)
         self.shared_tables = set(tables)
@@ -1949,6 +2127,10 @@ class Analyzer:
         uncertain_page = PAGE_SELECTION_AMBIGUOUS in self.page_selections.values()
         if uncertain_page:
             receiver = UNKNOWN
+        if method == "AppendSubModuleFromIni" and len(args) == 4 and isinstance(receiver, Ref):
+            frame = self.root(receiver)
+            if isinstance(frame, Ref):
+                self.write_shared(self.dynamic_children, ("submodule_registered", frame), True)
         positions = APIS[method]
         index = 0 if method == "AppendItemFromData" else positions[1]
         source = positions[0]
@@ -2042,6 +2224,9 @@ class Analyzer:
             reasons.append("cache_argument_count_unresolved")
         if uncertain_page:
             reasons.append("page_selection_unresolved")
+        if self.mount_replay_state:
+            # A joined value from a different producer arm cannot prove a load.
+            reasons.append("mounted_event_context_ambiguous")
         relation["reasons"] = reasons
         variants = self.variants.setdefault(node.start_byte, [])
         if relation not in variants:
@@ -2077,6 +2262,13 @@ class Analyzer:
                     key = ("child", receiver, window, name)
                     self.write_shared(self.dynamic_children, key,
                                       created if key not in self.dynamic_children else UNKNOWN)
+                    owner_type = self.sources.node_type(receiver)
+                    support_item = (not window and owner_type in ITEM_HANDLE_TYPES
+                                    and method in {"AppendItemFromData", "AppendItemFromIni", "InsertItemFromIni"})
+                    support_window = window and method == "AppendContentFromIni" and owner_type in CONTENT_CONTAINERS
+                    if support_item or support_window:
+                        witness = tuple((item["file"], item["line"]) for item in evidence)
+                        self.write_shared(self.live_mounts, created, witness)
                 else:
                     self.write_shared(self.dynamic_children, ("unknown", receiver, window), True)
                 return created
@@ -2155,6 +2347,8 @@ class Analyzer:
                 if self.invoke_node_callback("OnFrameCreate", fn, frame, [], evidence):
                     initialized.add(fn)
 
+        self.analyze_mounted_callbacks(initial, entries, {})
+        initial_mounts = self.live_mounts.copy()
         # Every independent entry starts from the same frame initialization state.
         restore = self.state_checkpoint([*initial, *(fn for _, fn, _ in self.global_registrations)])
         handled = set(initialized)
@@ -2166,6 +2360,8 @@ class Analyzer:
                     continue
                 dispatched = self.invoke_node_callback(event, fn, frame, [], evidence,
                                                        frame_discoverable=event != "OnFrameDestroy")
+                if event != "OnFrameDestroy":
+                    self.analyze_mounted_callbacks(initial, entries, initial_mounts)
                 restore()
                 if dispatched:
                     handled.add(fn)
@@ -2180,6 +2376,7 @@ class Analyzer:
             else:
                 self.invoke_frame_callback(callback, frame, [event], registration_evidence)
                 handled.add(callback)
+            self.analyze_mounted_callbacks(initial, entries, initial_mounts)
             restore()
         for event, fn, line in list(self.global_registrations):
             self.callback_evidence.append([{"file": self.path, "line": line},
@@ -2188,6 +2385,7 @@ class Analyzer:
                 self.invoke(fn, [event], event_this=UNKNOWN)
             finally:
                 self.callback_evidence.pop()
+            self.analyze_mounted_callbacks(initial, entries, initial_mounts)
             restore()
         # Keep direct load sites from starving, then prioritize proven event
         # senders ahead of unrelated no-argument helper entry points.
@@ -2198,6 +2396,7 @@ class Analyzer:
         for frame, callbacks, evidence in entries:
             for event, fn, sender, sender_evidence in self.node_callbacks(frame, callbacks, evidence):
                 self.invoke_node_callback(event, fn, sender, [], sender_evidence)
+                self.analyze_mounted_callbacks(initial, entries, initial_mounts)
                 restore()
         for fn in initial:
             if fn not in handled and fn.node.start_byte not in self.load_functions:
