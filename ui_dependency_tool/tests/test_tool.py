@@ -265,7 +265,7 @@ h:AppendItemFromIni(INI, 'Mod'..unknown)
     assert report["records"][1]["status"] == "unresolved"
 
 
-def test_ambiguous_branch_and_lexical_shadowing(client):
+def test_finite_branch_preserves_choices_and_lexical_shadowing(client):
     script(client, '''local INI='ui/Config/Default/A.ini'
 local frame=Station.Lookup('Normal/A')
 local h=frame:Lookup('Wnd','')
@@ -275,7 +275,10 @@ h:AppendItemFromIni(INI, node)
 function Unknown(INI) h:AppendItemFromIni(INI, 'Mod') end
 ''')
     report, _ = scan(client)
-    assert all(r["status"] == "unresolved" for r in report["records"])
+    finite, shadowed = report["records"]
+    assert finite["status"] == "resolved"
+    assert {r["target_node"] for r in finite["relations"]} == {"Mod", "Other"}
+    assert shadowed["status"] == "unresolved"
 
 
 def test_cross_file_reference_and_invalid_target(client):

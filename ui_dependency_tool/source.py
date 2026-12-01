@@ -520,7 +520,8 @@ class Sources:
                 pairs.append((Ref(obj.ini, name, obj.host_ini, f"{obj.runtime_path}/{name}"), candidates[0]))
         return pairs
 
-    def _tree_path(self, obj: Ref, path: str, *, window: bool, get_parent=None, allow_parent=True) -> Ref | None:
+    def _tree_path(self, obj: Ref, path: str, *, window: bool, get_parent=None, allow_parent=True,
+                   find_child=None) -> Ref | None:
         get_parent = get_parent or self.parent
         for part in path.replace("\\", "/").strip("/").split("/"):
             if not part:
@@ -532,6 +533,11 @@ class Sources:
                 continue
             if not window and self.node_type(obj) not in ITEM_HANDLE_TYPES:
                 return None
+            if find_child is not None:
+                obj = find_child(obj, part, window=window)
+                if not isinstance(obj, Ref):
+                    return None
+                continue
             expected = part.casefold() if window else part
             matches = [ref for ref in self.child_nodes(obj, window=window)
                        if (ref.node.casefold() if window else ref.node) == expected]
@@ -540,20 +546,20 @@ class Sources:
             obj = matches[0]
         return obj
 
-    def lookup(self, obj: Ref, args: list, *, get_parent=None) -> Ref | None:
+    def lookup(self, obj: Ref, args: list, *, get_parent=None, find_child=None) -> Ref | None:
         if not args or any(not isinstance(a, str) for a in args) or len(args) > 2:
             return None
         kind = self.node_type(obj)
         if kind.startswith("Wnd"):
-            wnd = self._tree_path(obj, args[0], window=True, get_parent=get_parent)
+            wnd = self._tree_path(obj, args[0], window=True, get_parent=get_parent, find_child=find_child)
             if len(args) == 1 or wnd is None:
                 return wnd
             handle = self.root_handle(wnd)
             if not args[1] or not handle:
                 return handle
-            return self._tree_path(handle, args[1], window=False, get_parent=get_parent)
+            return self._tree_path(handle, args[1], window=False, get_parent=get_parent, find_child=find_child)
         if kind in ITEM_HANDLE_TYPES and len(args) == 1 and args[0]:
-            return self._tree_path(obj, args[0], window=False, get_parent=get_parent)
+            return self._tree_path(obj, args[0], window=False, get_parent=get_parent, find_child=find_child)
         return None
 
     def search(self, obj: Ref, args: list) -> Ref | None:

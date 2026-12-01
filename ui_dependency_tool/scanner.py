@@ -182,8 +182,17 @@ class BranchState:
 
 def alternatives(values):
     options = []
+    def expand(value):
+        if isinstance(value, OptionalRef):
+            yield value.ref
+            yield NIL
+        elif isinstance(value, Alternatives):
+            for option in value.values:
+                yield from expand(option)
+        else:
+            yield value
     for value in values:
-        for item in value.values if isinstance(value, Alternatives) else (value,):
+        for item in expand(value):
             if item is not UNKNOWN and item is not NIL and not isinstance(item, (str, int, float, Ref, Template, StringPrefix)):
                 return UNKNOWN
             if not any(type(item) is type(other) and item == other for other in options):
@@ -228,6 +237,9 @@ class Analyzer:
         self.fields: dict[tuple, object] = {}
         self.parents: dict[Ref, Ref] = {}
         self.created: dict[Ref, list[int]] = {}
+        # Unlike the accumulated report provenance, these facts belong to one
+        # execution path and participate in branch and entry-point rollback.
+        self.dynamic_children: dict[tuple, object] = {}
         self.instance_names: dict[Ref, str] = {}
         self.moved: set[Ref] = set()
         self.reparented_children: set[ChildOf] = set()
@@ -238,6 +250,7 @@ class Analyzer:
         self.module = ""
         self.module_table: dict = {}
         self.open_witnesses: list[tuple[list[str], int]] = []
+        self.open_functions: set[int] = set()
         self.frame_registrations: list[tuple[Ref, object, object, int]] = []
         self.global_registrations: list[tuple[str, Function, int]] = []
         self.branch_writes: dict | None = None
@@ -296,6 +309,13 @@ class Analyzer:
                 self.callback_names.add(lua_string(self.original(args[1])))
             if txt(name) in ("Wnd.OpenWindow", "Station.OpenWindow") and args and all(a.type == "string" for a in args):
                 open_calls.append((txt(field(name, "table")), [lua_string(self.original(a)) for a in args], node.start_point.row + 1))
+            if txt(name) in ("Wnd.OpenWindow", "Station.OpenWindow"):
+                parent = node.parent
+                while parent:
+                    if parent.type in ("function_declaration", "function_definition"):
+                        self.open_functions.add(parent.start_byte)
+                        break
+                    parent = parent.parent
             if method not in APIS:
                 continue
             parent = node.parent
@@ -403,8 +423,18 @@ class Analyzer:
                 right = self.value(field(node, "right"), env)
                 if left_truth is not UNKNOWN:
                     return right
-                if isinstance(left, OptionalRef) and not side and right == left.ref:
-                    return left.ref
+                if isinstance(left, OptionalRef):
+                    if side:
+                        if isinstance(right, Ref):
+                            return OptionalRef(right)
+                        if isinstance(right, OptionalRef) or right is NIL:
+                            return right
+                        return alternatives((NIL, right))
+                    if right == left.ref:
+                        return left.ref
+                    if right is NIL or right == left:
+                        return left
+                    return alternatives((left.ref, right))
                 if isinstance(left, Alternatives):
                     if isinstance(right, Alternatives):
                         return UNKNOWN
@@ -562,12 +592,15 @@ class Analyzer:
                 self.write_shared(self.globals, name, Binding(value))
         elif target.type in ("dot_index_expression", "bracket_index_expression", "method_index_expression"):
             table = self.value(field(target, "table"), env)
+            if isinstance(table, OptionalRef):
+                table = table.ref  # A field write can complete only on the non-nil path.
             key = self.value(field(target, "field"), env) if target.type == "bracket_index_expression" else method_name(target, self.original)
             if isinstance(table, dict):
                 if type(key) in (str, int):
                     if id(table) in self.shared_tables or table is self.module_table:
                         self.write_shared(table, key, value)
                     else:
+                        self.note_write(table, key)
                         table[key] = value
                 elif key is UNKNOWN:
                     for item in table.copy():
@@ -576,7 +609,7 @@ class Analyzer:
                 location = (table, key)
                 if key in self.callback_names:
                     self.write_shared(self.fields, location, value)
-                elif isinstance(value, (Ref, Template, Function)):
+                elif value is NIL or isinstance(value, (Ref, Template, Function, dict, str, bool, int, float)):
                     old = self.fields.get(location, value)
                     self.write_shared(self.fields, location, value if old == value else UNKNOWN)
                 elif location in self.fields or self.sources.exported(table, key):
@@ -674,6 +707,8 @@ class Analyzer:
         env = {name: self.branch_bindings.get(binding, binding) for name, binding in fn.closure.items()}
         self.captured_bindings.append(set(env.values()) - self.branch_local_bindings)
         captured = {self.branch_origins.get(binding, binding): binding for binding in env.values()}
+        external_tables = [binding.value for binding in env.values() if isinstance(binding.value, dict)]
+        external_tables.extend(value for value in args if isinstance(value, dict))
         writes = {}
         self.invoke_writes.append(writes)
         name = field(fn.node, "name")
@@ -696,12 +731,29 @@ class Analyzer:
             if len(returned) + int(falls_through) > 1:
                 # Return values and external writes may describe different
                 # paths. A merged caller cannot assume a matching pair.
+                field_keys = {key for table, key in writes.values() if isinstance(table, dict)}
                 for table, key in list(writes.values()):
                     if isinstance(table, Binding):
                         if table in captured:
                             self.write_binding(captured[table], UNKNOWN)
                     else:
                         self.write_shared(table, key, Binding(UNKNOWN) if table is self.globals else UNKNOWN)
+                # Branches clone captured/argument tables. A write on an early
+                # return may therefore name a clone rather than the table the
+                # caller will read. Invalidate its written keys on the external
+                # table graph too, while leaving untouched method definitions
+                # available. Whole-binding replacements remain unknown above.
+                pending = external_tables + [binding.value for binding in captured.values()
+                                             if isinstance(binding.value, dict)]
+                visited = set()
+                while pending:
+                    table = pending.pop()
+                    if id(table) in visited:
+                        continue
+                    visited.add(id(table))
+                    pending.extend(value for value in table.values() if isinstance(value, dict))
+                    for key in table.keys() & field_keys:
+                        self.write_shared(table, key, UNKNOWN)
             return self.join_values([*returned, NIL] if falls_through else returned, keep_alternatives=True)
         finally:
             self.stack.pop()
@@ -856,6 +908,8 @@ class Analyzer:
             if feasible is UNKNOWN and guard in branch:
                 branch[guard].conditions |= {(predicate, positive)}
                 pending[guard].conditions |= {(predicate, not positive)}
+                self.narrow_guard(branch[guard], predicate, positive)
+                self.narrow_guard(pending[guard], predicate, not positive)
             (falls_through, values), changes = self.explore_branch(lambda: self.scoped_block(body, branch), env, branch)
             returns.extend(values)
             if falls_through:
@@ -894,15 +948,49 @@ class Analyzer:
         return "", None, positive
 
     @staticmethod
+    def narrow_guard(binding, predicate, positive):
+        if predicate is not None and positive:
+            # Entering `mode == "Short"` establishes the actual value, not
+            # just the outcome of another identical condition later on.
+            binding.value = predicate[1]
+        elif predicate is None and isinstance(binding.value, OptionalRef):
+            binding.value = binding.value.ref if positive else NIL
+        elif isinstance(binding.value, Alternatives):
+            options = []
+            for option in binding.value.values:
+                known = truth(option) if predicate is None else (
+                    UNKNOWN if option is UNKNOWN else type(option) is predicate[0] and option == predicate[1])
+                if known is UNKNOWN or known == positive:
+                    options.append(option)
+            binding.value = alternatives(options)
+
+    @staticmethod
     def distinct_ui_paths(env, paths):
         if len(paths) < 2:
             return False
+        seen = set()
+        def differs(values):
+            if (any(isinstance(value, (Ref, Template, str)) for value in values)
+                    and all(value is UNKNOWN or value is NIL or value is ABSENT
+                            or isinstance(value, (Ref, Template, str)) for value in values)):
+                return len(set(values)) > 1
+            if not all(isinstance(value, dict) for value in values):
+                return False
+            identity = tuple(id(value) for value in values)
+            if identity in seen or len(seen) >= 512:
+                return False
+            seen.add(identity)
+            return any(differs([value.get(key, ABSENT) for value in values])
+                       for key in set().union(*(value.keys() for value in values)))
         for name in env:
             values = [path.env[name].value for path in paths if name in path.env]
-            if (len(values) == len(paths)
-                    and any(isinstance(value, (Ref, Template)) for value in values)
-                    and all(value is UNKNOWN or value is NIL or isinstance(value, (Ref, Template)) for value in values)
-                    and len(set(values)) > 1):
+            if len(values) == len(paths) and differs(values):
+                return True
+        locations = {key: change for path in paths for key, change in path.writes.items()}
+        for key, (_, _, old, _) in locations.items():
+            values = [path.writes[key][3] if key in path.writes else old for path in paths]
+            values = [value.value if isinstance(value, Binding) else value for value in values]
+            if differs(values):
                 return True
         return False
 
@@ -988,7 +1076,19 @@ class Analyzer:
             return True, []
         guaranteed_iteration = rows is not None
         ordered = clause.type == "for_numeric_clause"
-        if rows is not None and body is not None and self.loop_has_interdependent_rows(body, env, names, rows, ordered):
+        iterator_table = None
+        if clause.type == "for_generic_clause":
+            expressions = next((c for c in clause.named_children if c.type == "expression_list"), None)
+            parts = expressions.named_children if expressions else []
+            if len(parts) == 1 and parts[0].type == "function_call":
+                iterator, args = self.call_parts(parts[0])
+                ordered = txt(iterator) == "ipairs" and self.unshadowed("ipairs", env)
+                if ordered and len(args) == 1 and args[0].type == "identifier":
+                    binding = env.get(txt(args[0]))
+                    iterator_table = binding.value if binding else self.global_value(txt(args[0]))
+                elif ordered and (len(args) != 1 or args[0].type != "table_constructor"):
+                    ordered = False
+        if rows is not None and body is not None and self.loop_has_interdependent_rows(body, env, names, rows, ordered, iterator_table):
             rows = None
         sequential = rows is not None and ordered
         if not sequential:
@@ -1023,7 +1123,7 @@ class Analyzer:
         self.merge(env, [branch] if sequential else branches)
         return True, returns
 
-    def loop_has_interdependent_rows(self, body, env, names, rows, ordered):
+    def loop_has_interdependent_rows(self, body, env, names, rows, ordered, iterator_table=None):
         table_variables = {name for name, binding in env.items() if isinstance(binding.value, dict)}
         for i, name in enumerate(names):
             if any(i < len(row) and isinstance(row[i], dict) for row in rows):
@@ -1037,9 +1137,106 @@ class Analyzer:
             name = txt(node)
             return name in table_variables or name not in env and isinstance(self.global_value(name), dict)
 
+        # Ordered loops may build a separate lookup table. Mutating the
+        # iterated table (including aliases or row tables) still invalidates
+        # the precomputed rows.
+        protected = set()
+        def protect(value):
+            if isinstance(value, dict) and id(value) not in protected:
+                protected.add(id(value))
+                for member in value.values():
+                    protect(member)
+        protect(iterator_table)
+        for row in rows:
+            for value in row:
+                protect(value)
+        independent = {name for name, binding in env.items()
+                       if isinstance(binding.value, dict) and id(binding.value) not in protected}
+
+        def captured_value(node, scope):
+            if node is None:
+                return UNKNOWN
+            if node.type == "identifier":
+                binding = scope.get(txt(node))
+                return binding.value if binding else self.global_value(txt(node))
+            if node.type in {"dot_index_expression", "method_index_expression", "bracket_index_expression"}:
+                table = captured_value(field(node, "table"), scope)
+                member = field(node, "field") or field(node, "method")
+                key = (lua_string(self.original(member)) if member and member.type == "string"
+                       else txt(member) if node.type != "bracket_index_expression" else UNKNOWN)
+                return table.get(key) if isinstance(table, dict) and isinstance(key, str) else UNKNOWN
+            return UNKNOWN
+
+        def exposes_iterator(value, seen=None, *, escape=False, receiver=UNKNOWN):
+            seen = set() if seen is None else seen
+            if id(value) in protected:
+                return True
+            identity = (id(value), id(receiver), escape)
+            if identity in seen:
+                return False
+            if len(seen) >= 512:
+                return True
+            seen.add(identity)
+            if isinstance(value, Binding):
+                return exposes_iterator(value.value, seen, escape=escape)
+            if isinstance(value, Function):
+                scope = dict(value.closure)
+                params = field(value.node, "parameters")
+                for param in params.named_children if params else []:
+                    if param.type == "identifier":
+                        scope[txt(param)] = Binding(UNKNOWN)
+                if field(value.node, "name") and field(value.node, "name").type == "method_index_expression":
+                    scope["self"] = Binding(receiver)
+                # A method table can contain unrelated siblings that capture
+                # the iterator. Follow only helpers actually called here.
+                if any(exposes_iterator(binding, seen) for binding in scope.values()):
+                    return True
+                body = field(value.node, "body")
+                for call in walk(body) if body else []:
+                    if call.type != "function_call":
+                        continue
+                    name, args = self.call_parts(call)
+                    called = captured_value(name, scope)
+                    owner = captured_value(field(name, "table"), scope)
+                    if isinstance(called, Function):
+                        if exposes_iterator(called, seen, receiver=owner):
+                            return True
+                    elif isinstance(owner, dict) and exposes_iterator(owner, seen, escape=True):
+                        return True
+                    if any(exposes_iterator(captured_value(part, scope), seen, escape=True)
+                           for arg in args for part in walk(arg) if part.type == "identifier"):
+                        return True
+                return False
+            return isinstance(value, dict) and any(
+                exposes_iterator(member, seen, escape=escape)
+                for member in value.values() if escape or not isinstance(member, Function))
+
         for child in walk(body):
             if child.type in ("break_statement", "goto_statement") or child.type == "return_statement" and not ordered:
                 return True
+            if ordered and protected and child.type == "function_call":
+                name, args = self.call_parts(child)
+                # Do not execute a helper twice while inspecting its effects.
+                # Passing/capturing the iterator gives it permission to change
+                # future rows, so precomputed ipairs values are no longer safe.
+                def exposed(node):
+                    if node.type != "identifier":
+                        return False
+                    binding = env.get(txt(node))
+                    value = binding.value if binding else self.global_value(txt(node))
+                    return exposes_iterator(value, escape=True)
+                if any(exposed(member) for arg in args for member in walk(arg)):
+                    return True
+                simple = all(member.type != "function_call" for member in walk(name))
+                fn = self.value(name, env) if simple else UNKNOWN
+                receiver = UNKNOWN
+                if name.type == "method_index_expression" and simple:
+                    receiver = self.value(field(name, "table"), env)
+                    fn = receiver.get(method_name(name)) if isinstance(receiver, dict) else UNKNOWN
+                    if exposes_iterator(receiver):
+                        return True
+                if isinstance(fn, Function) and exposes_iterator(fn, receiver=receiver):
+                    return True
             if child.type == "function_call" and txt(field(child, "name")) in (
                 "rawset", "setmetatable", "table.insert", "table.remove", "table.sort", "table.move"
             ):
@@ -1059,8 +1256,11 @@ class Analyzer:
                         return True
                     if refers_to_table(value):
                         table_variables.add(name)
+                        independent.discard(name)
                 if target.type in ("dot_index_expression", "bracket_index_expression") and refers_to_table(field(target, "table")):
-                    return True
+                    table = field(target, "table")
+                    if not ordered or table.type != "identifier" or txt(table) not in independent:
+                        return True
         return False
 
     def scoped_block(self, node, env, loop_values=None):
@@ -1127,15 +1327,33 @@ class Analyzer:
             if isinstance(left, Alternatives):
                 return len(left.values) == len(right.values) and all(equal(a, b, seen) for a, b in zip(left.values, right.values))
             return left == right
-        if not values:
-            return UNKNOWN
-        if all(equal(value, values[0]) for value in values[1:]):
-            return values[0]
-        if all(value is NIL or isinstance(value, (Ref, OptionalRef)) for value in values):
-            refs = {value.ref if isinstance(value, OptionalRef) else value for value in values if value is not NIL}
-            if len(refs) == 1:
-                return OptionalRef(refs.pop())
-        return alternatives(values) if keep_alternatives else UNKNOWN
+        tables = {}
+
+        def join(items, allow_alternatives=False):
+            if not items:
+                return UNKNOWN
+            if all(equal(value, items[0]) for value in items[1:]):
+                return items[0]
+            if all(isinstance(value, dict) for value in items):
+                identity = tuple(id(value) for value in items)
+                if identity in tables:
+                    return tables[identity]
+                if len(tables) >= 512:
+                    return UNKNOWN
+                result = tables[identity] = {}
+                # A differing data field does not invalidate unchanged methods
+                # or other independent fields. Do not retain field alternatives:
+                # their correlation with other fields/return values is unknown.
+                for key in set().union(*(value.keys() for value in items)):
+                    result[key] = join([value.get(key, UNKNOWN) for value in items])
+                return result
+            if all(value is NIL or isinstance(value, (Ref, OptionalRef)) for value in items):
+                refs = {value.ref if isinstance(value, OptionalRef) else value for value in items if value is not NIL}
+                if len(refs) == 1:
+                    return OptionalRef(refs.pop())
+            return alternatives(items) if allow_alternatives else UNKNOWN
+
+        return join(values, keep_alternatives)
 
     def merge(self, env, branches):
         for key in set().union(*(b.keys() for b in branches)):
@@ -1177,7 +1395,10 @@ class Analyzer:
                     self.assign(target, value, env)
             if local and len(variables.named_children) == len(values) == 1 and isinstance(values[0], Alternatives):
                 options = values[0].values
-                if isinstance(values[0], (NavigationNames, PageChoices)) or all(isinstance(option, Ref) for option in options):
+                if (isinstance(values[0], (NavigationNames, PageChoices))
+                        or any(isinstance(option, Ref) for option in options)
+                        and all(isinstance(option, Ref) or option is UNKNOWN or option is NIL
+                                or type(option) is bool for option in options)):
                     return txt(variables.named_children[0]), values[0]
         return None
 
@@ -1198,7 +1419,7 @@ class Analyzer:
         else:
             fn = self.value(name, env)
         args = [self.value(a, env) for a in arg_nodes]
-        if isinstance(receiver, OptionalRef) and not any(isinstance(arg, Alternatives) for arg in args):
+        if isinstance(receiver, OptionalRef):
             # Lua can only complete this call on the non-nil path.
             receiver = receiver.ref
             if name.type != "method_index_expression" and args and isinstance(args[0], OptionalRef):
@@ -1213,7 +1434,8 @@ class Analyzer:
             if isinstance(names, Alternatives) and all(isinstance(value, str) for value in names.values):
                 return NavigationNames(names.values)
             return names
-        if isinstance(receiver, Ref) and (receiver in self.moved or receiver in self.renamed):
+        if isinstance(receiver, Ref) and (receiver in self.moved or receiver in self.renamed
+                                          or self.removed_dynamic_node(receiver)):
             receiver = UNKNOWN
         if method in APIS:
             if name.type != "method_index_expression":
@@ -1238,9 +1460,15 @@ class Analyzer:
             return UNKNOWN
         if isinstance(receiver, Ref):
             if method == "SetName":
+                self.invalidate_dynamic_node(receiver, unknown_name=True)
                 self.renamed.add(receiver)
                 return UNKNOWN
             if method == "ChangeRelation":
+                self.invalidate_dynamic_node(receiver)
+                for new_parent in args:
+                    if isinstance(new_parent, Ref):
+                        window = self.sources.node_type(receiver).startswith("Wnd")
+                        self.write_shared(self.dynamic_children, ("unknown", new_parent, window), True)
                 self.moved.add(receiver)
                 for offset in self.created.get(receiver, []):
                     for variant in self.variants.get(offset, []):
@@ -1249,6 +1477,10 @@ class Analyzer:
                 return UNKNOWN
             method_args = args if name.type == "method_index_expression" else args[1:] if args and args[0] == receiver else None
             if method_args is not None:
+                if method in {"Clear", "RemoveItem", "RemoveItemUntilNewLine"}:
+                    self.invalidate_dynamic_children(receiver)
+                if method == "Destroy":
+                    self.invalidate_dynamic_node(receiver)
                 if (method in {"ActivePage", "AddPage", "RemovePage"}
                         and (receiver in self.page_selections or method in {"AddPage", "RemovePage"}
                              and self.sources.node_type(receiver) == "WndPageSet")):
@@ -1284,19 +1516,14 @@ class Analyzer:
             if frame_hint in self.renamed or frame_hint in self.moved:
                 frame_hint = UNKNOWN
             if library == "Station" and method == "Lookup":
-                return self.sources.station_lookup(args, frame_hint=frame_hint)
+                return self.window_presence(self.sources.station_lookup(args, frame_hint=frame_hint), frame_hint)
             if (library, method) in {("Station", "SearchFrame"), ("Wnd", "LookupWindow")}:
-                return self.sources.lookup_window(args, frame_hint=frame_hint)
+                return self.window_presence(self.sources.lookup_window(args, frame_hint=frame_hint), frame_hint)
             if method == "CloseWindow" and frame_hint and args and isinstance(args[0], str):
                 if args[0].casefold() == frame_hint.runtime_path.casefold():
                     self.station_frame_hint = UNKNOWN
             if method == "OpenWindow":
-                if len(args) >= 2 and args[1] is NIL and isinstance(args[0], str):
-                    args[1] = args[0].rsplit("/", 1)[-1]
-                witness = (args[:3], node.start_point.row + 1)
-                if self.sources.open_window_definition(witness[0]) and witness not in self.open_witnesses:
-                    self.open_witnesses.append(witness)
-                return self.sources.open_window(args, frame_hint=frame_hint)
+                return self.open_window_call(args, node.start_point.row + 1, frame_hint)
         if callee == "IsMobileStreamingEnable" and not args and self.unshadowed(callee, env):
             return False  # The default client scan uses the non-streaming profile.
         if callee == "FormatString" and self.unshadowed(callee, env):
@@ -1316,8 +1543,33 @@ class Analyzer:
             self.execute_with_this(node, args)
         return UNKNOWN
 
+    def window_presence(self, ref, frame_hint):
+        if not isinstance(ref, Ref):
+            return UNKNOWN
+        # An indexed definition proves identity when a lookup succeeds, but
+        # only the currently dispatched frame is known to exist at this point.
+        if isinstance(frame_hint, Ref) and self.root(ref) == frame_hint:
+            return ref
+        return OptionalRef(ref)
+
+    def open_window_call(self, args, line, frame_hint):
+        choices = [i for i, value in enumerate(args[:3]) if isinstance(value, Alternatives)]
+        if len(choices) > 1:
+            return UNKNOWN  # Do not invent correlations between path and name.
+        if choices:
+            index = choices[0]
+            return alternatives(self.open_window_call([*args[:index], option, *args[index + 1:]], line, frame_hint)
+                                for option in args[index].values)
+        args = list(args)
+        if len(args) >= 2 and args[1] is NIL and isinstance(args[0], str):
+            args[1] = args[0].rsplit("/", 1)[-1]
+        witness = (args[:3], line)
+        if self.sources.open_window_definition(witness[0]) and witness not in self.open_witnesses:
+            self.open_witnesses.append(witness)
+        return self.sources.open_window(args, frame_hint=frame_hint)
+
     def navigation_call(self, receiver, method, args):
-        if receiver in self.moved or receiver in self.renamed:
+        if receiver in self.moved or receiver in self.renamed or self.removed_dynamic_node(receiver):
             return UNKNOWN
         if method == "Lookup":
             if (len(args) == 1 and type(args[0]) is int and args[0] >= 0
@@ -1325,11 +1577,11 @@ class Analyzer:
                 return self.unlocated_child(receiver, window=False, index=args[0])
             candidates = [index for index, value in enumerate(args) if isinstance(value, Alternatives)]
             if not candidates:
-                return self.sources.lookup(receiver, args, get_parent=self.parent)
+                return self.sources.lookup(receiver, args, get_parent=self.parent, find_child=self.find_dynamic_child)
             if len(candidates) == 1:
                 index = candidates[0]
                 return alternatives(self.sources.lookup(receiver, [*args[:index], value, *args[index + 1:]],
-                                                        get_parent=self.parent)
+                                                        get_parent=self.parent, find_child=self.find_dynamic_child)
                                     for value in args[index].values)
         if method == "Search":
             return self.sources.search(receiver, args)
@@ -1368,6 +1620,52 @@ class Analyzer:
                 visited.add(receiver)
                 receiver = self.parent(receiver)
         return UNKNOWN
+
+    def removed_dynamic_node(self, receiver):
+        visited = set()
+        while isinstance(receiver, Ref) and receiver not in visited:
+            if ("deleted", receiver) in self.dynamic_children:
+                return True
+            visited.add(receiver)
+            receiver = self.parent(receiver)
+        return False
+
+    def find_dynamic_child(self, parent, name, *, window):
+        if self.removed_dynamic_node(parent) or ("unknown", parent, window) in self.dynamic_children:
+            return UNKNOWN
+        expected = name.casefold() if window else name
+        key = ("child", parent, window, expected)
+        dynamic = self.dynamic_children.get(key, ABSENT)
+        if dynamic is UNKNOWN:
+            return UNKNOWN
+        static = [] if ("cleared", parent, window) in self.dynamic_children else [
+            child for child in self.sources.child_nodes(parent, window=window)
+            if (child.node.casefold() if window else child.node) == expected
+            and not self.removed_dynamic_node(child)
+        ]
+        if isinstance(dynamic, Ref) and not self.removed_dynamic_node(dynamic):
+            static.append(dynamic)
+        return static[0] if len(static) == 1 else UNKNOWN
+
+    def invalidate_dynamic_node(self, receiver, *, unknown_name=False):
+        self.write_shared(self.dynamic_children, ("deleted", receiver), True)
+        parent = self.parent(receiver)
+        if isinstance(parent, Ref):
+            window = self.sources.node_type(receiver).startswith("Wnd")
+            if unknown_name:
+                self.write_shared(self.dynamic_children, ("unknown", parent, window), True)
+            for key, child in list(self.dynamic_children.items()):
+                if key[0] == "child" and child == receiver:
+                    self.write_shared(self.dynamic_children, key, UNKNOWN)
+
+    def invalidate_dynamic_children(self, receiver):
+        window = self.sources.node_type(receiver).startswith("Wnd")
+        self.write_shared(self.dynamic_children, ("cleared", receiver, window), True)
+        for key, child in list(self.dynamic_children.items()):
+            if key[0] == "child" and key[1] == receiver and key[2] == window:
+                if isinstance(child, Ref):
+                    self.write_shared(self.dynamic_children, ("deleted", child), True)
+                self.write_shared(self.dynamic_children, key, UNKNOWN)
 
     @staticmethod
     def page_choices(owner, pairs, projected):
@@ -1420,8 +1718,10 @@ class Analyzer:
                 ref = self.sources.open_window_definition(args)
                 if ref and ref.runtime_path == name:
                     witnesses.setdefault(ref, line)
-            if len(frames) != 1 or (witnesses and any(frame not in frames for frame in witnesses)):
-                frames = list(witnesses) if len(witnesses) == 1 else []
+            if witnesses:
+                frames = list(witnesses)
+            elif len(frames) != 1:
+                frames = []
             for frame in frames:
                 ini = self.sources.ini(frame.ini)
                 evidence = [{"file": frame.ini, "line": ini.lines[frame.node]}]
@@ -1576,6 +1876,7 @@ class Analyzer:
     def state_checkpoint(self, functions):
         tables = {}
         bindings = {}
+        sequences = {}
 
         def capture(value):
             if isinstance(value, Binding) and value not in bindings:
@@ -1587,10 +1888,16 @@ class Analyzer:
                     capture(child)
             elif isinstance(value, Function):
                 capture(value.closure)
+            elif isinstance(value, list) and id(value) not in sequences:
+                sequences[id(value)] = (value, list(value))
+                for child in value:
+                    capture(child)
 
-        for value in (self.globals, self.module_table, self.base, self.fields, *functions):
+        for value in (self.globals, self.module_table, self.base, self.fields, self.dynamic_children,
+                      self.parents, self.created, self.instance_names, *functions):
             capture(value)
         self.shared_tables = set(tables)
+        node_sets = [(value, set(value)) for value in (self.moved, self.renamed, self.reparented_children)]
 
         def restore():
             for table, contents in tables.values():
@@ -1598,6 +1905,11 @@ class Analyzer:
                 table.update(contents)
             for binding, (value, conditions) in bindings.items():
                 binding.value, binding.conditions = value, conditions
+            for sequence, contents in sequences.values():
+                sequence[:] = contents
+            for values, contents in node_sets:
+                values.clear()
+                values.update(contents)
 
         return restore
 
@@ -1658,8 +1970,14 @@ class Analyzer:
         source = positions[0]
         if (index < len(args) and isinstance(args[index], Alternatives)
                 and not (source is not None and source < len(args) and isinstance(args[source], Alternatives))):
-            values = [self.load_call(node, method, receiver, [*args[:index], option, *args[index + 1:]], explicit_self)
-                      for option in args[index].values]
+            values, branches = [], []
+            for option in args[index].values:
+                value, writes = self.explore_branch(
+                    lambda: self.load_call(node, method, receiver, [*args[:index], option, *args[index + 1:]], explicit_self),
+                    {}, {})
+                values.append(value)
+                branches.append(writes)
+            self.join_branch_writes(branches)
             # Branches can identify templates independently, but their created
             # instances cannot be assigned to one subsequent receiver.
             return alternatives(values) if method == "CreateItemData" else UNKNOWN
@@ -1698,6 +2016,15 @@ class Analyzer:
         if isinstance(receiver, Ref):
             evidence.extend(item for item in self.sources.reference_evidence(receiver, get_parent=self.parent)
                             if item not in evidence)
+            ancestor, visited = receiver, set()
+            while isinstance(ancestor, Ref) and ancestor not in visited:
+                visited.add(ancestor)
+                origin = self.dynamic_children.get(("origin", ancestor))
+                if type(origin) is int:
+                    item = {"file": self.path, "line": origin}
+                    if item not in evidence:
+                        evidence.append(item)
+                ancestor = self.parent(ancestor)
             for context in self.callback_evidence:
                 evidence.extend(item for item in context if item not in evidence)
         relation = {
@@ -1750,9 +2077,34 @@ class Analyzer:
                 created = Ref(ini.path, target, receiver.host_ini, receiver.runtime_path + "/" + instance)
                 self.parents[created] = receiver
                 self.created.setdefault(created, []).append(node.start_byte)
+                self.write_shared(self.dynamic_children, ("origin", created), node.start_point.row + 1)
                 if instance_name:
                     self.instance_names[created] = instance_name
+                # Only names evaluated on this exact path can be looked up.
+                # Dynamic expressions can collide with every name under the parent.
+                window = self.sources.node_type(created).startswith("Wnd")
+                known_name = instance_name or (target if len(args) <= positions[2] or renamed is NIL else "")
+                if method == "AppendContentFromIni" and len(args) == 4:
+                    # This legacy overload ignores the rename argument. Do not
+                    # use its historical return-path approximation as an index.
+                    known_name = ""
+                if known_name:
+                    name = known_name.casefold() if window else known_name
+                    key = ("child", receiver, window, name)
+                    self.write_shared(self.dynamic_children, key,
+                                      created if key not in self.dynamic_children else UNKNOWN)
+                else:
+                    self.write_shared(self.dynamic_children, ("unknown", receiver, window), True)
                 return created
+        if method != "CreateItemData" and isinstance(receiver, Ref):
+            # An unmodelled load may still succeed at runtime and introduce a
+            # conflicting name, so an older index is no longer conclusive.
+            window = self.sources.node_type(receiver).startswith("Wnd")
+            if instance_name:
+                name = instance_name.casefold() if window else instance_name
+                self.write_shared(self.dynamic_children, ("child", receiver, window, name), UNKNOWN)
+            else:
+                self.write_shared(self.dynamic_children, ("unknown", receiver, window), True)
         return UNKNOWN
 
     def analyze(self):
@@ -1775,7 +2127,52 @@ class Analyzer:
                             binding.value, binding.conditions = UNKNOWN, frozenset()
                         elif name in self.module_table:
                             self.module_table[name] = UNKNOWN
+        # Resolve constant/finite opening paths before choosing the callback
+        # table's runtime frame name. Every discovery entry is isolated.
+        restore_initial = self.state_checkpoint(initial)
+        registrations = (list(self.frame_registrations), list(self.global_registrations))
+        for fn in initial:
+            if fn.node.start_byte in self.open_functions:
+                self.invoke(fn, [])
+                restore_initial()
+                self.frame_registrations = list(registrations[0])
+                self.global_registrations = list(registrations[1])
         entries = list(self.frame_callbacks())
+        if len(entries) > MAX_ALTERNATIVES:
+            self.sources.warnings.append({"code": "frame_context_limit", "path": self.path,
+                                          "candidates": len(entries), "analyzed": MAX_ALTERNATIVES})
+            entries = entries[:MAX_ALTERNATIVES]
+        # Different INIs can be opened with the same script-table name. Their
+        # initialized fields and lexical frame variables must never be merged.
+        groups = [[entry] for entry in entries] if len(entries) > 1 else [entries]
+        discovery_steps = self.steps
+        total_steps = discovery_steps
+        for group in groups:
+            # Each proven frame definition gets its own bounded analysis;
+            # one expensive layout must not starve the other alias variants.
+            self.steps = 0
+            restore_initial()
+            self.frame_registrations = list(registrations[0])
+            self.global_registrations = list(registrations[1])
+            self.analyze_context(initial, group)
+            total_steps += self.steps
+        self.steps = total_steps
+        for offset, record in self.records.items():
+            variants = self.variants.get(offset, [])
+            proven = [v for v in variants if not v["reasons"]]
+            record["other_contexts"] = [v for v in variants if v["reasons"]] if proven else []
+            record["relations"] = proven or variants
+            record["status"] = "resolved" if proven else "unresolved"
+            record["reasons"] = sorted({r for v in (proven or variants) for r in v["reasons"]}) or ([] if proven else ["unsupported_context"])
+            if self.tree.root_node.has_error:
+                record["status"] = "unresolved"
+                record["reasons"].append("lua_parse_error")
+            if self.analysis_limited:
+                record["analysis_limit_reached"] = True
+            yield record
+
+
+    def analyze_context(self, initial, entries):
         initialized = set()
         for frame, callbacks, evidence in entries:
             fn = callbacks.get("OnFrameCreate")
@@ -1817,29 +2214,20 @@ class Analyzer:
             finally:
                 self.callback_evidence.pop()
             restore()
-        # Give each load-bearing function a chance to use the initialized state
-        # before unrelated entry points spend the rest of this file's budget.
-        for fn in sorted(initial, key=lambda item: item.node.start_byte not in self.load_functions):
-            if fn not in handled:
+        # Keep direct load sites from starving, then prioritize proven event
+        # senders ahead of unrelated no-argument helper entry points.
+        for fn in initial:
+            if fn not in handled and fn.node.start_byte in self.load_functions:
                 self.invoke(fn, [])
                 restore()
         for frame, callbacks, evidence in entries:
             for event, fn, sender, sender_evidence in self.node_callbacks(frame, callbacks, evidence):
                 self.invoke_node_callback(event, fn, sender, [], sender_evidence)
                 restore()
-        for offset, record in self.records.items():
-            variants = self.variants.get(offset, [])
-            proven = [v for v in variants if not v["reasons"]]
-            record["other_contexts"] = [v for v in variants if v["reasons"]] if proven else []
-            record["relations"] = proven or variants
-            record["status"] = "resolved" if proven else "unresolved"
-            record["reasons"] = sorted({r for v in (proven or variants) for r in v["reasons"]}) or ([] if proven else ["unsupported_context"])
-            if self.tree.root_node.has_error:
-                record["status"] = "unresolved"
-                record["reasons"].append("lua_parse_error")
-            if self.analysis_limited:
-                record["analysis_limit_reached"] = True
-            yield record
+        for fn in initial:
+            if fn not in handled and fn.node.start_byte not in self.load_functions:
+                self.invoke(fn, [])
+                restore()
 
 
 def arg_nodes_at(node, index):
