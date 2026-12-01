@@ -55,6 +55,8 @@ python -m ini_to_prefab.cli auto --ini G:/HD/sword3-products/client/ui/Config/De
 
 AI 分析用户选中的任务，通过 `read_source`、`search_source`、`ini_node` 查询本次索引中的源文件。源代码作为数据处理。分析进程禁用继承的 MCP 扩展和 shell 等能力，使用只读模式。模型不兼容或返回其他模型时明确报错，不自动换模型。需要本机 Codex 支持 app-server 的实验性 dynamicTools，协议不兼容时可使用外部任务包。
 
+内置 AI 和导出的任务包都会收到已核对的 KGUI 接口说明，包括 `Station.Lookup`、窗口和 Item 的 `Lookup`、`GetParent/GetRoot`、`ExecuteWithThis`，以及模板缓存、实例命名和挂载规则。AI 用这些规则解释 Lua，具体宿主与模板仍须引用本次扫描索引内的 Lua 和 INI 证据。引擎实现位置见[源码入口](source-reference.md)。
+
 目录扫描优先按有证据的宿主 INI 归组，宿主待定位时按 INI 对应的 Lua 及脚本依赖归组。单 INI 扫描下，该界面可分析本次扫描发现的全部 Lua 调用。旧报告可直接打开，旧版广扫产生的「归属待确认的脚本」记录随对应范围重扫更新。
 
 AI 输出校验扫描 ID、任务 ID、INI／分节存在性、证据文件、准确调用行号及文件哈希。校验通过只表示这些事实成立，**不证明 AI 解释在语义上正确**。AI 结果单独保存为待复核建议，不覆盖静态状态和原始证据。换模型或重试会追加记录。内置分析要求整批任务集合完整后才回填。
@@ -65,8 +67,8 @@ AI 输出校验扫描 ID、任务 ID、INI／分节存在性、证据文件、�
 - Lua：使用 Tree-sitter 语法树，排除注释、字符串中的伪调用。
 - 直接加载：`AppendItemFromIni`、`InsertItemFromIni`、`AppendContentFromIni`、`AppendSubModuleFromIni`、`AppendTreeLeafFromIni`。
 - 模板缓存：`CreateItemData` 来源和 `AppendItemFromData`；缓存入口单独归类，不当作最终实例挂载。
-- 追踪常量、字符串拼接、别名、直接表字段、`Station.Lookup`、`Lookup`、`ExportToLua` 及有证据的父节点／根节点。
-- 对同文件可定位函数做有限调用上下文分析。仅通过明确 `module` 和 `OnFrameCreate` 绑定生命周期根，不凭同名 Lua 推断宿主。
+- 追踪常量、字符串拼接、别名、直接表字段、`Station.Lookup`、`Lookup`、`ExportToLua` 及有证据的父节点／根节点。窗口路径与 Item 路径分别解析。双参数查找从指定窗口的根 Handle 查找 Item，完整挂载路径会包含该根 Handle。
+- 对同文件可定位函数做有限调用上下文分析。通过明确的 `module` 和 `OnFrameCreate` 绑定生命周期根，通过可确定节点与函数的 `ExecuteWithThis` 绑定回调对象。`GetRoot` 沿可确定的父链返回所属的 `WndFrame`。条件路径有分歧时记录仍未确定的调用上下文。
 - 模板分节与实例名分别保存；动态改名保留原表达式。动态节点保留模板来源和宿主路径，遇到 `ChangeRelation` 换父节点则转为待复核。
 
 不执行 Lua，不推断运行时触发条件或实例数量。跨文件公共封装、匿名回调中的调用链、动态模块／路径、循环值集合、复杂闭包／别名、运行时节点移动仍可能无法解析。不会仅因模板名明确就认定宿主已知。

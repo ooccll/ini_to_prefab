@@ -20,6 +20,7 @@ APIS = {
     "AppendItemFromData": (None, None, 1),
 }
 UNKNOWN = None
+NIL = object()
 
 
 def walk(node):
@@ -70,6 +71,19 @@ class Binding:
     value: object
 
 
+@dataclass(frozen=True)
+class OptionalRef:
+    """One proven UI reference, or nil when that path does not select an item."""
+
+    ref: Ref
+
+
+def truth(value):
+    if value is UNKNOWN or isinstance(value, OptionalRef):
+        return UNKNOWN
+    return value is not NIL and value is not False
+
+
 class Analyzer:
     def __init__(self, sources: Sources, path: str, parser: Parser):
         self.sources, self.path = sources, path
@@ -84,12 +98,16 @@ class Analyzer:
         self.fields: dict[tuple, object] = {}
         self.parents: dict[Ref, Ref] = {}
         self.created: dict[Ref, list[int]] = {}
+        self.instance_names: dict[Ref, str] = {}
         self.moved: set[Ref] = set()
+        self.renamed: set[Ref] = set()
         self.locals: list[set[str]] = []
         self.globals: dict = {}
         self.base: dict = {}
         self.module = ""
         self.functions: list[Function] = []
+        self.bound_this = UNKNOWN
+        self.callback_evidence: list[list[dict]] = []
         self.scan_calls()
 
     def call_parts(self, node):
@@ -130,6 +148,10 @@ class Analyzer:
         if self.steps > 80000:
             return UNKNOWN
         kind = node.type
+        if kind == "nil":
+            return NIL
+        if kind in ("true", "false"):
+            return kind == "true"
         if kind == "string":
             return lua_string(txt(node))
         if kind == "number":
@@ -139,7 +161,11 @@ class Analyzer:
             except ValueError:
                 return UNKNOWN
         if kind == "identifier":
-            binding = env.get(txt(node)) or self.globals.get(txt(node))
+            name = txt(node)
+            binding = env.get(name)
+            if binding is None and name == "this" and self.bound_this is not UNKNOWN:
+                return self.bound_this
+            binding = binding or self.globals.get(name)
             return binding.value if isinstance(binding, Binding) else UNKNOWN
         if kind == "parenthesized_expression":
             return self.value(node.named_children[0], env)
@@ -168,6 +194,8 @@ class Analyzer:
         if kind == "binary_expression":
             left, right = self.value(field(node, "left"), env), self.value(field(node, "right"), env)
             op = txt(field(node, "operator"))
+            if op in ("==", "~=") and type(left) in (str, bool) and type(right) is type(left):
+                return (left == right) if op == "==" else (left != right)
             if op == ".." and type(left) in (str, int, float) and type(right) in (str, int, float):
                 return str(left) + str(right)
             if type(left) in (int, float) and type(right) in (int, float) and op in ("+", "-", "*"):
@@ -200,7 +228,7 @@ class Analyzer:
                 elif (table, key) in self.fields:
                     self.fields[(table, key)] = UNKNOWN
 
-    def invoke(self, fn: Function, args: list):
+    def invoke(self, fn: Function, args: list, *, event_this=None, call_line=None):
         token = fn.node.start_byte
         if token in self.stack or len(self.stack) >= 5 or self.steps > 80000:
             return UNKNOWN
@@ -213,9 +241,14 @@ class Analyzer:
             for param, arg in itertools.zip_longest(params.named_children, args):
                 if param is not None and param.type == "identifier":
                     env[txt(param)] = Binding(arg)
-        # Only an explicit module/root and this specific lifecycle bind `this`.
-        if fn.name == "OnFrameCreate" and self.module:
-            env["this"] = Binding(self.sources.frame(self.module))
+        old_this = self.bound_this
+        if event_this is not None:
+            self.bound_this = event_this
+        elif old_this is UNKNOWN and fn.name == "OnFrameCreate" and self.module:
+            self.bound_this = self.sources.frame(self.module)
+        include_call = call_line is not None and bool(self.callback_evidence)
+        if include_call:
+            self.callback_evidence.append([{"file": self.path, "line": call_line}])
         try:
             returned = self.block(field(fn.node, "body"), env)
             return returned[0] if returned else UNKNOWN
@@ -223,6 +256,9 @@ class Analyzer:
             self.stack.pop()
             self.locals.pop()
             self.function_name = old_name
+            self.bound_this = old_this
+            if include_call:
+                self.callback_evidence.pop()
 
     @staticmethod
     def local_names(node):
@@ -259,7 +295,7 @@ class Analyzer:
                     for c in statement.named_children:
                         if c.type == "variable_list":
                             for name in c.named_children:
-                                env[txt(name)] = Binding(UNKNOWN)
+                                env[txt(name)] = Binding(NIL)
             elif kind == "assignment_statement":
                 self.statement_assignment(statement, env)
             elif kind == "function_declaration":
@@ -276,16 +312,20 @@ class Analyzer:
                 expressions = next((n for n in statement.named_children if n.type == "expression_list"), None)
                 return [self.value(n, env) for n in expressions.named_children] if expressions else []
             elif kind == "if_statement":
-                # Analyze every arm, including the unchanged fall-through path.
-                self.value(field(statement, "condition"), env)
+                # Run each feasible arm. A known item name can select one event branch.
                 self.invalidate_conditional_writes(statement, env)
-                branches = [env.copy()]
+                branches = []
                 for arm in [statement, *[n for n in statement.named_children if n.type in ("elseif_statement", "else_statement")]]:
-                    self.value(field(arm, "condition"), env)
-                    body = field(arm, "consequence") or field(arm, "body")
                     branch = self.clone(env)
-                    self.block(body, branch)
-                    branches.append(branch)
+                    condition = field(arm, "condition")
+                    feasible = truth(self.value(condition, branch)) if condition is not None else True
+                    if feasible is not False:
+                        self.block(field(arm, "consequence") or field(arm, "body"), branch)
+                        branches.append(branch)
+                    if feasible is True:
+                        break
+                else:
+                    branches.append(env.copy())
                 self.merge(env, branches)
             elif kind in ("for_statement", "while_statement", "repeat_statement", "do_statement"):
                 self.invalidate_conditional_writes(statement, env)
@@ -334,21 +374,30 @@ class Analyzer:
         for key in set().union(*(b.keys() for b in branches)):
             values = [b[key].value if key in b else UNKNOWN for b in branches]
             value = values[0] if all(equal(v, values[0]) for v in values[1:]) else UNKNOWN
+            if value is UNKNOWN and all(v is NIL or isinstance(v, (Ref, OptionalRef)) for v in values):
+                refs = {v.ref if isinstance(v, OptionalRef) else v for v in values if v is not NIL}
+                if len(refs) == 1:
+                    value = OptionalRef(refs.pop())
             if key in env:
                 env[key].value = value
             else:
                 env[key] = Binding(value)
 
-    @staticmethod
-    def invalidate_conditional_writes(node, env):
+    def invalidate_conditional_writes(self, node, env):
         for child in walk(node):
             if child.type != "assignment_statement" or child.parent.type == "variable_declaration":
                 continue
             variables = next((c for c in child.named_children if c.type == "variable_list"), None)
             if variables:
                 for target in variables.named_children:
-                    if target.type == "identifier" and txt(target) in env:
-                        env[txt(target)].value = UNKNOWN
+                    name = txt(target)
+                    if target.type != "identifier" or name not in env:
+                        continue
+                    value = env[name].value
+                    if self.locals and name in self.locals[-1]:
+                        if value is NIL or isinstance(value, OptionalRef) or (node.type == "if_statement" and isinstance(value, Ref)):
+                            continue
+                    env[name].value = UNKNOWN
 
     def statement_assignment(self, node, env, local=False):
         variables = next((c for c in node.named_children if c.type == "variable_list"), None)
@@ -367,7 +416,7 @@ class Analyzer:
         args = [self.value(a, env) for a in arg_nodes]
         method = method_name(name)
         receiver = self.value(field(name, "table"), env)
-        if isinstance(receiver, Ref) and receiver in self.moved:
+        if isinstance(receiver, Ref) and (receiver in self.moved or receiver in self.renamed):
             receiver = UNKNOWN
         if method in APIS:
             if name.type != "method_index_expression":
@@ -376,9 +425,10 @@ class Analyzer:
                 else:
                     receiver = UNKNOWN
             return self.load_call(node, method, receiver, args, name.type != "method_index_expression" and isinstance(receiver, Ref))
-        if txt(name) == "Station.Lookup" and len(args) == 1 and isinstance(args[0], str):
-            return self.sources.frame(args[0])
         if isinstance(receiver, Ref):
+            if method == "SetName":
+                self.renamed.add(receiver)
+                return UNKNOWN
             if method == "ChangeRelation":
                 self.moved.add(receiver)
                 for offset in self.created.get(receiver, []):
@@ -389,24 +439,66 @@ class Analyzer:
             if method == "Lookup":
                 return self.sources.lookup(receiver, args)
             if method == "GetParent":
-                if receiver in self.parents:
-                    return self.parents[receiver]
-                ini = self.sources.ini(receiver.ini)
-                parent = ini.sections[receiver.node].get("._Parent", "")
-                if parent in ini.sections and receiver.runtime_path.endswith("/" + receiver.node):
-                    return Ref(receiver.ini, parent, receiver.host_ini, receiver.runtime_path.rsplit("/", 1)[0])
+                return self.parent(receiver)
             if method == "GetRoot":
-                ini = self.sources.ini(receiver.host_ini)
-                root = receiver.runtime_path.split("/")[0]
-                return ini.ref(root) if ini else UNKNOWN
+                return self.root(receiver)
+            if method == "GetName":
+                return self.instance_names.get(receiver) if receiver in self.created else receiver.node
         fn = self.value(name, env)
         if isinstance(fn, Function):
-            return self.invoke(fn, ([receiver] if name.type == "method_index_expression" else []) + args)
+            return self.invoke(fn, ([receiver] if name.type == "method_index_expression" else []) + args,
+                               call_line=node.start_point.row + 1)
+        if txt(name) == "Station.Lookup" and "Station" not in env and "Station" not in self.globals:
+            return self.sources.station_lookup(args)
+        if txt(name) == "ExecuteWithThis" and "ExecuteWithThis" not in env and "ExecuteWithThis" not in self.globals:
+            self.execute_with_this(node, args)
+        return UNKNOWN
+
+    def execute_with_this(self, node, args):
+        if len(args) < 2 or not isinstance(args[1], Function):
+            return
+        element = args[0].ref if isinstance(args[0], OptionalRef) else args[0]
+        if not isinstance(element, Ref) or element in self.moved or element in self.renamed:
+            return
+        origins = [self.records[offset]["line"] for offset in self.created.get(element, [])]
+        self.callback_evidence.append([{"file": self.path, "line": line}
+                                       for line in [*origins, node.start_point.row + 1]])
+        try:
+            self.invoke(args[1], args[2:], event_this=element)
+        finally:
+            self.callback_evidence.pop()
+
+    def parent(self, receiver):
+        if receiver in self.moved:
+            return UNKNOWN
+        if receiver in self.parents:
+            return self.parents[receiver]
+        ini = self.sources.ini(receiver.ini)
+        parent = ini.sections.get(receiver.node, {}).get("._Parent", "") if ini else ""
+        if ini and parent in ini.sections and receiver.runtime_path.endswith("/" + receiver.node):
+            return Ref(receiver.ini, parent, receiver.host_ini, receiver.runtime_path.rsplit("/", 1)[0])
+        return UNKNOWN
+
+    def root(self, receiver):
+        visited = set()
+        while isinstance(receiver, Ref) and receiver not in visited and receiver not in self.moved:
+            visited.add(receiver)
+            ini = self.sources.ini(receiver.ini)
+            if ini and ini.sections.get(receiver.node, {}).get("._WndType") == "WndFrame":
+                return receiver
+            receiver = self.parent(receiver)
         return UNKNOWN
 
     def load_call(self, node, method, receiver, args, explicit_self=False):
         if node.start_byte not in self.records:
             return UNKNOWN
+        if method == "AppendTreeLeafFromIni" and isinstance(receiver, Ref):
+            source = self.sources.ini(receiver.ini)
+            is_tree_node = source and source.sections[receiver.node].get("._WndType") == "WndTreeNode"
+            parent = self.parent(receiver) if is_tree_node else UNKNOWN
+            container = self.sources.ini(parent.ini) if isinstance(parent, Ref) and parent not in self.moved else None
+            parent_type = container.sections[parent.node].get("._WndType") if container else None
+            receiver = parent if parent_type in {"WndContainer", "WndFlexContainer", "WndList", "WndTreeList"} else UNKNOWN
         positions = APIS[method]
         arg = lambda i: args[i] if i is not None and i < len(args) else UNKNOWN
         template = arg(0) if method == "AppendItemFromData" else None
@@ -414,9 +506,15 @@ class Analyzer:
         target = template.node if isinstance(template, Template) else arg(positions[1])
         ini = self.sources.ini(ini_raw) if isinstance(ini_raw, str) else None
         renamed = arg(positions[2])
+        instance_name = renamed if isinstance(renamed, str) else ""
+        if method == "AppendItemFromIni" and isinstance(target, str) and (positions[2] >= len(args) or renamed is NIL):
+            instance_name = target
         evidence = [{"file": self.path, "line": node.start_point.row + 1}]
         if isinstance(template, Template):
             evidence.append({"file": template.file, "line": template.line})
+        if isinstance(receiver, Ref):
+            for context in self.callback_evidence:
+                evidence.extend(item for item in context if item not in evidence)
         relation = {
             "host_ini": receiver.host_ini if isinstance(receiver, Ref) else "",
             "host_node": receiver.node if isinstance(receiver, Ref) else "",
@@ -424,7 +522,7 @@ class Analyzer:
             "receiver_ini": receiver.ini if isinstance(receiver, Ref) else "",
             "target_ini": ini.path if ini else (ini_raw if isinstance(ini_raw, str) else ""),
             "target_node": target if isinstance(target, str) else "",
-            "instance_name": renamed if isinstance(renamed, str) else "",
+            "instance_name": instance_name,
             "evidence": evidence,
         }
         reasons = []
@@ -445,7 +543,7 @@ class Analyzer:
         if ini and isinstance(target, str) and target in ini.sections:
             if method == "CreateItemData":
                 return Template(ini.path, target, self.path, node.start_point.row + 1)
-            if isinstance(receiver, Ref):
+            if isinstance(receiver, Ref) and renamed != "":
                 # A dynamic instance name is retained as an expression, never a template rename.
                 instance = renamed if isinstance(renamed, str) and renamed else target
                 raw_index = positions[2] + int(explicit_self) if positions[2] is not None else None
@@ -454,6 +552,8 @@ class Analyzer:
                 created = Ref(ini.path, target, receiver.host_ini, receiver.runtime_path + "/" + instance)
                 self.parents[created] = receiver
                 self.created.setdefault(created, []).append(node.start_byte)
+                if instance_name:
+                    self.instance_names[created] = instance_name
                 return created
         return UNKNOWN
 

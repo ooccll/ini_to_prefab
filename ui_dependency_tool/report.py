@@ -30,6 +30,14 @@ relations 中 host_ini 是界面根的定义文件，host_node 是挂载节点�
 是该挂载节点本身的定义文件（动态加载的节点可能来自另一 INI）。host_path 是完整运行时路径。
 host_path 从宿主根分节开始，不包含 Normal／Topmost 等站点层名称。
 不要把缓存 CreateItemData 的接收 Frame 当成实例的最终挂载位置。
+
+KGUI 接口规则（已按旧 UI 引擎核对，具体调用仍需本次 Lua 与 INI 证据）：
+- Station.Lookup("层/根窗口/子窗口") 从站点查窗口；Wnd:Lookup("子窗口路径") 从当前窗口逐段查子窗口。Wnd 的空窗口路径使用当前窗口；窗口名查找不区分大小写。
+- 两者的第二个参数都是从目标窗口的根 Handle 开始的 Item 路径。传空串取根 Handle；非空路径的每段查直接子 Item，区分大小写。Lua 参数可省略根 Handle 名，host_path 应补上 INI 中的实际根 Handle 分节。
+- Item/Handle:Lookup("路径") 从当前 Item 开始查；Wnd 和 Item 路径的 `..` 表示该树的父级。Handle:Lookup(数字) 是从 0 开始的当前 Item 下标，涉及 Clear、追加、排序或运行时数据时需追踪实际顺序。
+- Item:GetParent() 取得父 Item，根 Handle 的 GetParent() 取得所属 Wnd；GetRoot() 返回所属的 WndFrame。ExecuteWithThis(element, fn, ...) 在调用函数期间把 this 绑定到有效 element，回调结束后恢复。追踪 element 的创建或查找、实际回调和传入的参数；字符串回调还需查名称分派。
+- AppendItemFromIni(ini, section, [name]) 在接收 Handle 中创建 Item，省略名称时初始实例名来自模板分节。显式名称、SetName 和 ChangeRelation 需按证据追踪。AppendContentFromIni 把窗口内容追加到接收容器；AppendTreeLeafFromIni 则在接收树节点的父容器创建叶节点。
+- Frame:CreateItemData(ini, section) 只创建模板数据。Handle:AppendItemFromData(data, [name]) 才创建挂载实例，追溯 data 来源及实际接收 Handle。
 """
 
 

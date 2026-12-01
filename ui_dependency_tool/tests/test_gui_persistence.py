@@ -16,7 +16,9 @@ from ui_dependency_tool.scanner import scan
 def source_ini(tmp_path):
     ini = tmp_path / "client/ui/Config/Default/Panel/Panel.ini"
     ini.parent.mkdir(parents=True)
-    ini.write_text("[Panel]\n._WndType=WndFrame\n[Template]\n._WndType=Handle\n._Parent=Panel\n", encoding="utf-8")
+    ini.write_text("[Panel]\n._WndType=WndFrame\n._Parent=Normal\n"
+                   "[Content]\n._WndType=Handle\n._Parent=Panel\n"
+                   "[Template]\n._WndType=Handle\n._Parent=Content\n", encoding="utf-8")
     ini.with_suffix(".lua").write_text(
         'function Refresh(h) h:AppendItemFromIni("ui/Config/Default/Panel/Panel.ini", "Template") end\n',
         encoding="utf-8",
@@ -106,8 +108,8 @@ def test_choose_multiple_inis_analyzes_their_dynamic_loads_across_batches(tmp_pa
     import_call = 'dofile("Shared.lua")\n'
     source_ini.with_suffix(".lua").write_text(
         import_call + f'local INI = "{ini_path}"\n'
-        'local panel = Station.Lookup("Panel")\n'
-        'panel:AppendItemFromIni(INI, "Template")\n'
+        'local content = Station.Lookup("Normal/Panel", "")\n'
+        'content:AppendItemFromIni(INI, "Template")\n'
         + 'unknown:AppendItemFromIni(INI, "Template")\n' * 5,
         encoding="utf-8",
     )
@@ -176,8 +178,8 @@ def test_choose_multiple_inis_analyzes_their_dynamic_loads_across_batches(tmp_pa
 def test_analysis_button_submits_only_selected_unresolved_rows(tmp_path, source_ini, open_app, monkeypatch):
     source_ini.with_suffix(".lua").write_text(
         'local INI = "ui/Config/Default/Panel/Panel.ini"\n'
-        'local panel = Station.Lookup("Panel")\n'
-        'panel:AppendItemFromIni(INI, "Template")\n'
+        'local content = Station.Lookup("Normal/Panel", "")\n'
+        'content:AppendItemFromIni(INI, "Template")\n'
         'unknown:AppendItemFromIni(INI, "Template")\n'
         'another:AppendItemFromIni(INI, "Template")\n',
         encoding="utf-8",

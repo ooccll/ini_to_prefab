@@ -60,6 +60,41 @@ end
     assert report["records"][0]["relations"][0]["instance_name"] == "New"
 
 
+def test_kgui_lookup_keeps_window_and_item_paths_distinct(client):
+    script(client, '''local INI = "ui/Config/Default/A.ini"
+local list = Station.Lookup("normal/a/wnd", "Mod/..")
+list:AppendItemFromIni(INI, "Mod")
+local wnd = Station.Lookup("Normal/A"):Lookup("wNd")
+local parent = wnd:Lookup("..")
+local rootHandle = parent:Lookup("wnd", "")
+rootHandle:AppendItemFromIni(INI, "Mod")
+local wrongTree = wnd:Lookup("Handle_List")
+wrongTree:AppendItemFromIni(INI, "Mod")
+local wrongItemPath = wnd:Lookup("", "Handle_List")
+wrongItemPath:AppendItemFromIni(INI, "Mod")
+local wrongCase = wnd:Lookup("", "mod")
+wrongCase:AppendItemFromIni(INI, "Mod")
+''')
+    report, _ = scan(client)
+    resolved = [record for record in report["records"] if record["status"] == "resolved"]
+    assert [record["line"] for record in resolved] == [3, 7]
+    assert {record["relations"][0]["host_path"] for record in resolved} == {"A/Wnd/Handle_List"}
+    assert len(report["records"]) == 5
+
+
+def test_tree_leaf_load_mounts_under_the_tree_nodes_parent(client):
+    with (client / "A.ini").open("a", encoding="gbk") as out:
+        out.write("[Tree]\n._WndType=WndTreeList\n._Parent=A\n[Entry]\n._WndType=WndTreeNode\n._Parent=Tree\n"
+                  "[Leaf]\n._WndType=WndWindow\n._Parent=Tree\n")
+    script(client, '''local node = Station.Lookup("Normal/A/Tree/Entry")
+node:AppendTreeLeafFromIni("ui/Config/Default/A.ini", "Leaf")
+''')
+    report, _ = scan(client)
+    record, = report["records"]
+    assert record["status"] == "resolved"
+    assert record["relations"][0]["host_path"] == "A/Tree"
+
+
 def test_cached_template_and_anonymous_calls(client):
     script(client, '''module("A", ExportExternalLib)
 local INI='ui/Config/Default/A.ini'
@@ -149,6 +184,8 @@ def test_ai_roundtrip_validation_and_stale_source(client, tmp_path):
     output = tmp_path / "output"
     save_report(report, output)
     assert export_tasks(report, sources, output / "tasks") == 1
+    instructions = (output / "tasks/instructions.md").read_text(encoding="utf-8")
+    assert "从目标窗口的根 Handle" in instructions and "ExecuteWithThis(element, fn, ...)" in instructions
     assert json.loads((output / "scan.json").read_text(encoding="utf-8"))["records"][0]["ai_reviews"]
     assert (output / "relations.csv").read_bytes().startswith(b"\xef\xbb\xbf")
     with (client / "A.lua").open("a", encoding="gbk") as out: out.write("-- changed\n")

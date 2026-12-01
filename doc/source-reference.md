@@ -20,6 +20,7 @@
 - `KGUI\elem\Components\item\`：`itemhandle.cpp/.h`、`itemtext.cpp/.h` 等 Item 实现。
 - `KGUI\elem\Components\wnd\`：`wndcontainer.cpp/.h`、`wndflexcontainer.cpp/.h`、`wndbutton.cpp/.h`、`wndcheckbox.cpp/.h`、`wndnewscrollbar.cpp/.h` 等窗口实现。
 - `KGUI\script\`：旧 UI 的脚本接口，例如 `kitemhandleclassscripttable.cpp`；动态布局、节点查找与运行时行为可从此追踪。
+- Lua 查找以 `KGUI\script\kwndclassscripttable.cpp` 的 `LuaStation_Lookup`、`LuaWindow_Lookup` 和 `kitemhandleclassscripttable.cpp` 的 `LuaItemHandle_Lookup` 为入口。子窗口查找见 `KGUI\elem\Managers\wndstation.cpp` 的 `SearchChildWindowByPath`。根 Handle 内的查找见 `KGUI\elem\Components\item\item.cpp` 的 `GetItemByTreePath` 和 `itemhandle.cpp` 的 `FindItem`。客户端 `ui\Script\base.lua` 的 `ExecuteWithThisFunction` 负责绑定和恢复回调里的 `this`。
 
 ### 目标 Cocos 工程
 

@@ -172,8 +172,9 @@ class Sources:
                     continue
                 ref = ini.ref(node)
                 for name in (node, (parent + "/" + node).strip("/")):
-                    if ref not in self.frames.setdefault(name, []):
-                        self.frames[name].append(ref)
+                    matches = self.frames.setdefault(name.casefold(), [])
+                    if ref not in matches:
+                        matches.append(ref)
 
         if select_scripts:
             self._select_scripts(lua_sources, progress, cancelled)
@@ -323,10 +324,19 @@ class Sources:
         return Ini(path, sections, lines, keys, children)
 
     def frame(self, path: str) -> Ref | None:
-        refs = self.frames.get(path.replace("\\", "/").strip("/"), [])
+        refs = self.frames.get(path.replace("\\", "/").strip("/").casefold(), [])
         return refs[0] if len(refs) == 1 else None
 
-    def child(self, obj: Ref, path: str) -> Ref | None:
+    def station_lookup(self, args: list) -> Ref | None:
+        if not 1 <= len(args) <= 2 or any(not isinstance(arg, str) for arg in args):
+            return None
+        parts = [part for part in args[0].replace("\\", "/").split("/") if part]
+        if len(parts) < 2:
+            return None
+        frame = self.frame("/".join(parts[:2]))
+        return self.lookup(frame, ["/".join(parts[2:]), *args[1:]]) if frame else None
+
+    def _tree_path(self, obj: Ref, path: str, *, window: bool) -> Ref | None:
         ini = self.ini(obj.ini)
         if not ini:
             return None
@@ -334,10 +344,28 @@ class Sources:
         for part in path.replace("\\", "/").strip("/").split("/"):
             if not part:
                 continue
-            if part not in ini.children.get(node, []):
+            if part == "..":
+                parent = ini.sections[node].get("._Parent", "")
+                parent_type = ini.sections.get(parent, {}).get("._WndType", "")
+                declared_parent = f"/{parent}/{node}"
+                if (not parent_type or parent_type.startswith("Wnd") != window
+                        or not f"/{runtime}".endswith(declared_parent)):
+                    return None
+                node, runtime = parent, runtime.rsplit("/", 1)[0]
+                continue
+            if not window and ini.sections[node].get("._WndType") != "Handle":
                 return None
-            node = part
-            runtime += "/" + part
+            expected = part.casefold() if window else part
+            matches = []
+            for child in ini.children.get(node, []):
+                child_type = ini.sections[child].get("._WndType", "")
+                name = child.casefold() if window else child
+                if child_type and child_type.startswith("Wnd") == window and name == expected:
+                    matches.append(child)
+            if len(matches) != 1:
+                return None
+            node = matches[0]
+            runtime += "/" + node
         return Ref(obj.ini, node, obj.host_ini, runtime)
 
     def lookup(self, obj: Ref, args: list) -> Ref | None:
@@ -347,21 +375,17 @@ class Sources:
         if not ini:
             return None
         if ini.sections[obj.node].get("._WndType", "").startswith("Wnd"):
-            wnd = self.child(obj, args[0])
+            wnd = self._tree_path(obj, args[0], window=True)
             if len(args) == 1 or wnd is None:
                 return wnd
             handles = [n for n in ini.children.get(wnd.node, []) if ini.sections[n].get("._WndType") == "Handle"]
             if len(handles) != 1:
                 return None
-            handle = self.child(wnd, handles[0])
+            handle = Ref(wnd.ini, handles[0], wnd.host_ini, f"{wnd.runtime_path}/{handles[0]}")
             if not args[1]:
                 return handle
-            # Legacy Wnd Lookup's second path can include the direct Handle name.
-            path = args[1].replace("\\", "/")
-            if path == handles[0] or path.startswith(handles[0] + "/"):
-                path = path[len(handles[0]):].lstrip("/")
-            return self.child(handle, path)
-        return self.child(obj, args[0]) if len(args) == 1 else None
+            return self._tree_path(handle, args[1], window=False)
+        return self._tree_path(obj, args[0], window=False) if len(args) == 1 and args[0] else None
 
     def exported(self, obj: Ref, field: str) -> Ref | None:
         ini = self.ini(obj.ini)
