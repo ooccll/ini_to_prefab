@@ -67,17 +67,17 @@ AI 输出校验扫描 ID、任务 ID、INI／分节存在性、证据文件、�
 - Lua：使用 Tree-sitter 语法树，排除注释、字符串中的伪调用。
 - 直接加载：`AppendItemFromIni`、`InsertItemFromIni`、`AppendContentFromIni`、`AppendSubModuleFromIni`、`AppendTreeLeafFromIni`。
 - 模板缓存：`CreateItemData` 来源和 `AppendItemFromData`；缓存入口单独归类，不当作最终实例挂载。
-- 追踪常量、字符串拼接、别名、直接表字段、`Station.Lookup`、`Lookup`、`ExportToLua` 及有证据的父节点／根节点。窗口路径与 Item 路径分别解析。双参数查找从指定窗口的根 Handle 查找 Item，完整挂载路径会包含该根 Handle。
-- 支持根据常量表的计算键和调用参数还原模板名后缀。后缀不明时，用已知前缀在目标 INI 中查找候选分节，保留原表达式并将候选传给 AI。Prefab 拆分使用已经确定的模板分节。
+- 追踪常量、字符串拼接、别名、表字段、`ExportToLua` 及有证据的父节点／根节点。支持 `Wnd.OpenWindow`、`Station.OpenWindow`、`Station.Lookup`、`Wnd.LookupWindow`、`Station.SearchFrame` 和窗口／Item 的 `Lookup`、`Search`。双参数查找从指定窗口的根 Handle 查找 Item。跨 `RefPath/RefNode` 查找时保留实际挂载路径、节点定义文件和引用链证据。
+- 展开可确定的短数字循环和常量表遍历。支持计算键、有限的模板分节候选和常见的 `string.format` 模板名。后缀仍不明确时，在目标 INI 中按已知前缀列出候选分节，保留原表达式供复核。Prefab 拆分使用已经确定的模板分节。
 - 默认客户端静态扫描按移动串流关闭处理。直接调用全局 `IsMobileStreamingEnable()` 时取 `false`，因此可以沿 Lua 的 `and`／`or` 短路规则选出普通客户端分支。分析报告会记录这个假设。
-- 对同文件可定位函数做有限调用上下文分析。通过明确的 `module` 和 `OnFrameCreate` 绑定生命周期根，通过可确定节点与函数的 `ExecuteWithThis` 绑定回调对象。`GetRoot` 沿可确定的父链返回所属的 `WndFrame`。条件路径有分歧时记录仍未确定的调用上下文。
+- 对同文件可定位函数做有限调用上下文分析。依据 `module` 或与 `WndFrame` 名称匹配的脚本表为 `OnFrameCreate`、`OnFrameBreathe`、`OnFrameShow` 等帧回调绑定 `this`。从初始化回调追踪宿主变量、节点字段和模板缓存，并将有注册证据的事件传给 `OnEvent` 或指定回调。重名帧需要明确的打开证据。`ExecuteWithThis` 使用已定位的节点绑定回调对象，`GetRoot` 沿可确定的父链返回所属的 `WndFrame`。
 - 模板分节与实例名分别保存；动态改名保留原表达式。动态节点保留模板来源和宿主路径，遇到 `ChangeRelation` 换父节点则转为待复核。
 
-不执行 Lua，不推断运行时触发条件或实例数量。跨文件公共封装、匿名回调中的调用链、动态模块／路径、循环值集合、复杂闭包／别名、运行时节点移动仍可能无法解析。不会仅因模板名明确就认定宿主已知。
+分析以静态证据为准。跨文件公共封装、无法绑定的回调、动态模块／路径、运行时数据、节点索引和换父关系仍可能需要复核。
 
 `resolved` 表示已找到一个或多个有证据的加载关系，**不表示覆盖该调用的全部运行时上下文**。其他未确定上下文保留在 `other_contexts`。每个已识别调用点都有记录；语法错误文件中的记录统一保留为未解析，并产生告警。任意自定义动态调用形式不在覆盖保证内。
 
-函数调用展开深度最多 5，单文件解释步数最多 80000，达到上限明确告警。未能读取的文件不会当作已成功扫描。结果记录扫描范围、边界及告警。
+函数调用展开深度最多 5，单个入口最多 20000 步，单文件最多 240000 步。展开循环的迭代组合最多 16 个，超出后使用变量未知的循环上下文。Lua 5.1 兼容转义按客户端规则读取，报告保留原始文本和行号。达到分析步数上限时会记录告警。
 
 ## 输出
 
@@ -120,3 +120,4 @@ python -m pytest ui_dependency_tool/tests -q -p no:cacheprovider
 - 本机 Codex 模型发现成功；通过一个隔离样例实际完成源文件工具读取、结构化分析及回填。
 - 界面表格、筛选、多选、详情与模型选择已检查；独立 EXE 的扫描和 JSON／CSV 输出已验证。
 - 1.1 增加单界面检测、字面量脚本依赖及嵌套声明引用；已用真实 `AddFriendPanel.ini`、`ActionBarBind.ini` 生成主预制与 Widget。回归覆盖去重、跨 INI 子树导出、AI 显式选择、源文件变化、META 保留和整包回滚。
+- 1.2.0 使用发布 EXE 在同一 HD 客户端复扫。总计 2333 个调用点和声明中，已解析从 818 条增至 1428 条，未解析从 1515 条降至 905 条。按调用 ID 比对，有 621 条新解析、11 条转为待复核。工具专项测试覆盖生命周期、事件注册、引用挂载、循环、模板缓存和 Lua 5.1 转义。

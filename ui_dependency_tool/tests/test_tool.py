@@ -164,6 +164,90 @@ RegisterEvent('EVENT', function() unknown:AppendItemFromIni(INI, 'Other') end)
     assert unknown["status"] == "unresolved"
 
 
+def test_frame_callbacks_share_initialized_ui_state_and_registered_event(client):
+    script(client, '''A = {}
+local view = {}
+local list
+function A.OnFrameCreate()
+    list = this:Lookup("Wnd", "")
+    view.list = list
+    this.cached = this:CreateItemData("A.ini", "Mod")
+    this:RegisterEvent("READY")
+end
+function A.OnEvent(event)
+    if event ~= "READY" then return end
+    view.list:AppendItemFromData(this.cached)
+end
+function A.OnFrameBreathe()
+    this:Lookup("Wnd", ""):AppendItemFromIni("A.ini", "Mod")
+end
+function A.OnFrameShow()
+    list:AppendItemFromIni("A.ini", "Other")
+end
+local function OnFrameDestroy()
+    this:AppendItemFromIni("A.ini", "Other")
+end
+''')
+    report, _ = scan(client)
+    cache, event, breathe, show, helper = report["records"]
+    assert cache["status"] == event["status"] == breathe["status"] == show["status"] == "resolved"
+    for row in (event, breathe, show):
+        assert row["relations"][0]["host_path"] == "A/Wnd/Handle_List"
+    assert {e["line"] for e in event["relations"][0]["evidence"] if e["file"].endswith("A.lua")} >= {7, 8, 12}
+    assert helper["status"] == "unresolved"
+
+
+def test_frame_creation_uses_explicit_open_evidence_for_ambiguous_name(client):
+    (client / "Other.ini").write_text("[A]\n._WndType=WndFrame\n._Parent=Normal\n", encoding="gbk")
+    script(client, '''module("A", ExportExternalLib)
+function OnFrameCreate()
+    this:CreateItemData("A.ini", "Mod")
+end
+''')
+    report, _ = scan(client)
+    assert report["records"][0]["status"] == "unresolved"
+    with (client / "A.lua").open("a", encoding="gbk") as lua:
+        lua.write('function Open() Wnd.OpenWindow("A") end\n')
+    report, _ = scan(client)
+    row, = report["records"]
+    assert row["status"] == "resolved"
+    assert row["relations"][0]["host_ini"] == "ui/Config/Default/A.ini"
+
+
+def test_helper_return_avoids_inactive_branch_and_isolates_runtime_mutation(client):
+    script(client, '''local list = Station.Lookup("Normal/A/Wnd", "")
+local function Find()
+    if true then return list end
+    return RuntimeLookup()
+end
+function Update()
+    Find():AppendItemFromIni("A.ini", "Mod")
+end
+function Skip()
+    if true then return end
+    list:AppendItemFromIni("A.ini", "Other")
+end
+''')
+    report, _ = scan(client)
+    reachable, skipped = report["records"]
+    assert reachable["status"] == "resolved"
+    assert skipped["status"] == "unresolved"
+    assert skipped["reasons"] == ["unsupported_context"]
+
+
+def test_lua51_legacy_escape_keeps_original_call_evidence(client):
+    script(client, r'''local list = Station.Lookup("Normal/A/Wnd", "")
+list:AppendItemFromIni("A.ini", "\Mod")
+''')
+    report, _ = scan(client)
+    row, = report["records"]
+    assert row["status"] == "resolved"
+    assert row["line"] == 2
+    assert row["source"] == r'list:AppendItemFromIni("A.ini", "\Mod")'
+    assert row["relations"][0]["target_node"] == "Mod"
+    assert not any(warning["code"] == "lua_parse_error" for warning in report["warnings"])
+
+
 def test_comments_strings_insert_positions_and_dynamic_node(client):
     script(client, '''local INI='ui/Config/Default/A.ini'
 -- h:AppendItemFromIni(INI, 'Fake')

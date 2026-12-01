@@ -9,6 +9,7 @@ from typing import Callable
 
 
 LUA_DEPENDENCY_CALLS = ("require", "dofile", "loadfile")
+ITEM_HANDLE_TYPES = {"Handle", "FlexHandle", "TreeLeaf"}
 
 
 def digest(data: bytes) -> str:
@@ -98,6 +99,7 @@ class Sources:
         self.interface_lua: dict[str, list[str]] = {}
         self.lua_dependencies: dict[str, list[str]] = {}
         self.frames: dict[str, list[Ref]] = {}
+        self.reference_parents: dict[Ref, Ref] = {}
 
     def relative(self, path: Path) -> str:
         return path.resolve().relative_to(self.client).as_posix()
@@ -188,7 +190,7 @@ class Sources:
     def _select_scripts(self, lua_sources, progress, cancelled):
         from tree_sitter import Language, Parser
         import tree_sitter_lua
-        from .scanner import lua_string
+        from .scanner import lua_string, parse_lua
 
         roots = {}
         fallback = defaultdict(dict)
@@ -209,13 +211,14 @@ class Sources:
         def inspect(path):
             if path not in facts:
                 references, imports = set(), []
-                nodes = [parser.parse(lua_sources[path].encode('utf-8')).root_node]
+                source = lua_sources[path].encode('utf-8')
+                nodes = [parse_lua(parser, source).root_node]
                 while nodes:
                     node = nodes.pop()
                     if node.type == 'comment':
                         continue
                     if node.type == 'string':
-                        value = lua_string(node.text.decode('utf-8'))
+                        value = lua_string(source[node.start_byte:node.end_byte].decode('utf-8'))
                         if value and value.casefold().endswith('.ini'):
                             references.add(value.replace('\\', '/').casefold())
                         continue
@@ -224,7 +227,7 @@ class Sources:
                     if name is not None and name.text.decode('utf-8') in LUA_DEPENDENCY_CALLS:
                         args = node.child_by_field_name('arguments')
                         argument = next((child for child in args.named_children if child.type != 'comment'), None) if args else None
-                        value = lua_string(argument.text.decode('utf-8')) if argument is not None and argument.type == 'string' else None
+                        value = lua_string(source[argument.start_byte:argument.end_byte].decode('utf-8')) if argument is not None and argument.type == 'string' else None
                         imports.append((value, node.start_point.row + 1))
                 facts[path] = references, imports
             return facts[path]
@@ -334,63 +337,182 @@ class Sources:
         if len(parts) < 2:
             return None
         frame = self.frame("/".join(parts[:2]))
-        return self.lookup(frame, ["/".join(parts[2:]), *args[1:]]) if frame else None
+        wnd = self._tree_path(frame, "/".join(parts[2:]), window=True, allow_parent=False) if frame else None
+        return self.lookup(wnd, ["", args[1]]) if wnd and len(args) == 2 else wnd
 
-    def _tree_path(self, obj: Ref, path: str, *, window: bool) -> Ref | None:
-        ini = self.ini(obj.ini)
+    def lookup_window(self, args: list) -> Ref | None:
+        if len(args) != 1 or not isinstance(args[0], str) or re.search(r"[/\\]", args[0]):
+            return None
+        frame = self.frame(args[0])
+        return frame if frame and self.node_type(frame) == "WndFrame" else None
+
+    def open_window_definition(self, args: list) -> Ref | None:
+        if not args or not isinstance(args[0], str):
+            return None
+        path = args[0]
+        if len(args) == 1:
+            name = path.rsplit("/", 1)[-1]
+        elif isinstance(args[1], str):
+            name = args[1]
+        else:
+            return None
+        if re.search(r"[/\\]", name):
+            return None
+        if "." not in path:
+            if len(args) > 2 and type(args[2]) is not bool:
+                return None
+            path += "_new.ini" if len(args) > 2 and args[2] else ".ini"
+        ini = self.ini(path)
         if not ini:
             return None
-        node, runtime = obj.node, obj.runtime_path
+        # CreateWndFrame_New reads the first INI section as the frame definition.
+        node = next(iter(ini.sections), None)
+        if ini.sections.get(node, {}).get("._WndType") != "WndFrame" or len(ini.chain(node)) != 1:
+            return None
+        return Ref(ini.path, node, ini.path, name or node)
+
+    def open_window(self, args: list) -> Ref | None:
+        frame = self.open_window_definition(args)
+        if frame:
+            # KWndStation::OpenFrame can return an existing frame of the same name.
+            existing = self.frames.get(frame.runtime_path.casefold(), [])
+            if all(ref.ini == frame.ini and ref.node == frame.node for ref in existing):
+                return frame
+        return None
+
+    def node_type(self, obj: Ref) -> str:
+        ini = self.ini(obj.ini)
+        return ini.sections.get(obj.node, {}).get("._WndType", "") if ini else ""
+
+    def parent(self, obj: Ref) -> Ref | None:
+        if obj in self.reference_parents:
+            return self.reference_parents[obj]
+        ini = self.ini(obj.ini)
+        node = ini.sections.get(obj.node, {}).get("._Parent", "") if ini else ""
+        if ini and node in ini.sections and obj.runtime_path.endswith("/" + obj.node):
+            return Ref(obj.ini, node, obj.host_ini, obj.runtime_path.rsplit("/", 1)[0])
+        return None
+
+    def reference_root(self, obj: Ref) -> Ref | None:
+        ini = self.ini(obj.ini)
+        cfg = ini.sections.get(obj.node, {}) if ini else {}
+        target = self.ini(cfg["RefPath"]) if cfg.get("RefPath") else None
+        name = cfg.get("RefNode", "")
+        if (cfg.get("._WndType", "").startswith("Wnd") and target and
+                target.sections.get(name, {}).get("._WndType", "").startswith("Wnd")):
+            ref = Ref(target.path, name, obj.host_ini, f"{obj.runtime_path}/{name}")
+            self.reference_parents[ref] = obj
+            return ref
+        return None
+
+    def reference_evidence(self, obj: Ref, *, get_parent):
+        visited = set()
+        while self.reference_parents and isinstance(obj, Ref) and obj not in visited:
+            visited.add(obj)
+            mount = self.reference_parents.get(obj)
+            if mount:
+                ini = self.ini(mount.ini)
+                yield {"file": ini.path, "line": ini.key_lines[(mount.node, "RefPath")]}
+            obj = get_parent(obj)
+
+    def child_nodes(self, obj: Ref, *, window: bool) -> list[Ref]:
+        ini = self.ini(obj.ini)
+        if not ini:
+            return []
+        children = []
+        for name in ini.children.get(obj.node, []):
+            kind = ini.sections[name].get("._WndType", "")
+            if kind and kind.startswith("Wnd") == window:
+                children.append(Ref(obj.ini, name, obj.host_ini, f"{obj.runtime_path}/{name}"))
+        if window:
+            ref = self.reference_root(obj)
+            if ref:
+                children.append(ref)
+        return children
+
+    def root_handle(self, wnd: Ref) -> Ref | None:
+        handles = [ref for ref in self.child_nodes(wnd, window=False) if self.node_type(ref) in ITEM_HANDLE_TYPES]
+        return handles[0] if len(handles) == 1 else None
+
+    def _tree_path(self, obj: Ref, path: str, *, window: bool, get_parent=None, allow_parent=True) -> Ref | None:
+        get_parent = get_parent or self.parent
         for part in path.replace("\\", "/").strip("/").split("/"):
             if not part:
                 continue
-            if part == "..":
-                parent = ini.sections[node].get("._Parent", "")
-                parent_type = ini.sections.get(parent, {}).get("._WndType", "")
-                declared_parent = f"/{parent}/{node}"
-                if (not parent_type or parent_type.startswith("Wnd") != window
-                        or not f"/{runtime}".endswith(declared_parent)):
+            if part == ".." and allow_parent:
+                obj = get_parent(obj)
+                if not isinstance(obj, Ref) or self.node_type(obj).startswith("Wnd") != window:
                     return None
-                node, runtime = parent, runtime.rsplit("/", 1)[0]
                 continue
-            if not window and ini.sections[node].get("._WndType") != "Handle":
+            if not window and self.node_type(obj) not in ITEM_HANDLE_TYPES:
                 return None
             expected = part.casefold() if window else part
-            matches = []
-            for child in ini.children.get(node, []):
-                child_type = ini.sections[child].get("._WndType", "")
-                name = child.casefold() if window else child
-                if child_type and child_type.startswith("Wnd") == window and name == expected:
-                    matches.append(child)
+            matches = [ref for ref in self.child_nodes(obj, window=window)
+                       if (ref.node.casefold() if window else ref.node) == expected]
             if len(matches) != 1:
                 return None
-            node = matches[0]
-            runtime += "/" + node
-        return Ref(obj.ini, node, obj.host_ini, runtime)
+            obj = matches[0]
+        return obj
 
-    def lookup(self, obj: Ref, args: list) -> Ref | None:
+    def lookup(self, obj: Ref, args: list, *, get_parent=None) -> Ref | None:
         if not args or any(not isinstance(a, str) for a in args) or len(args) > 2:
             return None
-        ini = self.ini(obj.ini)
-        if not ini:
-            return None
-        if ini.sections[obj.node].get("._WndType", "").startswith("Wnd"):
-            wnd = self._tree_path(obj, args[0], window=True)
+        kind = self.node_type(obj)
+        if kind.startswith("Wnd"):
+            wnd = self._tree_path(obj, args[0], window=True, get_parent=get_parent)
             if len(args) == 1 or wnd is None:
                 return wnd
-            handles = [n for n in ini.children.get(wnd.node, []) if ini.sections[n].get("._WndType") == "Handle"]
-            if len(handles) != 1:
-                return None
-            handle = Ref(wnd.ini, handles[0], wnd.host_ini, f"{wnd.runtime_path}/{handles[0]}")
-            if not args[1]:
+            handle = self.root_handle(wnd)
+            if not args[1] or not handle:
                 return handle
-            return self._tree_path(handle, args[1], window=False)
-        return self._tree_path(obj, args[0], window=False) if len(args) == 1 and args[0] else None
+            return self._tree_path(handle, args[1], window=False, get_parent=get_parent)
+        if kind in ITEM_HANDLE_TYPES and len(args) == 1 and args[0]:
+            return self._tree_path(obj, args[0], window=False, get_parent=get_parent)
+        return None
+
+    def search(self, obj: Ref, args: list) -> Ref | None:
+        if len(args) != 1 or not isinstance(args[0], str) or not args[0]:
+            return None
+        name = args[0]
+        kind = self.node_type(obj)
+        if not kind.startswith("Wnd") and kind not in ITEM_HANDLE_TYPES:
+            return None
+        pending = [(obj, frozenset())]
+        matches = []
+        for _ in range(4096):
+            if not pending:
+                return matches[0] if len(matches) == 1 else None
+            ref, ancestors = pending.pop()
+            identity = (ref.ini, ref.node)
+            if identity in ancestors:
+                continue
+            kind = self.node_type(ref)
+            actual = ref.runtime_path.rsplit("/", 1)[-1]
+            if kind.startswith("Wnd"):
+                if ref != obj and actual.casefold() == name.casefold():
+                    matches.append(ref)
+                handle = self.root_handle(ref)
+                children = self.child_nodes(ref, window=True) + ([handle] if handle else [])
+            else:
+                if actual == name:
+                    matches.append(ref)
+                children = self.child_nodes(ref, window=False) if kind in ITEM_HANDLE_TYPES else []
+            if len(matches) > 1:
+                return None
+            ancestors = ancestors | {identity}
+            pending.extend((child, ancestors) for child in children)
+        return None
 
     def exported(self, obj: Ref, field: str) -> Ref | None:
+        if field == "Ref":
+            ref = self.reference_root(obj)
+            if ref:
+                return ref
         ini = self.ini(obj.ini)
-        if not ini or len(ini.chain(obj.node)) != 1 or obj.runtime_path != obj.node:
+        if not ini or len(ini.chain(obj.node)) != 1 or "/" in obj.runtime_path:
             return None
-        root = ini.chain(obj.node)[0]
-        names = [n for n, cfg in ini.sections.items() if cfg.get("ExportToLua") == field and ini.chain(n)[0] == root]
-        return ini.ref(names[0]) if len(names) == 1 else None
+        chains = [ini.chain(name) for name, cfg in ini.sections.items() if cfg.get("ExportToLua") == field]
+        matches = [chain for chain in chains if chain[0] == obj.node]
+        if len(matches) == 1:
+            return Ref(obj.ini, matches[0][-1], obj.host_ini, "/".join([obj.runtime_path, *matches[0][1:]]))
+        return None
