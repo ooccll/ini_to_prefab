@@ -41,6 +41,20 @@ def analysis_ini_label(path):
     return path.split("/", 3)[-1] if path else "归属待确认的脚本"
 
 
+def template_label(relation):
+    ini = relation.get("target_ini", "").removeprefix("ui/Config/Default/")
+    section = relation.get("target_node", "")
+    if not section:
+        candidates = relation.get("target_candidates", [])
+        if candidates:
+            section = "候选 " + "、".join(candidates[:2])
+            if len(candidates) > 2:
+                section += f" 等 {len(candidates)} 项"
+        elif relation.get("target_prefix"):
+            section = f"前缀 {relation['target_prefix']}"
+    return " / ".join(part for part in (ini, section) if part)
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -300,7 +314,9 @@ class App:
             if record.get("ai_reviews"):
                 state = "已解析 · AI 待复核" if resolved else "AI 待复核"
             host = column(("host_ini", "host_node")) or record["receiver_expression"] + "（未定位）"
-            self.table.insert("", "end", iid=record["id"], values=(state, record["method"], host, column(("target_ini", "target_node")), f"{Path(record['file']).name}:{record['line']}"))
+            targets = [template_label(relation) for relation in relations]
+            target = " | ".join(dict.fromkeys(label for label in targets if label))
+            self.table.insert("", "end", iid=record["id"], values=(state, record["method"], host, target, f"{Path(record['file']).name}:{record['line']}"))
         if self.report:
             counts = self.report["summary"]
             self.counts.set(f"加载／缓存入口 {counts['records']}  ·  静态已解析 {counts['resolved']}  ·  未解析 {counts['unresolved']}  ·  已有 AI 记录 {counts['ai_suggestions']}  ·  告警 {counts['warnings']}  ·  当前显示 {len(self.table.get_children())}")

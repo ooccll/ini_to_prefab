@@ -78,8 +78,13 @@ class OptionalRef:
     ref: Ref
 
 
+@dataclass(frozen=True)
+class StringPrefix:
+    prefix: str
+
+
 def truth(value):
-    if value is UNKNOWN or isinstance(value, OptionalRef):
+    if value is UNKNOWN or isinstance(value, (OptionalRef, StringPrefix)):
         return UNKNOWN
     return value is not NIL and value is not False
 
@@ -177,17 +182,20 @@ class Analyzer:
                 if member.type != "field":
                     continue
                 key = field(member, "name")
-                k = txt(key) if key is not None and key.type == "identifier" else self.value(key, env)
                 if key is None:
                     k, index = index, index + 1
-                if isinstance(k, (str, int)):
+                elif key.type == "identifier" and not any(child.type == "[" for child in member.children):
+                    k = txt(key)
+                else:
+                    k = self.value(key, env)
+                if type(k) in (str, int):
                     table[k] = self.value(field(member, "value"), env)
             return table
         if kind in ("dot_index_expression", "bracket_index_expression"):
             obj = self.value(field(node, "table"), env)
             key = txt(field(node, "field")) if kind == "dot_index_expression" else self.value(field(node, "field"), env)
             if isinstance(obj, dict):
-                return obj.get(key) if isinstance(key, (str, int)) else UNKNOWN
+                return obj.get(key) if type(key) in (str, int) else UNKNOWN
             if isinstance(obj, Ref) and isinstance(key, str):
                 return self.fields.get((obj, key)) or self.sources.exported(obj, key)
             return UNKNOWN
@@ -203,8 +211,17 @@ class Analyzer:
             right = self.value(field(node, "right"), env)
             if op in ("==", "~=") and type(left) in (str, bool) and type(right) is type(left):
                 return (left == right) if op == "==" else (left != right)
-            if op == ".." and type(left) in (str, int, float) and type(right) in (str, int, float):
-                return str(left) + str(right)
+            if op == "..":
+                if type(left) in (str, int, float):
+                    prefix = str(left)
+                    if type(right) in (str, int, float):
+                        return prefix + str(right)
+                    if isinstance(right, StringPrefix):
+                        return StringPrefix(prefix + right.prefix)
+                    if prefix and right is UNKNOWN:
+                        return StringPrefix(prefix)
+                if isinstance(left, StringPrefix) and (right is UNKNOWN or isinstance(right, StringPrefix) or type(right) in (str, int, float)):
+                    return left
             if type(left) in (int, float) and type(right) in (int, float) and op in ("+", "-", "*"):
                 return {"+": lambda: left + right, "-": lambda: left - right, "*": lambda: left * right}[op]()
             return UNKNOWN
@@ -327,7 +344,7 @@ class Analyzer:
                     condition = field(arm, "condition")
                     feasible = truth(self.value(condition, branch)) if condition is not None else True
                     if feasible is not False:
-                        self.block(field(arm, "consequence") or field(arm, "body"), branch)
+                        self.scoped_block(field(arm, "consequence") or field(arm, "body"), branch)
                         branches.append(branch)
                     if feasible is True:
                         break
@@ -338,17 +355,46 @@ class Analyzer:
                 self.invalidate_conditional_writes(statement, env)
                 branch = self.clone(env)
                 clause = field(statement, "clause")
-                if clause:
-                    for c in clause.named_children:
-                        if c.type == "identifier":
-                                branch[txt(c)] = Binding(UNKNOWN)
+                loop_names = []
+                if clause and clause.type == "for_numeric_clause":
+                    name = field(clause, "name")
+                    if name is not None:
+                        loop_names.append(txt(name))
+                elif clause and clause.type == "for_generic_clause":
+                    names = next((c for c in clause.named_children if c.type == "variable_list"), None)
+                    if names is not None:
+                        loop_names.extend(txt(c) for c in names.named_children if c.type == "identifier")
                 self.value(field(statement, "condition"), branch)
-                self.block(field(statement, "body"), branch)
-                self.merge(env, [env.copy(), branch])
+                self.scoped_block(field(statement, "body"), branch, loop_names)
+                self.merge(env, [branch] if kind == "do_statement" else [env.copy(), branch])
             elif kind != "comment":
                 # Calls inside unsupported statements still appear in the initial inventory.
                 pass
         return []
+
+    def scoped_block(self, node, env, loop_names=()):
+        names = set(loop_names)
+        if node is not None:
+            for statement in node.named_children:
+                if statement.type == "variable_declaration":
+                    variables = next((child for child in walk(statement) if child.type == "variable_list"), None)
+                    if variables is not None:
+                        names.update(txt(child) for child in variables.named_children if child.type == "identifier")
+                elif statement.type == "function_declaration" and txt(statement).startswith("local "):
+                    names.add(txt(field(statement, "name")))
+        # Preserve binding identity so assignments made before a local shadows it
+        # still reach the outer binding.
+        outer = {name: env.get(name) for name in names}
+        for name in loop_names:
+            env[name] = Binding(UNKNOWN)
+        try:
+            self.block(node, env)
+        finally:
+            for name, binding in outer.items():
+                if binding is None:
+                    env.pop(name, None)
+                else:
+                    env[name] = binding
 
     @staticmethod
     def clone(env):
@@ -535,6 +581,10 @@ class Analyzer:
             "instance_name": instance_name,
             "evidence": evidence,
         }
+        if isinstance(target, StringPrefix):
+            relation["target_prefix"] = target.prefix
+            if ini:
+                relation["target_candidates"] = sorted(name for name in ini.sections if name.startswith(target.prefix))
         reasons = []
         if not isinstance(receiver, Ref):
             reasons.append("receiver_unresolved")
@@ -557,7 +607,7 @@ class Analyzer:
                 # A dynamic instance name is retained as an expression, never a template rename.
                 instance = renamed if isinstance(renamed, str) and renamed else target
                 raw_index = positions[2] + int(explicit_self) if positions[2] is not None else None
-                if positions[2] is not None and len(args) > positions[2] and renamed is None and txt(arg_nodes_at(node, raw_index)) != "nil":
+                if positions[2] is not None and len(args) > positions[2] and (renamed is UNKNOWN or isinstance(renamed, StringPrefix)):
                     instance = "{" + txt(arg_nodes_at(node, raw_index)) + "}"
                 created = Ref(ini.path, target, receiver.host_ini, receiver.runtime_path + "/" + instance)
                 self.parents[created] = receiver

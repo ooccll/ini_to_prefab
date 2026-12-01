@@ -115,6 +115,34 @@ list:AppendItemFromIni(unknown, "Mod")
     assert any("IsMobileStreamingEnable() 取 false" in limit for limit in report["limits"])
 
 
+def test_template_suffix_uses_computed_table_key_or_shows_prefix_candidates(client):
+    with (client / "A.ini").open("a", encoding="gbk") as out:
+        for name in ("Handle_PlayerL", "Handle_PlayerR", "Handle_Preview"):
+            out.write(f"[{name}]\n._WndType=Handle\n._Parent=Handle_List\n")
+    script(client, '''local L, R = 0, 1
+local sides = {[L] = "L", [R] = "R", L = "literal"}
+local host = Station.Lookup("Normal/A/Wnd", "")
+local function AppendSide(n)
+    host:AppendItemFromIni("A.ini", "Handle_Player" .. sides[n])
+    for _, unused in pairs(data) do
+        local sides = {"nested scope"}
+    end
+end
+AppendSide(L)
+AppendSide(R)
+local template = "Handle_" .. ("Player" .. UnknownSide())
+host:AppendItemFromIni("A.ini", template)
+''')
+    report, _ = scan(client)
+    both, dynamic = report["records"]
+    assert both["status"] == "resolved"
+    assert {relation["target_node"] for relation in both["relations"]} == {"Handle_PlayerL", "Handle_PlayerR"}
+    assert dynamic["status"] == "unresolved"
+    relation, = dynamic["relations"]
+    assert relation["target_node"] == "" and relation["target_prefix"] == "Handle_Player"
+    assert relation["target_candidates"] == ["Handle_PlayerL", "Handle_PlayerR"]
+
+
 def test_cached_template_and_anonymous_calls(client):
     script(client, '''module("A", ExportExternalLib)
 local INI='ui/Config/Default/A.ini'
