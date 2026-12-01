@@ -38,6 +38,8 @@ KGUI 接口规则（已按旧 UI 引擎核对，具体调用仍需本次 Lua 与
 - 两者的第二个参数都是从目标窗口的根 Handle 开始的 Item 路径。传空串取根 Handle；非空路径的每段查直接子 Item，区分大小写。Lua 参数可省略根 Handle 名，host_path 应补上 INI 中的实际根 Handle 分节。
 - Item/Handle:Lookup("路径") 从当前 Item 开始查；Wnd 和 Item 路径的 `..` 表示该树的父级。Handle:Lookup(数字) 是从 0 开始的当前 Item 下标，涉及 Clear、追加、排序或运行时数据时需追踪实际顺序。
 - Item:GetParent() 取得父 Item，根 Handle 的 GetParent() 取得所属 Wnd；GetRoot() 返回所属的 WndFrame。ExecuteWithThis(element, fn, ...) 在调用函数期间把 this 绑定到有效 element，回调结束后恢复。追踪 element 的创建或查找、实际回调和传入的参数；字符串回调还需查名称分派。
+- 从控件回调传入 this 时，沿回调调用处、名称条件和 INI 的 EventID 或显式绑定追查实际发送节点。若节点位于动态模板内，核对模板子节点、实例化调用的挂载点和所属帧，并引用这条调用链的证据。
+- 核对进入加载分支的条件。运行时数据决定分支或实例数量时，在说明中保留该条件；有证据的固定挂载路径仍可给出建议。
 - AppendItemFromIni(ini, section, [name]) 在接收 Handle 中创建 Item，省略名称时初始实例名来自模板分节。显式名称、SetName 和 ChangeRelation 需按证据追踪。AppendContentFromIni 把窗口内容追加到接收容器；AppendTreeLeafFromIni 则在接收树节点的父容器创建叶节点。
 - Frame:CreateItemData(ini, section) 只创建模板数据。Handle:AppendItemFromData(data, [name]) 才创建挂载实例，追溯 data 来源及实际接收 Handle。
 """

@@ -41,6 +41,12 @@ def analysis_ini_label(path):
     return path.split("/", 3)[-1] if path else "归属待确认的脚本"
 
 
+def host_label(relation):
+    ini = relation.get("host_ini", "").removeprefix("ui/Config/Default/")
+    node = relation.get("host_node", "")
+    return " / ".join(part for part in (ini, node) if part)
+
+
 def template_label(relation):
     ini = relation.get("target_ini", "").removeprefix("ui/Config/Default/")
     section = relation.get("target_node", "")
@@ -53,6 +59,24 @@ def template_label(relation):
         elif relation.get("target_prefix"):
             section = f"前缀 {relation['target_prefix']}"
     return " / ".join(part for part in (ini, section) if part)
+
+
+def ai_review_detail(review):
+    suggested = review.get("status") == "suggested"
+    title = "AI 建议（待复核）" if suggested else "AI 未能确定关系"
+    provider = review.get("provider")
+    lines = [f"{title} · {provider}" if provider else title]
+    evidence = {}
+    for relation in review.get("relations", []) if suggested else []:
+        lines.extend((f"宿主：{host_label(relation)}", f"挂载路径：{relation.get('host_path', '')}",
+                      f"模板：{template_label(relation)}"))
+        for item in relation.get("evidence", []):
+            evidence.setdefault(item["file"], set()).add(item["line"])
+    if review.get("explanation"):
+        lines.append(review["explanation"])
+    for path, numbers in evidence.items():
+        lines.append(f"证据：{path}:{'、'.join(map(str, sorted(numbers)))}")
+    return "\n".join(lines)
 
 
 class App:
@@ -257,8 +281,8 @@ class App:
             return
         self.report, self.sources, self.output = result
         self.path.set(scan_path(self.report))
-        self.populate()
         self.set_detail("")
+        self.populate()
         self.status.set(f"{message}：{self.output}")
         self.save_settings()
 
@@ -304,19 +328,37 @@ class App:
                 and (mode != "模板缓存" or r["kind"] == "template_cache")]
 
     def populate(self):
+        selected = self.table.selection()
         self.table.delete(*self.table.get_children())
         for record in self.filtered():
             relations = record["relations"]
-            def column(keys):
-                return " | ".join(dict.fromkeys(" / ".join(r[k] for k in keys if r.get(k)).replace("ui/Config/Default/", "") for r in relations))
             resolved = record["status"] == "resolved"
             state = "已解析" if resolved else "未解析"
-            if record.get("ai_reviews"):
+            reviews = record.get("ai_reviews", [])
+            if reviews:
                 state = "已解析 · AI 待复核" if resolved else "AI 待复核"
-            host = column(("host_ini", "host_node")) or record["receiver_expression"] + "（未定位）"
+            hosts = dict.fromkeys(host_label(relation) for relation in relations)
+            host = " | ".join(label for label in hosts if label)
+            if not host and not resolved:
+                suggestions = dict.fromkeys(relation.get("host_node") for review in reversed(reviews)
+                                            if review.get("status") == "suggested"
+                                            for relation in review.get("relations", []))
+                host = " | ".join(label for label in suggestions if label)
+                if host:
+                    host = "AI 建议：" + host
+            if not host:
+                host = record["receiver_expression"] + "（未定位）"
             targets = [template_label(relation) for relation in relations]
             target = " | ".join(dict.fromkeys(label for label in targets if label))
             self.table.insert("", "end", iid=record["id"], values=(state, record["method"], host, target, f"{Path(record['file']).name}:{record['line']}"))
+        if selected:
+            remaining = [ident for ident in selected if self.table.exists(ident)]
+            if remaining:
+                self.table.selection_set(remaining)
+                self.table.see(remaining[0])
+                self.detail()
+            else:
+                self.set_detail("")
         if self.report:
             counts = self.report["summary"]
             self.counts.set(f"加载／缓存入口 {counts['records']}  ·  静态已解析 {counts['resolved']}  ·  未解析 {counts['unresolved']}  ·  已有 AI 记录 {counts['ai_suggestions']}  ·  告警 {counts['warnings']}  ·  当前显示 {len(self.table.get_children())}")
@@ -330,8 +372,10 @@ class App:
         if not self.report or not selected:
             return
         record = next(r for r in self.report["records"] if r["id"] == selected[0])
-        text = f"已选中 {len(selected)} 条\n{record['file']}:{record['line']}\n静态状态：{record['status']}\n\n"
-        self.set_detail(text + json.dumps(record, ensure_ascii=False, indent=2))
+        state = "已解析" if record["status"] == "resolved" else "未解析"
+        header = f"已选中 {len(selected)} 条\n{record['file']}:{record['line']}\n静态状态：{state}"
+        reviews = [ai_review_detail(review) for review in reversed(record.get("ai_reviews", []))]
+        self.set_detail("\n\n".join([header, *reviews, json.dumps(record, ensure_ascii=False, indent=2)]))
 
     def chosen(self, fallback=False):
         selected = set(self.table.selection())

@@ -88,6 +88,10 @@ def test_fixed_scan_restores_imported_ai_and_refreshes_when_source_changes(tmp_p
     with open_app() as app:
         assert Path(app.path.get()) == source_ini
         assert app.table.set(record["id"], "status") == "AI 待复核"
+        assert app.table.set(record["id"], "host") == "h（未定位）"
+        app.table.selection_set(record["id"])
+        app.detail()
+        assert "AI 未能确定关系" in app.details.get("1.0", "end").split("\n\n{", 1)[0]
         app.scan()
         assert read_json(report_path)["records"][0]["ai_reviews"][0]["explanation"] == "No proof"
 
@@ -188,8 +192,13 @@ def test_analysis_button_submits_only_selected_unresolved_rows(tmp_path, source_
 
     def mock_analyze(_exe, _model, _effort, report, _sources, ids, *_args, interface_ini, interface_context):
         calls.append((interface_ini, list(ids), interface_context))
+        ini = "ui/Config/Default/Panel/Panel.ini"
         return {"scan_id": report["scan_id"], "results": [
-            {"id": ident, "status": "unresolved", "explanation": "Selected for review", "relations": []}
+            {"id": ident, "status": "suggested", "explanation": "Selected for review", "relations": [{
+                "host_ini": ini, "host_node": "Content", "host_path": "Panel/Content", "receiver_ini": ini,
+                "target_ini": ini, "target_node": "Template", "instance_name": "Template",
+                "evidence": [{"file": ini, "line": 4}, {"file": ini[:-4] + ".lua", "line": 4}],
+            }]}
             for ident in ids
         ]}
 
@@ -207,8 +216,26 @@ def test_analysis_button_submits_only_selected_unresolved_rows(tmp_path, source_
 
         assert calls == [(None, [selected["id"]], {})]
         assert app.table.set(selected["id"], "status") == "AI 待复核"
+        assert app.table.set(selected["id"], "host") == "AI 建议：Content"
+        assert set(app.table.selection()) == {resolved["id"], selected["id"]}
         stored = read_json(tmp_path / "output/scan.json")["records"]
         assert [row["id"] for row in stored if row.get("ai_reviews")] == [selected["id"]]
+        assert stored[1]["status"] == "unresolved" and not stored[1]["relations"][0]["host_node"]
+
+        app.table.selection_set(selected["id"])
+        app.populate()
+        detail = app.details.get("1.0", "end").split("\n\n{", 1)[0]
+        assert "静态状态：未解析" in detail and "AI 建议（待复核）" in detail
+        assert "挂载路径：Panel/Content" in detail and "模板：Panel/Panel.ini / Template" in detail
+        assert "证据：ui/Config/Default/Panel/Panel.lua:4" in detail
+
+    with open_app() as app:
+        app.filter.set("未解析")
+        for query in ("Content", "Panel/Content"):
+            app.search.set(query)
+            app.populate()
+            assert app.table.get_children() == (selected["id"],)
+            assert app.table.set(selected["id"], "host") == "AI 建议：Content"
 
 
 def test_startup_migrates_newest_valid_timestamped_report(tmp_path, source_ini, open_app):
