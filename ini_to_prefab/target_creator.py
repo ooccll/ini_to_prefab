@@ -104,6 +104,24 @@ class HdCreator:
             self.project / 'packages/_common/lib/atlas-animation-groups.js': ('Number.isSafeInteger(index)',),
             schema: ('table HoverFrameAnim', 'hoverFrameAnim:HoverFrameAnim;'),
         })
+        drag_marker = self.supports({
+            components / 'index.js': ("require('./CCButtonTargetDrag')",),
+            components / 'CCButtonTargetDrag.js': ("name: 'cc.ButtonTargetDrag'", 'dragTarget:'),
+            parser / 'ConvertFireToJson.js': ("require('./DragBindings').prepare",),
+            parser / 'DragBindings.js': ("'cc.ButtonTargetDrag'", 'drag.dragTarget', 'appendLuaBind'),
+        })
+        alpha_marker = self.supports({
+            components / 'index.js': ("require('./CCFollowGlobalUIAlpha')",),
+            components / 'CCFollowGlobalUIAlpha.js': ("name: 'cc.FollowGlobalUIAlpha'",),
+            parser / 'Node.js': ('this._properties.followGlobalUIAlpha', "'cc.FollowGlobalUIAlpha'", '_enabled'),
+            schema: ('followGlobalUIAlpha:bool',),
+        })
+        alpha_widget = not alpha_marker and self.supports({
+            components / 'CCWidget.js': ('followGlobalUIAlpha:',),
+            parser / 'Widget.js': ('data.followGlobalUIAlpha',),
+            parser / 'Node.js': ('this._properties.followGlobalUIAlpha',),
+            schema: ('followGlobalUIAlpha:bool',),
+        })
         return {
             'spriteExt': self.supports({
                 components / 'CCSpriteExt.js': ("name: 'cc.SpriteExt'", 'sync:', 'flippedX:', 'flippedY:',
@@ -120,9 +138,9 @@ class HdCreator:
                 parser / 'Button.js': ('buttonExt.swallowTouches',
                                        'buttonExt.touchDownHideTips', 'buttonExt.clickSound'),
             }) and (drag_reader or self.supports({parser / 'Button.js': ('buttonExt.freedrag',)})),
-            'targetDrag': self.supports({
-                components / 'CCButtonExt.js': ('targetDragEnabled:', '_targetDragMode:', 'dragTarget:', '_freedrag:'),
-            }),
+            'targetDrag': drag_marker,
+            # Older saved visual-assets reports used targetDrag for ButtonExt.
+            'buttonTargetDrag': drag_marker,
             'targetDragExportRequiresLuaBind': self.supports({
                 parser / 'ConvertFireToJson.js': ("require('./DragBindings').prepare",),
                 parser / 'DragBindings.js': ('rootBinds.length !== 1', 'rootBinds[0].scriptPath.trim()'),
@@ -143,11 +161,13 @@ class HdCreator:
                 self.project / 'packages/button-hit-area/geometry.js': ('polygonForStorage', 'MAX_POINTS = 50'),
                 schema: ('hitPolygon:[Vec2]',),
             }),
-            'globalAlpha': self.supports({
-                components / 'CCWidget.js': ('followGlobalUIAlpha:',),
-                parser / 'Widget.js': ('data.followGlobalUIAlpha',),
-                parser / 'Node.js': ('this._properties.followGlobalUIAlpha',),
-                schema: ('followGlobalUIAlpha:bool',),
+            'globalAlpha': alpha_marker or alpha_widget,
+            'globalAlphaLegacyWidget': alpha_widget,
+            'nodeLoadPrefabEditorOnly': self.supports({
+                components / 'index.js': ("require('./CCNodeLoadPrefabEditorOnly')",),
+                components / 'CCNodeLoadPrefabEditorOnly.js': ("name: 'cc.NodeLoadPrefab-EditorOnly'",
+                                                               'Flags.EditorOnly', 'prefabPath:'),
+                parser / 'ConvertFireToJson.js': ("'cc.NodeLoadPrefab-EditorOnly'", 'owner._components.filter'),
             }),
             'buttonFonts': self.supports({
                 components / 'CCButton.js': ('labelTransTarget:', 'normalFontSchemeId:', '_labelTextColor_normal:'),

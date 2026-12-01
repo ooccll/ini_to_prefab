@@ -135,10 +135,11 @@ def test_no_drag_area_for_disabled_or_invalid_rectangle(tmp_path, drag, invalid)
         assert drag_warnings[0]["areaNode"] is None
 
 
-def test_target_without_known_button_extension_preserves_rectangle_and_warns(tmp_path):
+@pytest.mark.parametrize('saved_assets', [None, {'fonts': {}, 'unknowns': [], 'hdCapabilities': {'targetDrag': True}}])
+def test_target_without_known_button_extension_preserves_rectangle_and_warns(tmp_path, saved_assets):
     drag = {"IsCustomDragable": "1", **RECT, "DragAreaLeft": "-4"}
     client, ini = source_ini(tmp_path, drag)
-    result = convert_ini(ConversionOptions(ini, tmp_path / "target/assets/Candidate", client))
+    result = convert_ini(ConversionOptions(ini, tmp_path / "target/assets/Candidate", client, visual_assets=saved_assets))
     assert result.ok, result.report.get("error")
     objects = read_json(result.prefab_path)
     area = next(obj for obj in objects if obj.get("_name") == "Screen_dragArea")
@@ -150,6 +151,25 @@ def test_target_without_known_button_extension_preserves_rectangle_and_warns(tmp
     assert binding["rect"] == {"left": -4, "top": 11, "width": 70, "height": 19}
     assert binding["areaNode"] == area["_name"]
     assert not binding["buttonExtMapped"] and not binding["windowDragMapped"]
+
+
+def test_all_drag_handles_explicitly_target_the_prefab_root_without_buttonext(tmp_path):
+    client, ini = source_ini(tmp_path, {"IsCustomDragable": "1", **RECT}, nested=True)
+    result = convert_ini(ConversionOptions(ini, tmp_path / "target/assets/Candidate", client,
+                                           visual_assets={"fonts": {}, "unknowns": [], "hdCapabilities": {"buttonTargetDrag": True}}))
+    assert result.ok, result.report.get("error")
+    objects = read_json(result.prefab_path)
+    root_ref = objects[0]['data']
+    assert sum(o['__type__'] == 'cc.ButtonTargetDrag' for o in objects) == 2
+    for owner_name in ('Screen', 'Dialog'):
+        owner = next(o for o in objects if o.get('_name') == owner_name and o['__type__'] == 'cc.Node')
+        area_ref = owner['_children'][0]
+        controls = components(objects, objects[area_ref['__id__']])
+        assert set(controls) == {'cc.Button', 'cc.Widget', 'cc.ButtonTargetDrag'}
+        drag = controls['cc.ButtonTargetDrag']
+        assert drag['_enabled'] and drag['node'] == area_ref and drag['dragTarget'] == root_ref
+        binding = result.report['visualBindings'][owner_name]['frameDrag']
+        assert binding['windowDragMapped'] and not binding['buttonExtMapped'] and binding['targetNode'] == 'Screen'
 
 
 @pytest.mark.skipif(not DEFAULT_ASSETS_ROOT.is_dir() or not shutil.which("node"),
@@ -171,10 +191,11 @@ def test_installed_hd_exporter_keeps_drag_area_geometry_and_priority(tmp_path):
     root_id = objects[0]['data']['__id__']
     dialog_id = next(i for i, o in enumerate(objects) if o.get('_name') == 'Dialog' and o['__type__'] == 'cc.Node')
     for owner_id in (root_id, dialog_id):
-        area = objects[objects[owner_id]['_children'][0]['__id__']]
-        ext = components(objects, area)['cc.ButtonExt']
-        assert ext['_targetDragMode'] == 1 and ext['_freedrag'] is False
-        assert ext['_N$dragTarget'] == (None if owner_id == root_id else {'__id__': owner_id})
+        area_ref = objects[owner_id]['_children'][0]
+        controls = components(objects, objects[area_ref['__id__']])
+        drag = controls['cc.ButtonTargetDrag']
+        assert drag['_enabled'] and drag['node'] == area_ref and drag['dragTarget'] == {'__id__': root_id}
+        assert '_targetDragMode' not in controls['cc.ButtonExt'] and '_N$dragTarget' not in controls['cc.ButtonExt']
 
     requires_bind = assets['hdCapabilities']['targetDragExportRequiresLuaBind']
     warnings = [w for w in result.report['warnings'] if w['code'].startswith('frame_drag_')]
@@ -201,13 +222,9 @@ def test_installed_hd_exporter_keeps_drag_area_geometry_and_priority(tmp_path):
         bind = root['object']['luaBind']
         assert bind['constVariables'] == [{'name': '_dragCount', 'value': '2'}]
         expected = {
-            '_dragHandle_1': 'Screen_dragArea_',
-            '_dragHandle_2': 'Dialog/Dialog_dragArea', '_dragTarget_2': 'Dialog',
+            '_dragHandle_1': 'Screen_dragArea_', '_dragTarget_1': '_r_o_o_t_',
+            '_dragHandle_2': 'Dialog/Dialog_dragArea', '_dragTarget_2': '_r_o_o_t_',
         }
-        drag_parser = project / 'packages/creator-luacpp-support/core/parser/DragBindings.js'
-        # DX r6245 delegates an omitted drag target to the runtime's root default.
-        if 'targetReference == null ? undefined' not in drag_parser.read_text(encoding='utf-8-sig'):
-            expected['_dragTarget_1'] = '_r_o_o_t_'
         assert {v['nodeName']: v['nodePath'] for v in bind['variables']} == expected
     drag_button = area["object"]
     assert drag_button.get("freedrag", False) is False

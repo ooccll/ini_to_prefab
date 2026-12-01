@@ -66,7 +66,7 @@ def test_missing_checked_tip_uses_valid_common_key_in_same_table():
     assert '$TipChecked' in builder.visual_bindings['Check']['hoverTips']['differences']
 
 
-def test_target_drag_uses_installed_inspector_fields_without_lua_or_exporter(tmp_path, monkeypatch):
+def test_retired_buttonext_drag_fields_only_preserve_the_static_hit_area(tmp_path, monkeypatch):
     from ini_to_prefab.toolkit import read_json
     from test_hd_frame_drag import components, hd_assets, source_ini
     monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
@@ -74,25 +74,24 @@ def test_target_drag_uses_installed_inspector_fields_without_lua_or_exporter(tmp
     ext = project.parent / 'engine/cocos2d/core/components/CCButtonExt.js'
     with ext.open('a') as stream:
         stream.write('targetDragEnabled: _targetDragMode: dragTarget: _freedrag:')
-    (project / 'packages/creator-luacpp-support/core/parser/Button.js').unlink()
     client, ini = source_ini(tmp_path, {'IsCustomDragable': '1', **RECT}, nested=True)
     result = pipeline.automatic_convert(ini, client_root=client, prefab_root=project / 'assets/Candidate',
                                         atlas_output_root=project / 'assets/UIAtlas2/Converted')
     assert result.ok, result.report.get('error')
     caps = result.report['hdCapabilities']
-    assert caps['targetDrag'] and not caps['buttonTouch'] and not caps['targetDragExportRequiresLuaBind']
+    assert not caps['targetDrag'] and caps['buttonTouch']
     objects = read_json(result.prefab_path)
     assert not any(o['__type__'] == 'cc.LuaBind' for o in objects)
-    assert not any(w['code'].startswith('frame_drag_') for w in result.report['warnings'])
+    assert [w['node'] for w in result.report['warnings'] if w['code'] == 'frame_drag_target_unavailable'] == [
+        'Screen', 'Dialog']
     for name in ('Screen', 'Dialog'):
         owner_id = next(i for i, o in enumerate(objects) if o['__type__'] == 'cc.Node' and o['_name'] == name)
         area = objects[objects[owner_id]['_children'][0]['__id__']]
         controls = components(objects, area)
         assert 'cc.Button' in controls and controls['cc.Widget']['_target'] == {'__id__': owner_id}
-        ext = controls['cc.ButtonExt']
-        assert ext['_targetDragMode'] == 1 and ext['_freedrag'] is False
-        assert ext['_N$dragTarget'] == (None if name == 'Screen' else {'__id__': owner_id})
-        assert result.report['visualBindings'][name]['frameDrag']['targetNode'] == name
+        assert 'cc.ButtonTargetDrag' not in controls
+        assert '_targetDragMode' not in controls['cc.ButtonExt'] and '_N$dragTarget' not in controls['cc.ButtonExt']
+        assert not result.report['visualBindings'][name]['frameDrag']['windowDragMapped']
 
 
 def test_final_graph_shares_five_tables_between_tips_labels_and_rich_text():
@@ -131,6 +130,42 @@ def native_nodes(tree):
         yield from native_nodes(child)
 
 
+@pytest.mark.parametrize(('caps', 'carrier'), [
+    ({'globalAlpha': True, 'globalAlphaLegacyWidget': False}, 'cc.FollowGlobalUIAlpha'),
+    ({'globalAlpha': True}, 'cc.Widget'),
+    ({'globalAlpha': True, 'globalAlphaLegacyWidget': True}, 'cc.Widget'),
+    ({'globalAlpha': False}, None),
+])
+def test_common_alpha_uses_the_installed_carrier_and_preserves_layout(caps, carrier):
+    from ini_to_prefab.core import add_position_widgets
+    from ini_to_prefab.hd_alpha import bind_global_alpha
+
+    image = {'._WndType': 'Image', '._Parent': 'Root', 'Image': 'art', 'Frame': '0',
+             'Width': '20', 'Height': '20', 'Alpha': '61', 'CommonAlpha': '1'}
+    builder, objects, report = build({
+        'Paint': image,
+        'Neighbor': dict(image, CommonAlpha='0'),
+        'Group': image,
+        'Child': {**image, '._Parent': 'Group', 'CommonAlpha': '0'},
+    }, visual_assets={'hdCapabilities': caps})
+    add_position_widgets(objects, builder.sections, 'Root', report)
+    bind_global_alpha(objects, builder, caps)
+    paint = objects[builder.node_ids['Paint']]
+    components = [objects[ref['__id__']] for ref in paint['_components']]
+    widget, = [c for c in components if c['__type__'] == 'cc.Widget']
+    markers = [c for c in components if c['__type__'] == 'cc.FollowGlobalUIAlpha']
+    assert widget['_alignFlags']
+    assert widget.get('followGlobalUIAlpha', False) == (carrier == 'cc.Widget')
+    assert len(markers) == (carrier == 'cc.FollowGlobalUIAlpha')
+    assert all(c['_enabled'] and c['node'] == {'__id__': builder.node_ids['Paint']} for c in markers)
+    assert paint['_opacity'] == (255 if carrier else 61)
+    assert objects[builder.node_ids['Neighbor']]['_opacity'] == 61
+    assert objects[builder.node_ids['Group']]['_opacity'] == 61
+    fallback = {w['node'] for w in report['warnings'] if w['code'] == 'hd_common_alpha_static'}
+    assert fallback == ({'Group'} if carrier else {'Group', 'Paint'})
+    assert 'globalAlpha' not in builder.visual_bindings.get('Neighbor', {})
+
+
 def test_old_dx_and_vk_capabilities(tmp_path):
     from ini_to_prefab.target_creator import load_hd_project
     from test_hd_frame_drag import hd_assets
@@ -144,8 +179,18 @@ def test_old_dx_and_vk_capabilities(tmp_path):
     assert load_hd_project(project, manifest)
     caps = manifest['hdCapabilities']
     assert caps['buttonTouch'] and caps['toggleFonts'] and not caps['toggleFontOwnerIsToggle']
-    assert not any(caps[k] for k in ('targetDrag', 'buttonHitPolygon', 'hoverTips', 'globalAlpha', 'richLocalization'))
+    assert not any(caps[k] for k in ('targetDrag', 'buttonHitPolygon', 'hoverTips', 'globalAlpha',
+                                     'nodeLoadPrefabEditorOnly', 'richLocalization'))
     assert load_hd_project(project.with_name('project'), {'inputs': []}) is None
+
+    # Some older DX installations serialize the same native Node flag via Widget.
+    (ext.parent / 'CCWidget.js').write_text('followGlobalUIAlpha: {}')
+    (parser / 'Widget.js').write_text('return data.followGlobalUIAlpha')
+    (parser / 'Node.js').write_text('this._properties.followGlobalUIAlpha = widgetAlpha')
+    (parser.parent.parent / 'CreatorReader.fbs').write_text('followGlobalUIAlpha:bool = false;')
+    legacy = {'inputs': []}
+    load_hd_project(project, legacy)
+    assert legacy['hdCapabilities']['globalAlpha'] and legacy['hdCapabilities']['globalAlphaLegacyWidget']
 
 
 @pytest.mark.skipif(not (DX / 'packages/creator-luacpp-support/bin/flatc.exe').exists() or not shutil.which('node'),
@@ -261,6 +306,8 @@ console.log(JSON.stringify(values));
                              capture_output=True, encoding='utf8', check=True)
     assert json.loads(preview.stdout) == [['帮会正在开战中', 'At war'], ['命名', 'Rename']]
     assert nodes['Panel']['opacity'] == 128
+    for name in ('Glass', 'Plain'):
+        assert result.report['visualBindings'][name]['globalAlpha']['component'] == 'cc.FollowGlobalUIAlpha'
     background, = (child['object'] for child in exported['Glass']['children']
                    if child['object']['node']['name'] == 'Image_Bg')
     assert background['bBackgroundBlur']

@@ -2,7 +2,7 @@
 
 文档索引：[HD 工程属性映射](hd-native-mapping.md) · [正式图集与单图转换](official-resource-conversion.md) · [历史图集同步说明](atlas-sync.md) · [UIEditor 属性映射](uieditor-prop-map.md) · [文档与源码入口](source-reference.md)
 
-DX 按钮提示、位图热区、ButtonExt 窗口拖动、图片全局透明度、富文本词条和版本兼容规则见 [DX 新增 UI 功能接入 INI 转 Prefab](dx-feature-integration.md)。
+DX 的 Button Target Drag 窗口热区、Follow Global UI Alpha 图片通用透明度、按钮提示和富文本词条等映射见 [DX 新增 UI 功能接入 INI 转 Prefab](dx-feature-integration.md)。通过动态模板检测清单生成 Node Load Prefab (EditorOnly) 标注的用法见[节点依赖采集工具](ui-dependency-tool.md#与-ini-转-prefab-配合)。
 
 批量转换某个目录里的 UITex 图集和独立图片时，可以直接使用 [独立资源转换工具](atlas-batch.md)。
 

@@ -20,6 +20,7 @@ EXISTING_COMPONENT_TYPES = {
     'cc.EditBox', 'cc.ScrollView', 'cc.Layout', 'cc.Widget', 'cc.Mask',
     'cc.SFX', 'cc.MiniScene', 'cc.VideoPlayer', 'cc.WebView',
     'cc.Animation', 'cc.Scrollbar', 'cc.LuaBind',
+    'cc.ButtonTargetDrag', 'cc.FollowGlobalUIAlpha', 'cc.NodeLoadPrefab-EditorOnly',
 }
 
 

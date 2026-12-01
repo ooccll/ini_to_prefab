@@ -149,6 +149,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             report['widgetManifest'] = {k: manifest[k] for k in ('path', 'scanId', 'pending', 'excludedAi', 'includeAi')}
             report['widgetManifest']['inputs'] = manifest['inputs']
             report['widgetManifest']['targetOnly'] = sum(any(not origin['host_proven'] for origin in row['origins']) for row, _ in widget_audits)
+            from .node_prefab_loads import collect_prefab_loads
+            collect_prefab_loads(audit, widget_audits, cache, manifest, client, existing_prefab or prefab)
             save('widget-manifest', read_json(dependency_report))
         report['stages'][stage] = 'success'
         begin('resources', '准备字体、图集及导入元数据')

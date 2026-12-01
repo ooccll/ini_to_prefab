@@ -36,6 +36,12 @@
 
 以「源 INI + 模板分节」去重，多个调用和实例名不会生成重复文件。稳定后缀区分不同 INI 的同名模板，并保持重复转换的资产身份。明确位于已引用子树中的嵌套模板也会继续导出。检测到的模板目标已知、但宿主仍未知时，可以导出模板资源；挂载疑问仍保留在清单和转换报告中，不能据此认定挂载关系已解析。目录模式同名 Lua 只作为界面候选关联，不能作为宿主已证明的依据。
 
+在支持 **Node Load Prefab (EditorOnly)** 的 DX 工程中，转换器把生成的 Widget 路径填入实际加载它的节点。Inspector 的「预制路径」相对最终工程的 `assets` 目录。例如 `ArenaVotingPanel` 的 `WndContainer_TeamList` 调用 `AppendContentFromIni` 加载 `WndContainer_Team`，使用默认输出目录时标注为 `Prefab/ArenaVotingPanel/WidgetWndContainer_Team_4c608e587c.prefab`。DX 游戏导出器会剔除该编辑器组件，动态创建实例仍由界面的运行时逻辑负责。
+
+同一节点重复加载同一 Widget 时填写一次。组件只能保存一条路径，同一宿主有多个模板或仍有未解析的目标时，在报告中保留候选和调用证据。单独的 `CreateItemData` 仅建立模板缓存，实际挂载看 `AppendItemFromData` 等加载调用。可在 `visualBindings.<节点>.nodeLoadPrefab` 核对标注结果。
+
+已有的 `conversion-manifest.json` 可以继续使用。对于缺少宿主或未决加载详情的旧清单，转换器会从同目录、同批次且输入快照匹配的 `scan.json` 补充证据。旧清单有未决记录且无法恢复详情时，报告会提示重新扫描相关界面。
+
 AI 建议模板默认不参与转换，需显式勾选「包含已自行复核的 AI 模板建议」。主界面、Widget 和资源共用一次资源准备与发布事务；源快照变化、任何 Widget 生成失败或最终校验失败都会停止整包发布。生成 META 时复用已有主预制及 Widget 的 UUID。不选择检测结果时保持原来的单预制输出方式。
 
 同目录的 `<INI名>.widgets.json` 保存模板源文件／分节到 Widget 文件名的对应关系、调用证据和未解析入口。这里只生成可实例化资源，不执行 Lua，不自动移植循环、条件或动态加载逻辑。静态原树继续保留，不自动删除旧模板分支或之前输出的其他文件。输出目录已经属于另一份同名 INI 时停止，避免覆盖其他界面包。

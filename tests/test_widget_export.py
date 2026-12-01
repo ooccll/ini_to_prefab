@@ -195,3 +195,163 @@ def test_widgets_respect_disabled_meta_output(interface, tmp_path):
     assert result.ok, result.report
     assert not list(result.prefab_path.parent.glob('*.prefab.meta'))
     assert len(list(result.prefab_path.parent.glob('Widget*.prefab'))) == 2
+
+
+def test_editor_note_points_at_published_widget_and_preserves_its_host(interface, tmp_path, tmp_path_factory, monkeypatch):
+    from ini_to_prefab import pipeline
+    from test_hd_frame_drag import hd_assets
+    ini, client, manifest = interface
+    ini.with_suffix('.lua').write_text('''function Draw()
+ local h=Station.Lookup("Normal/Screen"):Lookup("WndList", "")
+ h:AppendItemFromIni("ui/Config/Default/Templates.ini", "Handle_Cross", "RowA")
+ h:AppendItemFromIni("ui/Config/Default/Templates.ini", "Handle_Cross", "RowB")
+end
+''', encoding='gbk')
+    report, _ = scan(ini)
+    save_report(report, manifest.parent)
+    assets = hd_assets(tmp_path)
+    components = assets.parent.parent / 'engine/cocos2d/core/components'
+    parser = assets.parent / 'packages/creator-luacpp-support/core/parser'
+    (components / 'index.js').write_text("require('./CCNodeLoadPrefabEditorOnly')")
+    (components / 'CCNodeLoadPrefabEditorOnly.js').write_text("name: 'cc.NodeLoadPrefab-EditorOnly' Flags.EditorOnly prefabPath:")
+    (parser / 'ConvertFireToJson.js').write_text("'cc.NodeLoadPrefab-EditorOnly' owner._components.filter")
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path_factory.mktemp('notes'))
+    result = automatic_convert(ini, client_root=client, prefab_root=assets / 'Prefab/Custom/Bundles',
+                               atlas_output_root=assets / 'UIAtlas', dependency_report=manifest)
+    assert result.ok, result.report.get('error')
+    widget, = result.report['widgets']
+    expected = Path(widget['prefab']).relative_to(assets).as_posix()
+    assert expected.startswith('Prefab/Custom/Bundles/Screen/')
+    binding = result.report['visualBindings']['Handle_List']['nodeLoadPrefab']
+    assert binding['status'] == 'mapped' and binding['prefabPath'] == expected
+    assert len(binding['origins']) == 2
+    match, = call_json('prefab_tool', 'find', result.prefab_path, '--comp', 'cc.NodeLoadPrefab-EditorOnly')['matches']
+    assert match['name'] == 'Handle_List'
+    owner = call_json('prefab_tool', 'info', result.prefab_path, '--id', match['id'])['object']
+    attached = [call_json('prefab_tool', 'info', result.prefab_path, '--id', ref['__id__'])['object']
+                for ref in owner['_components']]
+    note, = [item for item in attached if item['__type__'] == 'cc.NodeLoadPrefab-EditorOnly']
+    assert note['prefabPath'] == expected and note['_objFlags'] & 16
+    assert not call_json('prefab_tool', 'find', widget['prefab'], '--comp', 'cc.NodeLoadPrefab-EditorOnly')['matches']
+
+
+def test_editor_note_reports_multiple_and_unresolved_targets(interface, tmp_path):
+    ini, client, manifest = interface
+    result = automatic_convert(ini, out_root=tmp_path / 'candidate', dependency_report=manifest)
+    assert result.ok, result.report.get('error')
+    binding = result.report['visualBindings']['Handle_List']['nodeLoadPrefab']
+    assert binding['status'] == 'multiple_targets' and len(binding['candidates']) == 2
+    assert any(origin['prefabPath'] is None and 'node_expression_unresolved' in origin['reasons']
+               for origin in binding['origins'])
+    assert not call_json('prefab_tool', 'find', result.prefab_path, '--comp', 'cc.NodeLoadPrefab-EditorOnly')['matches']
+
+
+def test_legacy_manifest_recovers_only_supplied_origins_from_matching_scan(interface):
+    ini, client, manifest = interface
+    data = json.loads(manifest.read_text(encoding='utf-8'))
+    key = ini.relative_to(client).as_posix()
+    entry = data['interfaces'][key]
+    entry.pop('unresolved_loads')
+    # The supplied list is authoritative even if its paired scan offers more targets.
+    entry['templates'] = entry['templates'][:1]
+    for origin in entry['templates'][0]['origins']:
+        for field in ('host_ini', 'receiver_ini', 'instance_name', 'instance_path'):
+            origin.pop(field)
+    manifest.write_text(json.dumps(data), encoding='utf-8')
+    recovered = load_manifest(manifest, ini, client)
+    assert len(recovered['templates']) == 1
+    assert recovered['templates'][0]['origins'][0]['receiver_ini'] == key
+    assert recovered['unresolvedLoads'][0]['host_node'] == 'Handle_List'
+    assert recovered['legacyPending'] == {}
+    assert str(manifest.with_name('scan.json')) in {item['path'] for item in recovered['inputs']}
+    # A scan from another run must never fill the old manifest's provenance.
+    data['scan_id'] += '-other-run'
+    manifest.write_text(json.dumps(data), encoding='utf-8')
+    fallback = load_manifest(manifest, ini, client)
+    assert fallback['legacyPending'] == {key.casefold(): entry['pending']}
+    result = automatic_convert(ini, out_root=manifest.parent.parent / 'legacy', dependency_report=manifest)
+    assert result.ok, result.report.get('error')
+    binding = result.report['visualBindings']['Handle_List']['nodeLoadPrefab']
+    assert binding['status'] == 'legacy_manifest_needs_rescan'
+    assert binding['pendingRecords'] == entry['pending']
+
+
+def test_reviewed_cross_file_instance_selects_only_its_actual_widget(tmp_path):
+    from ini_to_prefab.node_prefab_loads import bind_prefab_loads, collect_prefab_loads
+    from types import SimpleNamespace
+    group, source = 'ui/Config/Default/A.ini', 'ui/Config/Default/B.ini'
+    def audit(ini, hierarchy):
+        return {'input': str(tmp_path / ini), 'sections': {n: {'._Parent': p} for n, p in hierarchy.items()}}
+    main = audit(group, {'A': '', 'List': 'A'})
+    original = audit(source, {'B': '', 'Parent': 'B', 'Child': 'Parent', 'Slot': 'Child', 'Cell': 'B', 'Other': 'B'})
+    parent = audit(source, {'Parent': '', 'Child': 'Parent', 'Slot': 'Child'})
+    child = audit(source, {'Child': '', 'Slot': 'Child'})
+    def origin(node, path, **extra):
+        defaults = dict(host_ini=group, receiver_ini=source, file='A.lua', line=3, kind='lua_load',
+                        method='AppendItemFromIni', record_id='load', host_proven=True)
+        return dict(defaults | extra, host_node=node, host_path=path)
+    def target(node, *origins):
+        return dict(node=node, ini=source, prefab_name='Widget' + node, origins=origins)
+    mount = origin('List', 'A/List', receiver_ini=group, instance_name='RenamedParent')
+    row = target('Parent', mount)
+    nested = target('Child', origin('List', 'A/List', receiver_ini=group, instance_name='OtherChild'))
+    ai = origin('Slot', 'A/List/RenamedParent/Child/Slot', host_proven=False, reviewed_ai=True)
+    templates = [row, nested, target('Cell', ai, origin('Slot', 'A/List/Missing/Child/Slot',
+                                          host_proven=False, reviewed_ai=True))]
+    def collect():
+        collect_prefab_loads(main, [(row, parent), (nested, child)], {tmp_path/group: main, tmp_path/source: original},
+                             {'templates': templates, 'unresolvedLoads': []}, tmp_path,
+                             tmp_path/'assets/Prefab/A/A.prefab')
+    collect()
+    assert child.get('nodeLoadPrefabs', {}) == {}
+    fact, = parent['nodeLoadPrefabs']['Slot']
+    assert fact['source'] == 'reviewed_ai' and fact['prefabPath'] == 'Prefab/A/WidgetCell.prefab'
+    assert any('Missing' in w['host_path'] for w in main['nodeLoadPrefabWarnings'])
+    templates.append(target('Other', origin('Slot', ai['host_path'])))
+    collect()
+    builder = SimpleNamespace(report={'warnings': []}, visual_bindings={})
+    bind_prefab_loads(builder, parent)
+    assert builder.visual_bindings['Slot']['nodeLoadPrefab']['status'] == 'multiple_targets'
+    assert child.get('nodeLoadPrefabs', {}) == {}
+
+
+def test_nested_load_on_returned_content_with_implicit_instance_name(interface, tmp_path):
+    ini, client, manifest = interface
+    ini.with_suffix('.lua').write_text('''function Draw()
+ local wnd=Station.Lookup("Normal/Screen"):Lookup("WndList")
+ local row=wnd:AppendContentFromIni("ui/Config/Default/Screen.ini", "WndList")
+ row:Lookup("", ""):AppendItemFromIni("ui/Config/Default/Templates.ini", "Handle_Cross")
+end
+''', encoding='gbk')
+    report, _ = scan(ini)
+    save_report(report, manifest.parent)
+    creation, = [record for record in report['records'] if record['method'] == 'AppendContentFromIni']
+    assert creation['relations'][0]['instance_path'] == 'Screen/WndList/WndList'
+    assert creation['relations'][0]['instance_name'] == ''
+    result = automatic_convert(ini, out_root=tmp_path / 'nested', dependency_report=manifest)
+    assert result.ok, result.report.get('error')
+    widget, = [w for w in result.report['widgets'] if w['sourceNode'] == 'WndList']
+    assert widget['visualBindings']['Handle_List']['nodeLoadPrefab']['candidates'][0].startswith('Prefab/Screen/WidgetHandle_Cross_')
+    assert 'nodeLoadPrefab' not in result.report['visualBindings'].get('Handle_List', {})
+
+
+def test_ini_reference_annotates_definition_but_cache_does_not_create_a_load(tmp_path):
+    from types import SimpleNamespace
+    from ini_to_prefab.node_prefab_loads import bind_prefab_loads, collect_prefab_loads
+    ini = 'ui/Config/Default/Source.ini'
+    sections = {'Screen': {}, 'Host': {'._Parent': 'Screen'}}
+    main = {'input': str(tmp_path / ini), 'sections': sections}
+    widget = {'input': str(tmp_path / ini), 'sections': {'Host': {}}}
+    fields = dict(host_ini=ini, receiver_ini=ini, host_node='Host', host_path='Screen/Host',
+                  host_proven=True, line=9, file=ini, record_id='reference')
+    note = dict(fields, kind='ini_reference', method='RefPath/RefNode')
+    cache = dict(fields, kind='template_cache', method='CreateItemData')
+    rows = [dict(ini=ini, node='Cell', prefab_name='WidgetCell', origins=[note]),
+            dict(ini=ini, node='Other', prefab_name='WidgetOther', origins=[cache])]
+    collect_prefab_loads(main, [({'node': 'Host'}, widget)], {tmp_path / ini: main},
+                         {'templates': rows, 'unresolvedLoads': []}, tmp_path, tmp_path / 'assets/Prefab/Screen.prefab')
+    for audit in (main, widget):
+        builder = SimpleNamespace(report={'warnings': []}, visual_bindings={}, visual_assets={'hdCapabilities': {}})
+        bind_prefab_loads(builder, audit)
+        binding = builder.visual_bindings['Host']['nodeLoadPrefab']
+        assert binding['status'] == 'component_unavailable' and binding['candidates'] == ['Prefab/WidgetCell.prefab']

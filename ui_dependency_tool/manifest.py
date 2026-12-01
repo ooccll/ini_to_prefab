@@ -14,7 +14,7 @@ def widget_name(ini, node):
 
 
 def _new_interface():
-    return {'templates': [], 'ai_templates': [], 'pending': [], 'inputs': {}}
+    return {'templates': [], 'ai_templates': [], 'pending': [], 'unresolved_loads': [], 'inputs': {}}
 
 
 def _add_inputs(interface, snapshot, files):
@@ -63,6 +63,29 @@ def build_manifest(report):
         if not candidates:
             candidates = [selected or (associated['path'] if associated else None)]
         snapshot = record.get('input_hashes', {})
+        # A known receiver can also load an unknown target. Keep this evidence so
+        # a single-path editor annotation cannot hide an unresolved alternative.
+        if record['kind'] in ('ini_reference', 'lua_load'):
+            for relation in [*record.get('relations', []), *record.get('other_contexts', [])]:
+                if not relation.get('reasons') or not relation.get('host_node'):
+                    continue
+                owner = selected if selected and record['kind'] == 'ini_reference' else relation.get('host_ini')
+                if not owner or (selected and owner.casefold() != selected.casefold()):
+                    continue
+                interface = interfaces.setdefault(owner, _new_interface())
+                fact = {k: relation.get(k, '') for k in ('host_ini', 'receiver_ini', 'host_node', 'host_path',
+                                                          'target_ini', 'target_node')}
+                fact.update(record_id=record['id'], file=source_path, line=record['line'],
+                            kind=record['kind'], method=record['method'], reasons=relation['reasons'])
+                if fact not in interface['unresolved_loads']:
+                    interface['unresolved_loads'].append(fact)
+                if incremental:
+                    _add_inputs(interface, snapshot, files)
+                else:
+                    for path in (source_path, fact['receiver_ini'], *(e['file'] for e in relation.get('evidence', []))):
+                        entry = files.get(path.casefold())
+                        if entry:
+                            interface['inputs'][entry['path']] = entry['sha256']
         if record['status'] == 'unresolved':
             for candidate in candidates:
                 if candidate in interfaces:
@@ -111,6 +134,11 @@ def build_manifest(report):
                         rows.append(row)
                     origin = {'record_id': record['id'], 'method': record['method'], 'kind': record['kind'],
                               'file': source_path, 'line': record['line'], 'host_node': relation.get('host_node', ''),
+                              'host_ini': relation.get('host_ini', ''), 'receiver_ini': relation.get('receiver_ini', ''),
+                              # The four-argument AppendContentFromIni overload ignores the rename.
+                              'instance_name': '' if record['method'] == 'AppendContentFromIni' and len(record.get('arguments', [])) >= 4
+                                               else relation.get('instance_name', ''),
+                              'instance_path': relation.get('instance_path', ''),
                               'host_path': relation.get('host_path', ''), 'host_proven': record['status'] == 'resolved' and bool(relation.get('host_node')) and not relation.get('reasons'),
                               'evidence': relation.get('evidence', [])}
                     if origin not in row['origins']:

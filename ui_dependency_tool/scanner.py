@@ -2228,22 +2228,27 @@ class Analyzer:
             # A joined value from a different producer arm cannot prove a load.
             reasons.append("mounted_event_context_ambiguous")
         relation["reasons"] = reasons
+        created = None
+        if (method != "CreateItemData" and ini and isinstance(target, str) and target in ini.sections and
+                isinstance(receiver, Ref) and renamed != "" and not reasons):
+            instance = renamed if isinstance(renamed, str) and renamed else target
+            raw_index = positions[2] + int(explicit_self)
+            dynamic_name = renamed is UNKNOWN or isinstance(renamed, StringPrefix)
+            if method == "AppendItemFromData" and type(renamed) in (int, float):
+                dynamic_name = True
+            if len(args) > positions[2] and dynamic_name:
+                instance = "{" + self.original(arg_nodes_at(node, raw_index)) + "}"
+            created = Ref(ini.path, target, receiver.host_ini, receiver.runtime_path + "/" + instance)
+            static_name = len(args) <= positions[2] or renamed is NIL or isinstance(renamed, str)
+            if static_name and not (method == "AppendContentFromIni" and len(args) == 4):
+                relation["instance_path"] = created.runtime_path
         variants = self.variants.setdefault(node.start_byte, [])
         if relation not in variants:
             variants.append(relation)
         if ini and isinstance(target, str) and target in ini.sections:
             if method == "CreateItemData":
                 return Template(ini.path, target, self.path, node.start_point.row + 1)
-            if isinstance(receiver, Ref) and renamed != "" and not reasons:
-                # A dynamic instance name is retained as an expression, never a template rename.
-                instance = renamed if isinstance(renamed, str) and renamed else target
-                raw_index = positions[2] + int(explicit_self) if positions[2] is not None else None
-                dynamic_name = renamed is UNKNOWN or isinstance(renamed, StringPrefix)
-                if method == "AppendItemFromData" and type(renamed) in (int, float):
-                    dynamic_name = True
-                if positions[2] is not None and len(args) > positions[2] and dynamic_name:
-                    instance = "{" + self.original(arg_nodes_at(node, raw_index)) + "}"
-                created = Ref(ini.path, target, receiver.host_ini, receiver.runtime_path + "/" + instance)
+            if created:
                 self.parents[created] = receiver
                 self.created.setdefault(created, []).append(node.start_byte)
                 self.write_shared(self.dynamic_children, ("origin", created), node.start_point.row + 1)

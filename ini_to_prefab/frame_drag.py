@@ -10,8 +10,8 @@ def add_frame_drag_areas(builder):
     from .core import ALIGN, WIDGET_ALIGN_MODE, _color, _file_id, _size, _trs, _vec2, _vec3
 
     capabilities = builder.visual_assets.get('hdCapabilities', {})
-    target_drag = bool(capabilities.get('targetDrag'))
-    button_ext = target_drag or bool(capabilities.get('buttonTouch'))
+    target_drag = bool(capabilities.get('buttonTargetDrag'))
+    button_ext = bool(capabilities.get('buttonTouch'))
     mapped_frames = []
     for name, cfg in builder.sections.items():
         if cfg.get('._WndType') != 'WndFrame' or name not in builder.node_ids:
@@ -64,12 +64,14 @@ def add_frame_drag_areas(builder):
         if button_ext:
             extension = button_extension(builder, area_id)
             extension['touchDownHideTips'] = False
-            if target_drag:
-                # A null target with target mode on is the Inspector's prefab-root default.
-                extension.update(_targetDragMode=1, _freedrag=False)
-                extension['_N$dragTarget'] = None if name == builder.root_name else {'__id__': owner_id}
-                binding.update(windowDragMapped=True, targetNode=name)
-                mapped_frames.append(name)
+        if target_drag:
+            drag_id = builder.add({
+                '__type__': 'cc.ButtonTargetDrag', '_name': '', '_objFlags': 0, '_id': '',
+                'node': {'__id__': area_id}, '_enabled': True, 'dragTarget': builder.objects[0]['data'],
+            })
+            node['_components'].append({'__id__': drag_id})
+            binding.update(windowDragMapped=True, targetNode=builder.root_name)
+            mapped_frames.append(name)
         node['_prefab'] = {'__id__': builder.add({'__type__': 'cc.PrefabInfo', 'root': builder.objects[0]['data'],
                                                  'asset': {'__id__': 0}, 'fileId': _file_id(), 'sync': False})}
         # Scene-graph touch priority follows draw order. Keep source controls in front of the hit area.
@@ -78,9 +80,9 @@ def add_frame_drag_areas(builder):
                        rect={'left': left, 'top': top, 'width': width, 'height': height})
         if not target_drag:
             builder.report['warnings'].append({'code': 'frame_drag_target_unavailable', 'node': name, **binding,
-                                               'reason': '目标工程的 ButtonExt 缺少目标拖动属性'})
+                                               'reason': '目标工程未检测到可用的 cc.ButtonTargetDrag，已保留拖动热区矩形。'})
     if mapped_frames and capabilities.get('targetDragExportRequiresLuaBind'):
         builder.report['warnings'].append({
             'code': 'frame_drag_export_requires_lua_bind', 'node': builder.root_name, 'frames': mapped_frames,
-            'reason': 'Prefab 已启用 ButtonExt 目标拖动。当前 DX 游戏导出器要求预制根具有已配置的 LuaBind。',
+            'reason': '已启用 cc.ButtonTargetDrag。当前 DX 游戏导出器要求预制根有且仅有一个已配置脚本路径的 LuaBind。',
         })

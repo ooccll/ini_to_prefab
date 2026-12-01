@@ -1,0 +1,139 @@
+"""Map verified Widget load sites to the DX editor's single prefab-path annotation."""
+from collections import defaultdict
+from pathlib import Path
+
+
+def _file_key(path):
+    return str(path).replace('\\', '/').casefold()
+
+
+def _source_path(sections, node):
+    parts, seen = [], set()
+    while node in sections:
+        if node in seen:
+            return []
+        seen.add(node)
+        parts.append(node)
+        node = sections[node].get('._Parent')
+    return list(reversed(parts))
+
+
+def collect_prefab_loads(main, widget_audits, sources, manifest, client, destination):
+    assets = next(p for p in destination.parents if p.name.casefold() == 'assets')
+    directory = destination.parent.relative_to(assets)
+    originals = {_file_key(path.relative_to(client)): audit['sections'] for path, audit in sources.items()}
+    outputs = defaultdict(list)
+    publications = [(None, main)] + [(row['node'], selected) for row, selected in widget_audits]
+    for root, audit in publications:
+        key = _file_key(Path(audit['input']).relative_to(client))
+        outputs[key].append((root, audit))
+
+    # A subtree can occur both as a standalone Widget and inside another
+    # Widget. Match an actual instance creation and its complete descendant
+    # path, preserving any explicit runtime rename.
+    mounts = defaultdict(set)
+    for row in manifest['templates']:
+        for origin in row['origins']:
+            if not origin.get('host_proven') or origin['kind'] not in ('ini_reference', 'lua_load'):
+                continue
+            instance = row['node'] if origin['kind'] == 'ini_reference' else origin.get('instance_name')
+            path = origin.get('instance_path')
+            if not path and instance and origin.get('host_path'):
+                path = origin['host_path'].replace('\\', '/') + '/' + instance
+            if path:
+                mounts[(_file_key(origin['host_ini']), path)].add((_file_key(row['ini']), row['node']))
+
+    def record(origin, prefab_path):
+        if origin['kind'] not in ('ini_reference', 'lua_load'):
+            return
+        name = origin.get('host_node', '')
+        host = _file_key(origin.get('host_ini'))
+        receiver = _file_key(origin.get('receiver_ini') or host)
+        actual = origin.get('host_path', '').replace('\\', '/').split('/')
+        evidence = {k: origin[k] for k in ('record_id', 'kind', 'method', 'file', 'line', 'host_ini', 'host_path',
+                                            'target_ini', 'target_node', 'reasons') if k in origin}
+        evidence['source'] = 'reviewed_ai' if origin.get('reviewed_ai') else 'static'
+        evidence['prefabPath'] = prefab_path
+        sections = originals.get(receiver, {})
+        matched = False
+        chain = _source_path(sections, name)
+        if chain and (prefab_path is None or origin.get('host_proven') or origin.get('reviewed_ai')):
+            destinations = []
+            if origin['kind'] == 'ini_reference' and actual == chain and host == receiver:
+                destinations = [audit for _, audit in outputs[receiver] if name in audit['sections']]
+            else:
+                # The innermost known instance owns the receiver. Conflicting
+                # definitions at the same mount path cannot select a Widget.
+                for depth in range(len(actual), 0, -1):
+                    definitions = mounts.get((host, '/'.join(actual[:depth])))
+                    if definitions:
+                        candidates = [(root, audit) for root, audit in outputs[receiver]
+                                      if (receiver, root) in definitions and root in chain and
+                                      chain[chain.index(root) + 1:] == actual[depth:]]
+                        if origin.get('receiver_ini') and len(candidates) == 1:
+                            destinations = [candidates[0][1]]
+                        break
+                else:
+                    if host == receiver and actual == chain:
+                        destinations = [audit for root, audit in outputs[receiver] if root is None]
+            for audit in destinations:
+                matched = True
+                entries = audit.setdefault('nodeLoadPrefabs', {}).setdefault(name, [])
+                if evidence not in entries:
+                    entries.append(evidence)
+                pending = manifest.get('legacyPending', {}).get(host)
+                if pending:
+                    audit.setdefault('nodeLoadLegacyPending', {})[name] = pending
+        if not matched and prefab_path:
+            warnings = main.setdefault('nodeLoadPrefabWarnings', [])
+            warning = dict(code='node_load_prefab_host_unresolved', hostNode=name, receiverIni=receiver, **evidence)
+            if warning not in warnings:
+                warnings.append(warning)
+
+    for row in manifest['templates']:
+        path = (directory / (row['prefab_name'] + '.prefab')).as_posix()
+        for origin in row['origins']:
+            record(dict(origin, target_ini=row['ini'], target_node=row['node']), path)
+    for origin in manifest['unresolvedLoads']:
+        record(origin, None)
+
+
+def bind_prefab_loads(builder, audit):
+    builder.report['warnings'].extend(audit.get('nodeLoadPrefabWarnings', []))
+    for name, origins in audit.get('nodeLoadPrefabs', {}).items():
+        targets = sorted({o['prefabPath'] for o in origins if o['prefabPath']})
+        reviewed = [o for o in origins if o['source'] == 'reviewed_ai' and o['prefabPath']]
+        # A reviewed call in one instance cannot resolve an unknown branch of
+        # the same call in another instance of this Widget.
+        def covers(fact, suggestion):
+            return (fact['record_id'] == suggestion['record_id'] and fact['host_path'] == suggestion['host_path']
+                    and _file_key(fact.get('host_ini', '')) == _file_key(suggestion.get('host_ini', ''))
+                    and (not fact.get('target_ini') or _file_key(fact['target_ini']) == _file_key(suggestion['target_ini']))
+                    and (not fact.get('target_node') or fact['target_node'] == suggestion['target_node']))
+
+        unresolved = any(not o['prefabPath'] and not any(covers(o, suggestion) for suggestion in reviewed)
+                         for o in origins)
+        binding = {'candidates': targets, 'origins': origins}
+        builder.visual_bindings.setdefault(name, {})['nodeLoadPrefab'] = binding
+        legacy = audit.get('nodeLoadLegacyPending', {}).get(name)
+        if legacy:
+            binding['pendingRecords'] = legacy
+        if len(targets) > 1:
+            status = 'multiple_targets'
+        elif legacy:
+            status = 'legacy_manifest_needs_rescan'
+        elif unresolved or not targets:
+            status = 'target_unresolved'
+        elif not builder.visual_assets.get('hdCapabilities', {}).get('nodeLoadPrefabEditorOnly'):
+            status = 'component_unavailable'
+        else:
+            node = builder.node_ids[name]
+            component = builder.add({'__type__': 'cc.NodeLoadPrefab-EditorOnly', '_name': '',
+                                     '_objFlags': 16, 'node': {'__id__': node}, '_enabled': True,
+                                     'prefabPath': targets[0], '_id': ''})
+            builder.objects[node]['_components'].append({'__id__': component})
+            binding.update(status='mapped', prefabPath=targets[0])
+            continue
+        binding['status'] = status
+        builder.report['warnings'].append({'code': 'node_load_prefab_' + status, 'node': name,
+                                           'candidates': targets})

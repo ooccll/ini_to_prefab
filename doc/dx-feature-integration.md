@@ -1,6 +1,6 @@
 # DX 新增 UI 功能接入 INI 转 Prefab
 
-目标为 DX（`CocosCreator/project_hd`，本机 SVN r6191），对照为 VK（`CocosCreator/project`，本机 SVN r2006563）。两者均使用 Creator 2.4.9。转换器按目标引擎、导出器和插件逐项选择已有组件及属性。以下说明适用于 GUI 一键转换和命令行自动转换。其它属性和本机工程位置见[现行属性映射](hd-native-mapping.md)与[源码入口](source-reference.md)。
+目标为 DX（`CocosCreator/project_hd`，本次组件核验版本为 SVN r6503），对照为 VK（`CocosCreator/project`）。两者均使用 Creator 2.4.9。转换器按目标引擎、导出器和插件逐项选择已有组件及属性。以下说明适用于 GUI 一键转换和命令行自动转换。其它属性和本机工程位置见[现行属性映射](hd-native-mapping.md)与[源码入口](source-reference.md)。
 
 `result.json` 的 `hdCapabilities` 给出目标工程的探测结果，`visualBindings` 按源节点记录绑定和回退原因。`localizationTables` 按表列出最终预制中引用它的节点。隔离包的 `visual-assets.json` 另有输入文件摘要。自动验证使用本机 DX 导出器和 FlatBuffers 编译器，覆盖范围见[新增功能回归](../tests/test_dx_integration.py)。
 
@@ -13,7 +13,7 @@
 | 六档字号 `font-scale-toolbar` | 用生成的 Label 在 −2、−1、0、+1、+2、+3 档检查换行、裁剪、遮挡。关闭后仍以原始字号保存。 | 复用 Creator 工具，无需在转换器生成六份样式。 |
 | 多语言字符串表 `localization-editor` | 保留表路径、词条和基础文案，便于在 Creator 中搜索、换绑与维护。 | 支持 Label、可等价转换的 RichText 分段和控件提示，按单个预制联合计数。 |
 | 按钮多边形热区 `button-hit-area` | 把普通按钮的独立命中位图转换为 Inspector 可编辑的轮廓。 | 核对两位小数量化后所有源像素中心的命中结果。 |
-| 拖动区域 `drag-area-editor` | 根据 INI 生成热区并启用 ButtonExt 目标拖动。 | 根窗口使用预制根默认目标，嵌套窗口直接引用所属窗口。 |
+| 拖动区域 `drag-area-editor` | 根据 INI 生成普通 Button 热区并添加 **Button Target Drag**。 | 每个热区的拖动目标都显式指向当前预制根。 |
 | 层级引用定位 `hierarchy-reference-reveal` | 保留正确节点引用，使制作人员可点击字体目标、拖动目标、滚动条等字段，在树中定位。 | 复用 Creator 插件，验收引用经过节点精简、重排和重新保存后仍指向原目标。 |
 
 ## 2. 版本探测和字体兼容
@@ -33,9 +33,9 @@ Git 基线 `3dedb79` 在本机将 `buttonTouch` 和 `toggleFonts` 误判为假�
 
 [窗口拖动转换](../ini_to_prefab/frame_drag.py)为启用 `IsCustomDragable` 且拖动矩形宽高有效的 `WndFrame` 生成一个无贴图的子节点。`DragAreaLeft/Top` 决定它与窗口左上角的距离，`DragAreaWidth/Height` 决定它的尺寸。热区位于现有控件下层，重叠的关闭按钮优先接收点击。
 
-- 热区挂普通 `cc.Button` 和 `cc.ButtonExt`。转换时自动勾选“目标拖动”（`_targetDragMode=1`），关闭按钮自身的自由拖动。根窗口将“拖动目标”留空，使用 Inspector 的预制根默认值。嵌套窗口将 `_N$dragTarget` 指向所属窗口。GUI 与命令行均无需提供脚本。
-- `visualBindings.<窗口>.frameDrag` 记录原始矩形、热区名和有效目标。旧引擎缺少目标拖动属性时保留矩形，并记录 `frame_drag_target_unavailable`。
-- DX r6191 的游戏导出器另行检查预制根上是否有一个配置了 `scriptPath` 的 `cc.LuaBind`。遇到这版导出器，转换报告会列出 `frame_drag_export_requires_lua_bind`。生成的 Prefab 已勾选目标拖动；缺少根绑定时，此版导出器会拒绝导出游戏文件。见 DX 的 `CCButtonExt.js` 和 `core/parser/DragBindings.js`。
+- 普通 `cc.Button` 节点上挂 `cc.ButtonTargetDrag`，将其 `dragTarget` 写为当前 Prefab 的根节点引用。嵌套窗口的热区保留在原窗口内，拖动的仍是整份预制的根。
+- `visualBindings.<窗口>.frameDrag` 记录原始矩形、热区名和有效目标。仅提供旧 ButtonExt 拖动字段的引擎会保留矩形并记录 `frame_drag_target_unavailable`。
+- r6503 游戏导出器要求预制根恰有一个 `cc.LuaBind`，且 `scriptPath` 指向该界面的脚本。转换报告通过 `frame_drag_export_requires_lua_bind` 提示此条件。制作人员配置该绑定后，DX 导出器会生成热区和根节点的 Lua 引用。
 
 ### 3.2 Button / Toggle 悬停提示
 
@@ -60,9 +60,9 @@ Git 基线 `3dedb79` 在本机将 `buttonTouch` 和 `toggleFonts` 误判为假�
 
 ### 3.4 图片跟随全局界面透明度
 
-旧 `Image.CommonAlpha` 默认关闭。开启时，KGUI 的 `KItemImage::GetComponentAlpha` 使用 **全局透明度 × 父级透明度 / 255**。转换器在实际绘图节点启用 `cc.Widget.followGlobalUIAlpha`，保留祖先透明度，并将图片自身的局部透明度恢复为 255。无绘图帧或级联影响其它子节点时记录 `hd_common_alpha_static`。见[透明度映射](../ini_to_prefab/hd_alpha.py)。
+INI 的图片选项「通用透明度」对应 `Image.CommonAlpha`，默认关闭。开启时，KGUI 使用 **全局透明度 × 父级透明度 / 255**。DX r6503 在实际绘图的 Sprite 节点挂 **Follow Global UI Alpha**（`cc.FollowGlobalUIAlpha`），图片自身的局部透明度恢复为 255，祖先透明度继续参与级联。毛玻璃或带交互的图片如有独立绘图子节点，标记随 Sprite 放在该子节点。[透明度映射](../ini_to_prefab/hd_alpha.py)
 
-实现时在真正负责绘图的 Sprite 节点复用或配置 Widget。检查节点精简、父级透明度、装饰子节点以及毛玻璃拆出的绘图节点。只在目标级联与源等价时启用。验收组合至少含源开/关、父级半透明、嵌套节点和全局透明度改变。普通图片与毛玻璃各取一例，检验重复衰减及相邻控件是否被误改。
+`visualBindings.<图片>.globalAlpha.component` 记录使用的组件。仅旧版 DX 引擎和导出器均支持 Widget 的透明度字段时，才沿用该字段。无绘图帧、目标缺少支持或无法隔离对其它子节点的影响时，报告记录 `hd_common_alpha_static`。
 
 ### 3.5 Button / Toggle 悬停序列帧
 
@@ -128,6 +128,7 @@ node tests/verify_hd_export.js $candidate $dx "$run/project/assets"
 | 拖动目标可选范围、LuaBind 配对与实际移动 | DX `parser/DragBindings.js` 的 `prepare`、`appendLuaBind`，以及 `Lua/Framework/UIMgr.lua`、`Lua/Helper/UIHelper.lua` 对 `_dragHandle_` 的绑定。 |
 | Toggle 字体字段归属与旧持有者兼容 | DX `parser/FontSchemes.js::stateSource`、`parser/Toggle.js` 与 `engine/cocos2d/core/components/CCToggle.js`。 |
 | 提示位置、词条上限和热区精度 | 旧 KGUI `elem/Auxiliary/tipcenter.h`、`driver/buildagent/IniWndBuilder.cpp`、`driver/Graphic/kareatest.h`。DX `parser/HoverTips.js`、`parser/ConvertFireToJson.js`、`project_hd/packages/button-hit-area/geometry.js`。 |
-| 图片透明度、模糊与节点级联 | 旧 KGUI `driver/buildagent/decoder.cpp`、`elem/Components/item/itemimage.cpp`。DX `engine/cocos2d/core/components/CCWidget.js`、`parser/Node.js`、`parser/Sprite.js`、`Lua/Framework/UIMgr.lua` 的 `SetHDUIAlpha` 调用。 |
+| 图片透明度、模糊与节点级联 | 旧 KGUI `driver/buildagent/decoder.cpp`、`elem/Components/item/itemimage.cpp`。DX `engine/cocos2d/core/components/CCFollowGlobalUIAlpha.js`、`parser/Node.js`、`parser/Sprite.js`、`Lua/Framework/UIMgr.lua` 的 `SetHDUIAlpha` 调用。 |
+| 动态预制标注 | DX `engine/cocos2d/core/components/CCNodeLoadPrefabEditorOnly.js`、`project_hd/packages/_common/inspectors/ui/node-load-prefab.js`。游戏导出器 `parser/ConvertFireToJson.js` 清除这个编辑器标注。标注的来源和填写规则见[动态模板检测结果](ui-dependency-tool.md#与-ini-转-prefab-配合)。 |
 
 最终字段名称和类型可在 DX 的 `project_hd/packages/creator-luacpp-support/CreatorReader.fbs` 对照。控件状态数量、是否可编辑和运行行为分别以 Inspector、实际导出器和客户端为依据。

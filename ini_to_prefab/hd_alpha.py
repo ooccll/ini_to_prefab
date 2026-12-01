@@ -12,7 +12,9 @@ def bind_global_alpha(objects, builder, capabilities):
         builder.visual_bindings.setdefault(name, {})['globalAlpha'] = binding
         try:
             if not capabilities.get('globalAlpha'):
-                raise ValueError('目标 Widget 缺少全局透明度导出能力')
+                raise ValueError('目标工程缺少全局界面透明度导出能力')
+            if name not in nodes:
+                raise ValueError('最终预制中没有独立的源图片节点')
             owner = objects[nodes[name]]
             render_id = next((r['__id__'] for r in owner['_children']
                               if objects[r['__id__']].get('_migrationOrigin') ==
@@ -27,15 +29,22 @@ def bind_global_alpha(objects, builder, capabilities):
                 raise ValueError('局部透明度还影响其他子节点，无法等价替换')
             # CommonAlpha replaces the image's own Alpha. Keep ancestor opacity intact.
             owner['_opacity'] = owner['_color']['a'] = 255
-            widget = types.get('cc.Widget')
-            if widget is None:
-                widget = {'__type__': 'cc.Widget', 'node': {'__id__': render_id}, '_enabled': True,
-                          '_name': '', '_id': '', '_objFlags': 0, '_alignFlags': 0, '_target': None,
-                          'alignMode': 1}
+            # Before the standalone marker, saved globalAlpha=True described Widget.
+            legacy_widget = capabilities.get('globalAlphaLegacyWidget', True)
+            component_type = 'cc.Widget' if legacy_widget else 'cc.FollowGlobalUIAlpha'
+            component = types.get(component_type)
+            if component is None:
+                component = {'__type__': component_type, 'node': {'__id__': render_id}, '_enabled': True,
+                             '_name': '', '_id': '', '_objFlags': 0}
+                if legacy_widget:
+                    component.update(_alignFlags=0, _target=None, alignMode=1)
                 render['_components'].append({'__id__': len(objects)})
-                objects.append(widget)
-            widget['followGlobalUIAlpha'] = True
-            binding.update(mapped=True, targetNode=render['_name'])
+                objects.append(component)
+            if legacy_widget:
+                component['followGlobalUIAlpha'] = True
+            else:
+                component['_enabled'] = True
+            binding.update(mapped=True, targetNode=render['_name'], component=component_type)
         except ValueError as exc:
             binding['reason'] = str(exc)
             builder.report['warnings'].append({'code': 'hd_common_alpha_static', 'node': name, **binding})

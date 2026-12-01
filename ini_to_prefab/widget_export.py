@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 import copy
+import json
 from pathlib import Path
 import re
 import shutil
@@ -12,6 +13,27 @@ from .core import ConversionOptions, create_migration_plan
 from .planning import check_snapshot, execute_plan
 from .report_io import write_report
 from .toolkit import call_json, read_json, sha256
+
+
+def _legacy_origins(entry, restored):
+    """Recover only missing facts for existing entries. AI selections stay with the supplied manifest."""
+    def identity(row, origin):
+        return (row['ini'].casefold(), row['node'], origin['record_id'], origin['file'], origin['line'],
+                origin.get('host_proven'), origin.get('host_node'), origin.get('host_path'),
+                tuple((e.get('file'), e.get('line')) for e in origin.get('evidence', [])))
+
+    fields = ('host_ini', 'receiver_ini', 'instance_name', 'instance_path')
+    for group in ('templates', 'ai_templates'):
+        provenance = {}
+        for row in restored.get(group, []):
+            for origin in row['origins']:
+                key = identity(row, origin)
+                provenance.setdefault(key, set()).add(tuple(origin.get(field, '') for field in fields))
+        for row in entry.get(group, []):
+            for origin in row['origins']:
+                facts = provenance.get(identity(row, origin), set())
+                if len(facts) == 1:
+                    origin.update(zip(fields, next(iter(facts))))
 
 
 def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False):
@@ -29,6 +51,39 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False):
     if interface is None:
         raise ValueError(f'检测结果没有该界面的模板清单，请先检测 {ini.name}')
     inputs = [{'path': str(path), 'sha256': sha256(path)}]
+    legacy_pending = {}
+    restored = None
+    checked = set()
+
+    def recover_entry(owner, entry):
+        nonlocal restored
+        if 'unresolved_loads' in entry or owner.casefold() in checked:
+            return
+        checked.add(owner.casefold())
+        if restored is None:
+            restored = {}
+            scan = path.with_name('scan.json')
+            if scan != path and scan.is_file():
+                try:
+                    digest = sha256(scan)
+                    raw = read_json(scan)
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    raw = {}
+                if (isinstance(raw, dict) and raw.get('scan_id') == data['scan_id'] and raw.get('ui_root') == data['ui_root']
+                        and raw.get('schema_version') == 1 and {'files', 'records', 'default_root'} <= raw.keys()):
+                    from ui_dependency_tool.manifest import build_manifest
+                    restored = {k.casefold(): v for k, v in build_manifest(raw)['interfaces'].items()}
+                    inputs.append({'path': str(scan), 'sha256': digest})
+        fresh = restored.get(owner.casefold())
+        if (fresh and set(fresh.get('pending', [])) == set(entry.get('pending', []))
+                and all(p in fresh['inputs'] and fresh['inputs'][p] == digest for p, digest in entry['inputs'].items())):
+            _legacy_origins(entry, fresh)
+            entry['unresolved_loads'] = fresh['unresolved_loads']
+            entry['inputs'].update(fresh['inputs'])
+        elif entry.get('pending'):
+            legacy_pending[owner.casefold()] = entry['pending']
+
+    recover_entry(key, interface)
     for raw, digest in interface.get('inputs', {}).items():
         source = (client / raw).resolve()
         if not source.is_relative_to(client / 'ui'):
@@ -36,9 +91,26 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False):
         inputs.append({'path': str(source), 'sha256': digest})
     if not any(Path(r['path']) == ini for r in inputs):
         raise ValueError('模板清单缺少主界面源文件快照')
-    rows = list(interface.get('templates', []))
-    if include_ai:
-        rows += interface.get('ai_templates', [])
+    def rows_for(entry, owner):
+        rows = list(entry.get('templates', []))
+        if include_ai:
+            rows += entry.get('ai_templates', [])
+        # Older manifests grouped Lua origins by host interface but omitted the
+        # definition file. An exact static host path can still be checked below.
+        normalized = []
+        for row in rows:
+            origins = []
+            for origin in row['origins']:
+                group = origin['file'] if origin['kind'] == 'ini_reference' else owner
+                origin = {'host_ini': group, **origin}
+                if row.get('resolution') == 'ai_suggestion':
+                    origin['reviewed_ai'] = True
+                origins.append(origin)
+            normalized.append(dict(row, origins=origins))
+        return normalized
+
+    rows = rows_for(interface, key)
+    unresolved_loads = list(interface.get('unresolved_loads', []))
     # Follow proven loads inside referenced template subtrees, with cycle/dedup guards.
     expanded = set()
     index = 0
@@ -52,36 +124,45 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False):
         nested = next((v for k, v in data['interfaces'].items() if k.casefold() == row['ini'].casefold()), None)
         if not nested:
             continue
-        candidates = nested.get('templates', []) + (nested.get('ai_templates', []) if include_ai else [])
-        for candidate in candidates:
-            if any(row['node'] == o.get('host_node') or row['node'] in o.get('host_path', '').split('/') for o in candidate['origins']):
-                rows.append(candidate)
-                for raw, digest in nested.get('inputs', {}).items():
-                    source = (client / raw).resolve()
-                    if not source.is_relative_to(client / 'ui'):
-                        raise ValueError('嵌套模板快照超出客户端 ui 目录')
-                    record = {'path': str(source), 'sha256': digest}
-                    if record not in inputs:
-                        inputs.append(record)
+        recover_entry(row['ini'], nested)
+        candidates = rows_for(nested, row['ini'])
+        relevant_unresolved = [fact for fact in nested.get('unresolved_loads', [])
+                               if row['node'] == fact['host_node'] or row['node'] in fact['host_path'].split('/')]
+        unresolved_loads.extend(fact for fact in relevant_unresolved if fact not in unresolved_loads)
+        children = [candidate for candidate in candidates
+                    if any(row['node'] == o.get('host_node') or row['node'] in o.get('host_path', '').split('/')
+                           for o in candidate['origins'])]
+        rows.extend(children)
+        if relevant_unresolved or children:
+            for raw, digest in nested.get('inputs', {}).items():
+                source = (client / raw).resolve()
+                if not source.is_relative_to(client / 'ui'):
+                    raise ValueError('嵌套模板快照超出客户端 ui 目录')
+                record = {'path': str(source), 'sha256': digest}
+                if record not in inputs:
+                    inputs.append(record)
     check_snapshot(inputs)
-    templates, seen, names = [], set(), set()
+    templates, seen, names = [], {}, set()
     for row in rows:
         source = (client / row['ini'].replace('\\', '/')).resolve()
         if not source.is_relative_to(client / 'ui/Config/Default') or source.suffix.casefold() != '.ini':
             raise ValueError('动态模板必须来自当前客户端 ui/Config/Default 中的 INI')
         identity = (str(source).casefold(), row['node'])
         if identity in seen:
+            existing = seen[identity]['origins']
+            existing.extend(origin for origin in row['origins'] if origin not in existing)
             continue
-        seen.add(identity)
         name = row['prefab_name']
         if not re.fullmatch(r'Widget[A-Za-z0-9_]{1,115}', name) or name.casefold() in names:
             raise ValueError('模板清单的 Widget 文件名不合法或重名')
         names.add(name.casefold())
         if not any(Path(r['path']) == source for r in inputs):
             raise ValueError(f'模板源文件缺少扫描快照：{source}')
-        templates.append(dict(row, source_path=source))
+        seen[identity] = dict(row, source_path=source)
+        templates.append(seen[identity])
     return {'path': str(path), 'scanId': data['scan_id'], 'inputs': inputs, 'templates': templates,
-            'pending': interface.get('pending', []), 'excludedAi': 0 if include_ai else len(interface.get('ai_templates', [])),
+            'pending': interface.get('pending', []), 'unresolvedLoads': unresolved_loads, 'legacyPending': legacy_pending,
+            'excludedAi': 0 if include_ai else len(interface.get('ai_templates', [])),
             'includeAi': include_ai}
 
 

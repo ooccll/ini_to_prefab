@@ -2275,6 +2275,8 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     builder.string_tables = {0: _load_string_table(options.client_root / 'ui/Scheme/Case/string.txt'),
                              1: _load_string_table(private_path) if private_path else {}}
     objects = builder.build()
+    from .node_prefab_loads import bind_prefab_loads
+    bind_prefab_loads(builder, audit)
     control_properties = {name: {"sourceType": cfg["._WndType"], "attributes": cfg}
                           for name,cfg in sections.items() if cfg.get("._WndType") in {"WndButton", "WndCheckBox"}}
     for name, props in control_properties.items():
