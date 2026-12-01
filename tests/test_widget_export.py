@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -83,13 +84,43 @@ end
 
 def test_manifest_dedup_identity_and_stale_snapshot(interface):
     ini, client, manifest = interface
+    data = json.loads(manifest.read_text(encoding='utf-8'))
+    entry = data['interfaces'][ini.relative_to(client).as_posix()]
+    for row in entry['templates']:
+        row['prefab_name'] = f"Widget{row['node']}_0123456789"
+    manifest.write_text(json.dumps(data), encoding='utf-8')
     loaded = load_manifest(manifest, ini, client)
+    names = {row['node']: row['prefab_name'] for row in loaded['templates']}
     assert len(loaded['templates']) == 2
-    assert len({r['prefab_name'] for r in loaded['templates']}) == 2
+    assert names == {'Handle_Cell': 'WidgetHandle_Cell', 'Handle_Cross': 'WidgetHandle_Cross'}
+    raw_scan = load_manifest(manifest.with_name('scan.json'), ini, client)
+    assert {row['node']: row['prefab_name'] for row in raw_scan['templates']} == names
     assert len(loaded['pending']) == 1
     ini.with_suffix('.lua').write_text('-- changed', encoding='gbk')
     with pytest.raises(ValueError, match='changed'):
         load_manifest(manifest, ini, client)
+
+
+def test_manifest_distinguishes_same_section_in_different_source_files(interface):
+    ini, client, manifest = interface
+    for source in (ini.with_name('Templates.ini'), ini.with_suffix('.lua')):
+        source.write_text(source.read_text(encoding='gbk').replace('Handle_Cross', 'Handle_Cell'), encoding='gbk')
+    report, _ = scan(ini)
+    save_report(report, manifest.parent)
+
+    def names():
+        loaded = load_manifest(manifest, ini, client)
+        return {row['ini']: row['prefab_name'] for row in loaded['templates']}
+
+    expected = names()
+    assert len(expected) == 2
+    assert len({name.casefold() for name in expected.values()}) == 2
+    assert all('Handle_Cell' in name and not re.search(r'_[0-9a-f]{10}$', name) for name in expected.values())
+
+    data = json.loads(manifest.read_text(encoding='utf-8'))
+    data['interfaces'][ini.relative_to(client).as_posix()]['templates'].reverse()
+    manifest.write_text(json.dumps(data), encoding='utf-8')
+    assert names() == expected
 
 
 def test_ai_templates_require_explicit_opt_in(interface):
@@ -107,17 +138,22 @@ def test_ai_templates_require_explicit_opt_in(interface):
 
 def test_package_emits_main_and_only_template_subtrees(interface, tmp_path):
     ini, client, manifest = interface
-    result = automatic_convert(ini, out_root=tmp_path / 'package', dependency_report=manifest)
+    package = tmp_path / 'package'
+    result = automatic_convert(ini, out_root=package, dependency_report=manifest)
     assert result.ok, result.report
     assert result.prefab_path.parent.name == 'Screen'
     assert len(result.report['widgets']) == 2
-    mapping = json.loads(result.prefab_path.with_suffix('.widgets.json').read_text(encoding='utf-8'))
+    mapping_path = Path(result.report['artifacts']['widgets'])
+    assert mapping_path == package / 'widgets.json'
+    assert not list(result.prefab_path.parent.glob('*.widgets.json'))
+    mapping = json.loads(mapping_path.read_text(encoding='utf-8'))
+    assert mapping['sourceIni'] == ini.relative_to(client).as_posix()
     assert mapping['mainPrefab'] == 'Screen.prefab'
-    assert len(mapping['widgets']) == 2
+    assert {row['sourceNode'] for row in mapping['widgets']} == {'Handle_Cell', 'Handle_Cross'}
     for widget in result.report['widgets']:
         prefab = Path(widget['prefab'])
         assert prefab.parent == result.prefab_path.parent
-        assert prefab.name.startswith('Widget')
+        assert prefab.name == f"Widget{widget['sourceNode']}.prefab"
         tree = call_json('prefab_tool', 'tree', prefab)
         assert call_json('prefab_tool', 'validate', prefab).get('errors', 0) == 0
         matches = call_json('prefab_tool', 'find', prefab, '--name', '^' + widget['name'] + '$')['matches']
@@ -149,11 +185,22 @@ def test_widget_final_publication_is_grouped_and_preserves_meta(interface, tmp_p
     metas = {Path(w['prefab']): Path(w['prefab']).with_suffix('.prefab.meta').read_bytes() for w in result.report['widgets']}
     assert len(metas) == 2
     assert all(w['validation']['errors'] == 0 for w in result.report['widgets'])
-    assert Path(result.report['artifacts']['widgetMapping']).is_file()
+    mapping = Path(result.report['artifacts']['widgets'])
+    assert mapping == result.report_path.parent / 'widgets.json'
+    assert mapping.is_file()
+    assert json.loads(mapping.read_text(encoding='utf-8'))['sourceIni'] == ini.relative_to(client).as_posix()
+    assert not list(result.prefab_path.parent.glob('*.widgets.json'))
     again = automatic_convert(ini, **kwargs)
     assert again.ok, again.report
     assert all(path.with_suffix('.prefab.meta').read_bytes() == value for path, value in metas.items())
     assert Path(again.report['artifacts']['widgets']).is_file()
+
+    other = ini.parent / 'other' / ini.name
+    other.parent.mkdir()
+    other.write_bytes(ini.read_bytes())
+    conflict = automatic_convert(other, **kwargs)
+    assert not conflict.ok
+    assert 'INI 同名输出目录已属于另一个源界面' in conflict.report['error']
 
 
 def test_widget_final_validation_failure_rolls_back_entire_bundle(interface, tmp_path, monkeypatch):
@@ -221,7 +268,7 @@ end
     assert result.ok, result.report.get('error')
     widget, = result.report['widgets']
     expected = Path(widget['prefab']).relative_to(assets).as_posix()
-    assert expected.startswith('Prefab/Custom/Bundles/Screen/')
+    assert expected == 'Prefab/Custom/Bundles/Screen/WidgetHandle_Cross.prefab'
     binding = result.report['visualBindings']['Handle_List']['nodeLoadPrefab']
     assert binding['status'] == 'mapped' and binding['prefabPath'] == expected
     assert len(binding['origins']) == 2
@@ -331,7 +378,7 @@ end
     result = automatic_convert(ini, out_root=tmp_path / 'nested', dependency_report=manifest)
     assert result.ok, result.report.get('error')
     widget, = [w for w in result.report['widgets'] if w['sourceNode'] == 'WndList']
-    assert widget['visualBindings']['Handle_List']['nodeLoadPrefab']['candidates'][0].startswith('Prefab/Screen/WidgetHandle_Cross_')
+    assert widget['visualBindings']['Handle_List']['nodeLoadPrefab']['candidates'] == ['Prefab/Screen/WidgetHandle_Cross.prefab']
     assert 'nodeLoadPrefab' not in result.report['visualBindings'].get('Handle_List', {})
 
 

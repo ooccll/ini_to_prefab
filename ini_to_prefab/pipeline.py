@@ -123,14 +123,17 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         widget_audits = []
         manifest = None
         if dependency_report:
-            from .widget_export import load_manifest, subtree_audit
-            manifest = load_manifest(dependency_report, ini, client, include_ai=include_ai_widgets)
+            from .widget_export import load_manifest, prepare_widget_bundle, subtree_audit
+            names, occupied = {}, set()
             if publication and existing_prefab:
-                mapping_target = existing_prefab.parent / (ini.stem + '.widgets.json')
-                publication.add_destination(mapping_target)
-                publication.watch(mapping_target)
-                if mapping_target.is_file() and read_json(mapping_target).get('sourceIni') != ini.relative_to(client).as_posix():
-                    raise ValueError('INI 同名输出目录已属于另一个源界面，请选择不同的 Prefab 输出目录')
+                state, names, occupied = prepare_widget_bundle(publication, existing_prefab, ini, client)
+            existing_names = set(names.values())
+            manifest = load_manifest(dependency_report, ini, client, include_ai=include_ai_widgets,
+                                     names=names, occupied=occupied)
+            if publication and existing_prefab:
+                staged = out_root / 'widget-bundle.json'
+                write_json(staged, {'source': str(ini), 'names': [[*identity, name] for identity, name in sorted(names.items())]})
+                publication.add(staged, state)
             cache = {ini: audit}
             for row in manifest['templates']:
                 source = row['source_path']
@@ -142,10 +145,13 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
                 if publication and existing_prefab:
                     target = existing_prefab.parent / (row['prefab_name'] + '.prefab')
                     publication.add_destination(target)
-                    publication.watch(target)
+                    meta = target.with_suffix('.prefab.meta')
+                    target_exists = publication.watch(target)
                     if generate_prefab_meta:
-                        publication.add_destination(target.with_suffix('.prefab.meta'))
-                        publication.watch(target.with_suffix('.prefab.meta'))
+                        publication.add_destination(meta)
+                    meta_exists = publication.watch(meta) if generate_prefab_meta else meta.exists()
+                    if row['prefab_name'] not in existing_names and (target_exists or meta_exists):
+                        raise RuntimeError(f'Widget 输出位置在转换期间已被占用：{target}')
             report['widgetManifest'] = {k: manifest[k] for k in ('path', 'scanId', 'pending', 'excludedAi', 'includeAi')}
             report['widgetManifest']['inputs'] = manifest['inputs']
             report['widgetManifest']['targetOnly'] = sum(any(not origin['host_proven'] for origin in row['origins']) for row, _ in widget_audits)
@@ -265,14 +271,11 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             check_snapshot(manifest['inputs'])
             if manifest['pending']:
                 report['warnings'].append({'code': 'dynamic_widget_relations_unresolved', 'count': len(manifest['pending'])})
-            save('widgets', {'widgets': report['widgets'], 'manifest': report['widgetManifest']})
-            mapping = prefab.parent / (ini.stem + '.widgets.json')
-            write_json(mapping, {'kind': 'ini-prefab-bundle', 'schemaVersion': 1, 'sourceIni': ini.relative_to(client).as_posix(),
+            save('widgets', {'kind': 'ini-prefab-bundle', 'schemaVersion': 1, 'sourceIni': ini.relative_to(client).as_posix(),
                 'scanId': manifest['scanId'], 'mainPrefab': prefab.name,
-                'widgets': [{'sourceIni': Path(w['sourceIni']).relative_to(client).as_posix(), 'sourceNode': w['sourceNode'],
-                             'prefab': Path(w['prefab']).name, 'resolution': w['resolution'], 'origins': w['origins']} for w in report['widgets']],
-                'pending': manifest['pending'], 'runtimeLoading': 'not_implemented'})
-            artifacts['widgetMapping'] = str(mapping)
+                'widgets': report['widgets'], 'manifest': report['widgetManifest'],
+                'pending': manifest['pending'], 'unresolvedLoads': manifest['unresolvedLoads'], 'runtimeLoading': 'not_implemented'})
+            artifacts['widgetMapping'] = artifacts['widgets']
             report['stages'][stage] = 'success'
         begin('references', '检查 Prefab 结构与资源引用')
         save('tree', call_json('prefab_tool', 'tree', prefab))
@@ -404,8 +407,6 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         if generate_prefab_meta:
             publication.add(result.prefab_path.with_suffix('.prefab.meta'), final_meta)
         final_prefabs = [final_prefab]
-        if dependency_report:
-            publication.add(result.prefab_path.parent / (ini.stem + '.widgets.json'), final_prefab.parent / (ini.stem + '.widgets.json'))
         for widget in report.get('widgets', []):
             source = Path(widget['prefab'])
             target = final_prefab.parent / source.name
@@ -468,8 +469,9 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         contract = read_json(task / 'package/runtime-contract.json')
         write_json(report_dir / 'runtime-summary.json', {k: contract.get(k) for k in ('required', 'status', 'unknowns', 'bindings', 'targetRuntimeVerified')})
         if report.get('widgetManifest'):
-            write_json(report_dir / 'widgets.json', {'widgets': report.get('widgets', []), 'manifest': report['widgetManifest']})
-        if report.get('widgetManifest'):
+            widget_report = read_json(Path(result.report['artifacts']['widgets']))
+            widget_report['widgets'] = report['widgets']
+            write_json(report_dir / 'widgets.json', widget_report)
             from .planning import check_snapshot
             check_snapshot(report['widgetManifest']['inputs'])
         report['files'] = publication.commit(validate_final)
@@ -481,7 +483,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             'report': str(report_path), 'simplificationReview': str(report_dir/'simplification-review.json')})
         if report.get('widgetManifest'):
             report['artifacts'].update(widgets=str(report_dir / 'widgets.json'), prefabDirectory=str(final_prefab.parent),
-                                       widgetMapping=str(final_prefab.parent / (ini.stem + '.widgets.json')))
+                                       widgetMapping=str(report_dir / 'widgets.json'))
         if 'textureOutput' in report:
             report['artifacts']['texture'] = report['textureOutput']
         # No successful report points into storage that is about to be removed.

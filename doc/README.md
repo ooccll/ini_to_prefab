@@ -33,7 +33,7 @@ DX 的 Button Target Drag 窗口热区、Follow Global UI Alpha 图片通用透�
 
 Prefab 写到 `<Prefab 输出目录>/<界面名>.prefab`。图集和独立图片都保留源文件相对 `ui/Image` 的目录。选择 `UIAtlas/Event` 时，UITex 图集写到 `UIAtlas/Event`，独立图片写到 `Texture/Event`。选择旧工程 `assets/UIAtlas2` 的子目录时，仍沿用旧工程的资源布局。正式图集输出还须由目标工程 `Tools/SpriteNameToFile/SpriteNameToFile.ini` 的原扫描目录覆盖，以生成目标游戏索引。GUI 路径保存在工具根目录的 `gui-settings.json`，下次启动自动恢复。配置损坏时使用默认值。
 
-**动态模板 Widget。** 节点依赖工具支持检测整个目录或单个 INI，结果自动包含 `conversion-manifest.json`。在转换界面选择「动态模板检测结果」后，一键转换会将主预制和动态模板的 `WidgetXXX_<稳定后缀>.prefab` 放入 `<Prefab 输出目录>/<INI文件名>/`，并保存 `<INI文件名>.widgets.json` 对应表。多个调用共用同一个模板预制，跨 INI 同名模板使用稳定后缀区分。Widget 只包含目标分节子树，图片字体与主预制一起准备及发布；AI 建议默认不采用，需勾选已自行复核。源快照变化或任何 Widget 校验失败会停止整包发布。这里只导出可实例化资源，Lua 动态加载逻辑仍需移植。完整操作及边界见 [节点依赖采集工具](ui-dependency-tool.md)。
+**动态模板 Widget。** 节点依赖工具支持检测整个目录或单个 INI，结果自动包含 `conversion-manifest.json`。在转换界面选择「动态模板检测结果」后，一键转换会将主预制和 `Widget<分节名>.prefab` 放入 `<Prefab 输出目录>/<INI文件名>/`。文件名冲突时在 Widget 名称中加入源 INI 名，映射及调用证据见转换报告目录的 `widgets.json`。多个调用共用同一个模板预制。Widget 只包含目标分节子树，图片字体与主预制一起准备及发布。AI 建议默认不采用，需勾选已自行复核。源快照变化或任何 Widget 校验失败会停止整包发布。这里只导出可实例化资源，Lua 动态加载逻辑仍需移植。完整操作及边界见 [节点依赖采集工具](ui-dependency-tool.md)。
 
 命令行使用同样的最终目录模式：
 

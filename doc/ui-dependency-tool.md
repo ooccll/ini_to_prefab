@@ -26,17 +26,16 @@
 ```text
 <Prefab 输出目录>/ActionBarBind/
   ActionBarBind.prefab
-  WidgetCheckBox_Kungfu1_adbec4ba70.prefab
-  WidgetCheckBox_State1_692cc8efe9.prefab
-  WidgetHandle_TypeMode_7f7373c080.prefab
-  ActionBarBind.widgets.json
+  WidgetCheckBox_Kungfu1.prefab
+  WidgetCheckBox_State1.prefab
+  WidgetHandle_TypeMode.prefab
 ```
 
 每个 Widget 只导出目标分节及其后代，根节点名称与文件名相同，不附加 Panel 外壳。主预制继续使用现有转换规则。模板根的位置由实例控制；后代相对布局、组件和图片字体映射沿用原转换链路。只使用目标已有组件，不增加适配脚本或额外游戏运行时库。
 
-以「源 INI + 模板分节」去重，多个调用和实例名不会生成重复文件。稳定后缀区分不同 INI 的同名模板，并保持重复转换的资产身份。明确位于已引用子树中的嵌套模板也会继续导出。检测到的模板目标已知、但宿主仍未知时，可以导出模板资源；挂载疑问仍保留在清单和转换报告中，不能据此认定挂载关系已解析。目录模式同名 Lua 只作为界面候选关联，不能作为宿主已证明的依据。
+以「源 INI + 模板分节」去重，多个调用和实例名共用同一个 Widget。发布时根据分节确定文件名。遇到同目录重名时在名称中加入源 INI 名，仍重名时追加序号。重复发布会沿用已分配的文件名。明确位于已引用子树中的嵌套模板也会继续导出。检测到的模板目标已知、但宿主仍未知时，可以导出模板资源，挂载疑问保留在清单和转换报告中。目录模式同名 Lua 作为界面候选关联。
 
-在支持 **Node Load Prefab (EditorOnly)** 的 DX 工程中，转换器把生成的 Widget 路径填入实际加载它的节点。Inspector 的「预制路径」相对最终工程的 `assets` 目录。例如 `ArenaVotingPanel` 的 `WndContainer_TeamList` 调用 `AppendContentFromIni` 加载 `WndContainer_Team`，使用默认输出目录时标注为 `Prefab/ArenaVotingPanel/WidgetWndContainer_Team_4c608e587c.prefab`。DX 游戏导出器会剔除该编辑器组件，动态创建实例仍由界面的运行时逻辑负责。
+在支持 **Node Load Prefab (EditorOnly)** 的 DX 工程中，转换器把生成的 Widget 路径填入实际加载它的节点。Inspector 的「预制路径」相对最终工程的 `assets` 目录。例如 `ArenaVotingPanel` 的 `WndContainer_TeamList` 调用 `AppendContentFromIni` 加载 `WndContainer_Team`，使用默认输出目录时标注为 `Prefab/ArenaVotingPanel/WidgetWndContainer_Team.prefab`。DX 游戏导出器会剔除该编辑器组件，动态创建实例仍由界面的运行时逻辑负责。
 
 同一节点重复加载同一 Widget 时填写一次。组件只能保存一条路径，同一宿主有多个模板或仍有未解析的目标时，在报告中保留候选和调用证据。单独的 `CreateItemData` 仅建立模板缓存，实际挂载看 `AppendItemFromData` 等加载调用。可在 `visualBindings.<节点>.nodeLoadPrefab` 核对标注结果。
 
@@ -44,7 +43,7 @@
 
 AI 建议模板默认不参与转换，需显式勾选「包含已自行复核的 AI 模板建议」。主界面、Widget 和资源共用一次资源准备与发布事务；源快照变化、任何 Widget 生成失败或最终校验失败都会停止整包发布。生成 META 时复用已有主预制及 Widget 的 UUID。不选择检测结果时保持原来的单预制输出方式。
 
-同目录的 `<INI名>.widgets.json` 保存模板源文件／分节到 Widget 文件名的对应关系、调用证据和未解析入口。这里只生成可实例化资源，不执行 Lua，不自动移植循环、条件或动态加载逻辑。静态原树继续保留，不自动删除旧模板分支或之前输出的其他文件。输出目录已经属于另一份同名 INI 时停止，避免覆盖其他界面包。
+转换报告目录的 `widgets.json` 保存模板源文件／分节到 Widget 文件名的对应关系、调用证据和未解析入口。这里导出可实例化资源供运行时加载。输出目录已经属于另一份同名 INI 时停止，避免覆盖其他界面包。已有的旧版带哈希 Widget 和对应表由已有项目管理，转换器只发布本次产物。
 
 ```powershell
 python ui_dependency_tool/run.py scan G:/HD/sword3-products/client/ui/Config/Default/ActionBarBind.ini --out ui_dependency_tool/output/ActionBarBind
