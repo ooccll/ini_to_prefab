@@ -207,6 +207,9 @@ def sources_for(report, ids=None, *, inis=()):
         return sources
     expected = {f["path"].casefold(): f["sha256"] for f in report["files"]}
     actual = {k: f["sha256"] for k, f in sources.files.items()}
+    version = tuple(str(report.get("tool_version", "")).split(".")[:2])
+    if version in {("1", "0"), ("1", "1"), ("1", "2")} and "ui/module_info.xml" not in expected:
+        actual.pop("ui/module_info.xml", None)
     if expected != actual:
         raise ValueError("源文件或文件清单已变化，请重新扫描后再处理 AI 结果。")
     return sources

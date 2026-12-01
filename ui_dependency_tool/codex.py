@@ -174,7 +174,7 @@ def dynamic_tools():
         return {"type": "function", "name": name, "description": description,
                 "inputSchema": {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}}
     string = {"type": "string"}
-    return [spec("read_source", "读取本次扫描索引内的 INI/Lua 文件，保留准确行号。file 使用 ui/ 开头路径。", {"file": string, "start_line": {"type": "integer"}, "limit": {"type": "integer"}}),
+    return [spec("read_source", "读取已索引的 INI、Lua 或 ui/module_info.xml，保留准确行号。file 使用 ui/ 开头路径。", {"file": string, "start_line": {"type": "integer"}, "limit": {"type": "integer"}}),
             spec("search_source", "在已扫描文件中搜索普通文本，最多40个命中。用 path_contains 限定相关文件或目录；可为空。", {"text": string, "path_contains": string}),
             spec("ini_node", "查询指定 INI 分节的原始属性、父链及直接子节点。", {"file": string, "node": string})]
 

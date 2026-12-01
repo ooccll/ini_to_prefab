@@ -98,6 +98,7 @@ class Sources:
         self.lua_files: list[str] = []
         self.interface_lua: dict[str, list[str]] = {}
         self.lua_dependencies: dict[str, list[str]] = {}
+        self.script_classes = {}
         self.frames: dict[str, list[Ref]] = {}
         self.reference_parents: dict[Ref, Ref] = {}
 
@@ -120,10 +121,10 @@ class Sources:
         # Only indexed text files may be read by the AI bridge.
         record = self.files.get(raw.casefold())
         if record is None:
-            raise ValueError("只能读取本次扫描索引中的 INI／Lua 文件")
+            raise ValueError("只能读取本次扫描索引中的源文件")
         path = (self.client / record["path"]).resolve()
         allowed = (self.default.resolve(), (self.ui / "Script").resolve())
-        if not any(path.is_relative_to(root) for root in allowed):
+        if path != self.ui / "module_info.xml" and not any(path.is_relative_to(root) for root in allowed):
             raise ValueError("文件不在允许的源目录内")
         return path
 
@@ -136,6 +137,9 @@ class Sources:
     def load(self, progress: Callable[[str], None] = lambda _: None, cancelled=lambda: False, *, select_scripts=True):
         paths = sorted(self.default.rglob("*.ini"))
         script = self.ui / "Script"
+        module_file = self.ui / "module_info.xml"
+        if module_file.is_file():
+            paths.append(module_file)
         # Other Lua files remain available for on-demand AI reads.
         paths += sorted(self.default.rglob('*.lua'))
         if script.is_dir():
@@ -143,6 +147,7 @@ class Sources:
         if not script.is_dir():
             self.warnings.append({"code": "script_directory_missing", "path": str(script)})
         lua_sources = {}
+        module_text = ""
         for i, path in enumerate(paths):
             if cancelled():
                 raise InterruptedError("扫描已取消")
@@ -151,7 +156,7 @@ class Sources:
             rel = path.relative_to(self.client).as_posix()
             try:
                 resolved = path.resolve()
-                if not (resolved.is_relative_to(self.default) or resolved.is_relative_to(script)):
+                if not (resolved == module_file or resolved.is_relative_to(self.default) or resolved.is_relative_to(script)):
                     raise ValueError("跳过指向扫描目录外的链接")
                 rel = resolved.relative_to(self.client).as_posix()
                 data = path.read_bytes()
@@ -160,9 +165,11 @@ class Sources:
                 if path.suffix.casefold() == ".lua":
                     if select_scripts:
                         lua_sources[rel] = text
-                else:
+                elif path.suffix.casefold() == ".ini":
                     ini = self.parse_ini(rel, text)
                     self.inis[rel.casefold()] = ini
+                elif resolved == module_file:
+                    module_text = text
             except (OSError, RuntimeError, UnicodeError, ValueError) as exc:
                 self.warnings.append({"code": "source_read_failed", "path": rel, "message": str(exc)})
         for ini in self.inis.values():
@@ -179,7 +186,7 @@ class Sources:
                         matches.append(ref)
 
         if select_scripts:
-            self._select_scripts(lua_sources, progress, cancelled)
+            self._select_scripts(lua_sources, progress, cancelled, module_text)
 
     def resolve_script_dependency(self, source: Path, expression: str) -> Path | None:
         raw = expression.replace('\\', '/')
@@ -187,10 +194,11 @@ class Sources:
         candidates = [relative] if relative.is_absolute() else [base / relative for base in (source.parent, self.ui / 'Script', self.client)]
         return next((path for path in candidates if path.is_file()), None)
 
-    def _select_scripts(self, lua_sources, progress, cancelled):
+    def _select_scripts(self, lua_sources, progress, cancelled, module_text):
         from tree_sitter import Language, Parser
         import tree_sitter_lua
         from .scanner import lua_string, parse_lua
+        from .script_classes import collect_script_classes
 
         roots = {}
         fallback = defaultdict(dict)
@@ -206,6 +214,10 @@ class Sources:
                 fallback[ini.path.rsplit('/', 1)[0].casefold()][ini.path.casefold()] = ini.path
 
         parser = Parser(Language(tree_sitter_lua.language()))
+        class_names = {section["WndClassName"] for ini in self.inis.values() for section in ini.sections.values()
+                       if section.get("WndClassName")}
+        self.script_classes = collect_script_classes(lua_sources, class_names, "ui/module_info.xml", module_text,
+                                                    parser, cancelled)
         facts = {}
 
         def inspect(path):
@@ -330,34 +342,55 @@ class Sources:
         refs = self.frames.get(path.replace("\\", "/").strip("/").casefold(), [])
         return refs[0] if len(refs) == 1 else None
 
-    def station_lookup(self, args: list) -> Ref | None:
+    def station_lookup(self, args: list, *, frame_hint: Ref | None = None) -> Ref | None:
         if not 1 <= len(args) <= 2 or any(not isinstance(arg, str) for arg in args):
             return None
         parts = [part for part in args[0].replace("\\", "/").split("/") if part]
         if len(parts) < 2:
             return None
-        frame = self.frame("/".join(parts[:2]))
+        if (frame_hint and self.frame_layer(frame_hint).casefold() == parts[0].casefold()
+                and frame_hint.runtime_path.casefold() == parts[1].casefold()):
+            frame = frame_hint
+        else:
+            frame = self.frame("/".join(parts[:2]))
         wnd = self._tree_path(frame, "/".join(parts[2:]), window=True, allow_parent=False) if frame else None
         return self.lookup(wnd, ["", args[1]]) if wnd and len(args) == 2 else wnd
 
-    def lookup_window(self, args: list) -> Ref | None:
+    def frame_layer(self, frame: Ref) -> str:
+        ini = self.ini(frame.ini)
+        return ini.sections[frame.node].get("._Parent", "") if ini else ""
+
+    def lookup_window(self, args: list, *, frame_hint: Ref | None = None) -> Ref | None:
         if len(args) != 1 or not isinstance(args[0], str) or re.search(r"[/\\]", args[0]):
             return None
+        if frame_hint and self.matches_bound_frame(args[0], frame_hint):
+            return frame_hint
         frame = self.frame(args[0])
         return frame if frame and self.node_type(frame) == "WndFrame" else None
 
-    def open_window_definition(self, args: list) -> Ref | None:
+    def matches_bound_frame(self, name: str, frame: Ref) -> bool:
+        if frame.runtime_path.casefold() != name.casefold():
+            return False
+        layer = self.frame_layer(frame).casefold()
+        # SearchFrame searches across all layers. A bound sender's frame
+        # resolves competing definitions in its own layer only.
+        return bool(layer) and all(
+            self.frame_layer(candidate).casefold() == layer
+            for candidate in self.frames.get(name.casefold(), ())
+        )
+
+    @staticmethod
+    def open_window_name(args: list) -> str | None:
         if not args or not isinstance(args[0], str):
             return None
+        name = args[0].rsplit("/", 1)[-1] if len(args) == 1 else args[1]
+        return name if isinstance(name, str) and not re.search(r"[/\\]", name) else None
+
+    def open_window_definition(self, args: list) -> Ref | None:
+        name = self.open_window_name(args)
+        if name is None:
+            return None
         path = args[0]
-        if len(args) == 1:
-            name = path.rsplit("/", 1)[-1]
-        elif isinstance(args[1], str):
-            name = args[1]
-        else:
-            return None
-        if re.search(r"[/\\]", name):
-            return None
         if "." not in path:
             if len(args) > 2 and type(args[2]) is not bool:
                 return None
@@ -371,7 +404,10 @@ class Sources:
             return None
         return Ref(ini.path, node, ini.path, name or node)
 
-    def open_window(self, args: list) -> Ref | None:
+    def open_window(self, args: list, *, frame_hint: Ref | None = None) -> Ref | None:
+        name = self.open_window_name(args)
+        if frame_hint and name and self.matches_bound_frame(name, frame_hint):
+            return frame_hint
         frame = self.open_window_definition(args)
         if frame:
             # KWndStation::OpenFrame can return an existing frame of the same name.
@@ -433,6 +469,56 @@ class Sources:
     def root_handle(self, wnd: Ref) -> Ref | None:
         handles = [ref for ref in self.child_nodes(wnd, window=False) if self.node_type(ref) in ITEM_HANDLE_TYPES]
         return handles[0] if len(handles) == 1 else None
+
+    def registered_pages(self, obj: Ref) -> list[tuple[Ref, Ref]]:
+        if self.node_type(obj) != "WndPageSet":
+            return []
+        ini = self.ini(obj.ini)
+        cfg = ini.sections[obj.node]
+        try:
+            count = int(cfg.get("PageCount", "0"))
+        except ValueError:
+            return []
+
+        def loaded_window(name):
+            props = ini.sections[name]
+            try:
+                return props.get("._WndType", "").startswith("Wnd") and int(props.get("UnLoad", "0")) == 0
+            except ValueError:
+                return False
+
+        if count <= 0 or not loaded_window(obj.node):
+            return []
+        # BuildPageRelation registers direct WndPage children using the first
+        # matching Page_N entry and searches the PageSet's subtree for its tab.
+        page_indexes = {}
+        for key, name in cfg.items():
+            if re.fullmatch(r"Page_(0|[1-9][0-9]{0,9})", key):
+                index = int(key[5:])
+                if index < count:
+                    page_indexes[name] = min(index, page_indexes.get(name, index))
+        tab_names = {cfg.get(f"CheckBox_{index}", "").casefold() for index in page_indexes.values()} - {""}
+        if not tab_names:
+            return []
+        tabs = defaultdict(list)
+        for name in ini.sections:
+            if name.casefold() not in tab_names:
+                continue
+            chain = ini.chain(name)
+            if obj.node in chain[:-1]:
+                suffix = chain[chain.index(obj.node) + 1:]
+                if all(loaded_window(part) for part in suffix):
+                    tabs[name.casefold()].append(Ref(obj.ini, name, obj.host_ini,
+                                                    "/".join([obj.runtime_path, *suffix])))
+        pairs = []
+        for name in ini.children.get(obj.node, ()):
+            index = page_indexes.get(name)
+            if index is None or ini.sections[name].get("._WndType") != "WndPage" or not loaded_window(name):
+                continue
+            candidates = tabs[cfg.get(f"CheckBox_{index}", "").casefold()]
+            if len(candidates) == 1 and self.node_type(candidates[0]) == "WndCheckBox":
+                pairs.append((Ref(obj.ini, name, obj.host_ini, f"{obj.runtime_path}/{name}"), candidates[0]))
+        return pairs
 
     def _tree_path(self, obj: Ref, path: str, *, window: bool, get_parent=None, allow_parent=True) -> Ref | None:
         get_parent = get_parent or self.parent

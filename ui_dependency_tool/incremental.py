@@ -160,7 +160,7 @@ def merge_scans(previous, current):
                 if warning["code"] != "script_directory_missing"
                 and not refreshed(warning["path"]) and warning not in current["warnings"]]
     ordered = sorted(records.values(), key=lambda r: (path_key(r["file"]), r["line"], r["id"]))
-    identity = [current["ui_root"], entry_inputs, analyzed_lua,
+    identity = [current.get("tool_version"), current["ui_root"], entry_inputs, analyzed_lua,
                 [(row["id"], row["status"], row["input_hashes"]) for row in ordered],
                 [(entry["path"], entry["sha256"]) for entry in current["files"]]]
     scan_id = digest(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8"))
