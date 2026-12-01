@@ -63,6 +63,80 @@ end
                    for item in relation["evidence"])
 
 
+def test_item_callback_analyzes_named_sender_after_long_uncertain_branch(tmp_path):
+    default = tmp_path / "client/ui/Config/Default"
+    default.mkdir(parents=True)
+    ini = """[Panel]
+._WndType=WndFrame
+._Parent=Normal
+[Tabs]
+._WndType=WndPageSet
+._Parent=Panel
+[Page]
+._WndType=WndPage
+._Parent=Tabs
+[PageRoot]
+._WndType=Handle
+._Parent=Page
+[Status]
+._WndType=Handle
+._Parent=PageRoot
+[Click]
+._WndType=Image
+._Parent=Status
+EventID=272
+[HoverOnly]
+._WndType=Image
+._Parent=Status
+EventID=256
+[Template]
+._WndType=Handle
+"""
+    options = ", ".join(f'"Option{index}"' for index in range(32))
+    # The bounded loop and repeated calls evaluate over 32,000 arguments.
+    refresh_calls = "        refreshOptions()\n" * 64
+    lua = f"""local function refreshOptions()
+    for index = 1, 16 do
+        RefreshRows(index, {options})
+    end
+end
+local function attach(frame)
+    local tabs = frame:Lookup("Tabs")
+    tabs:ActivePage("Page")
+    local page = tabs:Lookup("Page")
+    local status = page:Lookup("", "Status")
+    status:AppendItemFromIni("Panel.ini", "Template")
+end
+Panel = {{}}
+function Panel.OnItemLButtonClick()
+    local name = this:GetName()
+    if IsRefreshingOptions() then
+{refresh_calls}    elseif name == "Click" then
+        attach(this:GetRoot())
+    elseif name == "HoverOnly" then
+        local status = this:GetRoot():Lookup("Tabs/Page", "Status")
+        status:AppendItemFromIni("Panel.ini", "Template", "Unexpected")
+    end
+end
+"""
+    panel = default / "Panel.ini"
+    panel.write_text(ini, encoding="utf-8")
+    (default / "Panel.lua").write_text(lua, encoding="utf-8")
+
+    report, _ = scan(panel)
+    attached, hover_only = report["records"]
+    assert attached["status"] == "resolved"
+    assert hover_only["status"] == "unresolved"
+    relation, = attached["relations"]
+    assert relation["host_path"] == "Panel/Tabs/Page/PageRoot/Status"
+    assert relation["target_node"] == "Template"
+    ini_lines = {item["line"] for item in relation["evidence"] if item["file"].endswith("/Panel.ini")}
+    assert ini.splitlines().index("EventID=272") + 1 in ini_lines
+    assert ini.splitlines().index("EventID=256") + 1 not in ini_lines
+    call_line = lua.splitlines().index("        attach(this:GetRoot())") + 1
+    assert {"file": attached["file"], "line": call_line} in relation["evidence"]
+
+
 def test_native_sender_overrides_control_fallback_to_the_frame_handler(tmp_path):
     default = tmp_path / "client/ui/Config/Default"
     default.mkdir(parents=True)

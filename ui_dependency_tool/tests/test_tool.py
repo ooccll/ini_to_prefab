@@ -8,7 +8,7 @@ import pytest
 
 from ui_dependency_tool.manifest import build_manifest
 from ui_dependency_tool.report import dynamic_load_groups, export_tasks, merge_ai, save_report, sources_for, task_payload
-from ui_dependency_tool.scanner import scan
+from ui_dependency_tool.scanner import Analyzer, scan
 
 
 @pytest.fixture
@@ -387,6 +387,26 @@ def test_ai_read_boundary_and_cancel(client):
     report, sources = scan(client)
     with pytest.raises(ValueError): sources.read("../secret.txt")
     with pytest.raises(InterruptedError): scan(client, cancelled=lambda: True)
+
+
+def test_cancel_during_lua_analysis_aborts_scan(client, monkeypatch):
+    script(client, '''local list = Station.Lookup("Normal/A"):Lookup("Wnd", "")
+list:AppendItemFromIni("A.ini", "Mod")
+list:AppendItemFromIni("A.ini", "Other")
+''')
+    cancelled = False
+    load_call = Analyzer.load_call
+
+    def cancel_after_load(analyzer, *args, **kwargs):
+        nonlocal cancelled
+        assert not cancelled
+        result = load_call(analyzer, *args, **kwargs)
+        cancelled = True
+        return result
+
+    monkeypatch.setattr(Analyzer, "load_call", cancel_after_load)
+    with pytest.raises(InterruptedError, match="扫描已取消"):
+        scan(client, cancelled=lambda: cancelled)
 
 
 def test_closure_live_binding_and_later_local_shadow(client):

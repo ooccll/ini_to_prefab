@@ -1,4 +1,4 @@
-"""Bounded Lua syntax analysis. Unknown values never become guessed node identities."""
+"""Static Lua syntax analysis. Unknown values never become guessed node identities."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -44,8 +44,6 @@ ITEM_EVENTS = {
 }
 MAX_EVENT_SENDERS = 16
 CALLBACK_EVENTS = FRAME_EVENTS | WINDOW_EVENTS.keys() | ITEM_EVENTS.keys() | {"OnEvent"}
-MAX_FILE_STEPS = 480000
-MAX_ENTRY_STEPS = 32000
 MAX_CALL_DEPTH = 12
 UNKNOWN = None
 NIL = object()
@@ -214,8 +212,9 @@ def truth(value):
 
 
 class Analyzer:
-    def __init__(self, sources: Sources, path: str, parser: Parser):
+    def __init__(self, sources: Sources, path: str, parser: Parser, cancelled):
         self.sources, self.path = sources, path
+        self.cancelled = cancelled
         self.text = sources.read(path, check_hash=True)
         self.original_source = self.text.encode("utf-8")
         self.tree = parse_lua(parser, self.original_source)
@@ -223,9 +222,6 @@ class Analyzer:
         self.load_functions: set[int] = set()
         self.variants: dict[int, list[dict]] = {}
         self.stack: list[int] = []
-        self.steps = 0
-        self.step_limit = MAX_FILE_STEPS
-        self.analysis_limited = False
         self.function_locals = {}
         self.captured_names = {}
         self.block_locals = {}
@@ -346,10 +342,6 @@ class Analyzer:
 
     def value(self, node, env):
         if node is None:
-            return UNKNOWN
-        self.steps += 1
-        if self.steps > self.step_limit:
-            self.analysis_limited = True
             return UNKNOWN
         kind = node.type
         if kind == "nil":
@@ -692,16 +684,14 @@ class Analyzer:
 
     def invoke(self, fn: Function, args: list, *, event_this=None, call_line=None):
         token = fn.node.start_byte
-        if token in self.stack or len(self.stack) >= MAX_CALL_DEPTH or self.steps > self.step_limit:
+        if token in self.stack or len(self.stack) >= MAX_CALL_DEPTH:
             return UNKNOWN
         self.stack.append(token)
         if token not in self.function_locals:
             self.function_locals[token] = self.local_names(fn.node)
         self.locals.append(self.function_locals[token])
-        previous_limit = self.step_limit
         outer_page_selections = self.page_selections
         if len(self.stack) == 1:
-            self.step_limit = min(self.steps + MAX_ENTRY_STEPS, MAX_FILE_STEPS)
             self.page_selections = {}
         old_name, self.function_name = self.function_name, fn.name
         env = {name: self.branch_bindings.get(binding, binding) for name, binding in fn.closure.items()}
@@ -757,7 +747,6 @@ class Analyzer:
             return self.join_values([*returned, NIL] if falls_through else returned, keep_alternatives=True)
         finally:
             self.stack.pop()
-            self.step_limit = previous_limit
             self.page_selections = outer_page_selections
             self.locals.pop()
             self.captured_bindings.pop()
@@ -796,10 +785,9 @@ class Analyzer:
         statements = node.named_children
         returns = []
         for position in range(first, len(statements)):
+            if self.cancelled():
+                raise InterruptedError("扫描已取消")
             statement = statements[position]
-            if self.steps > self.step_limit:
-                self.analysis_limited = True
-                return False, [UNKNOWN]
             kind = statement.type
             if kind == "variable_declaration":
                 assignment = next((c for c in statement.named_children if c.type == "assignment_statement"), None)
@@ -1101,7 +1089,6 @@ class Analyzer:
         previous, self.loop_multiplicity = self.loop_multiplicity, self.loop_multiplicity * len(rows)
         try:
             for row in rows:
-                self.steps += 1
                 if not sequential or branch is None:
                     memo = {}
                     branch = self.clone(env, memo)
@@ -1825,9 +1812,6 @@ class Analyzer:
                                               "candidates": len(senders), "analyzed": min(len(matched), MAX_EVENT_SENDERS)})
                 senders = matched[:MAX_EVENT_SENDERS]
             for sender, line in senders:
-                if self.steps >= MAX_FILE_STEPS:
-                    self.analysis_limited = True
-                    return
                 if sender in self.moved or sender in self.renamed:
                     continue
                 sender_evidence = [*evidence, {"file": sender.ini, "line": line},
@@ -2145,18 +2129,11 @@ class Analyzer:
         # Different INIs can be opened with the same script-table name. Their
         # initialized fields and lexical frame variables must never be merged.
         groups = [[entry] for entry in entries] if len(entries) > 1 else [entries]
-        discovery_steps = self.steps
-        total_steps = discovery_steps
         for group in groups:
-            # Each proven frame definition gets its own bounded analysis;
-            # one expensive layout must not starve the other alias variants.
-            self.steps = 0
             restore_initial()
             self.frame_registrations = list(registrations[0])
             self.global_registrations = list(registrations[1])
             self.analyze_context(initial, group)
-            total_steps += self.steps
-        self.steps = total_steps
         for offset, record in self.records.items():
             variants = self.variants.get(offset, [])
             proven = [v for v in variants if not v["reasons"]]
@@ -2167,8 +2144,6 @@ class Analyzer:
             if self.tree.root_node.has_error:
                 record["status"] = "unresolved"
                 record["reasons"].append("lua_parse_error")
-            if self.analysis_limited:
-                record["analysis_limit_reached"] = True
             yield record
 
 
@@ -2318,13 +2293,13 @@ def scan(path, progress=lambda _: None, cancelled=lambda: False):
             progress(f"分析 Lua {i + 1}/{len(sources.lua_files)}：{Path(path).name}")
         analyzer = None
         try:
-            analyzer = Analyzer(sources, path, parser)
+            analyzer = Analyzer(sources, path, parser, cancelled)
             if analyzer.records:
                 records.extend(analyzer.analyze())
             if analyzer.tree.root_node.has_error:
                 sources.warnings.append({"code": "lua_parse_error", "path": path})
-            if analyzer.analysis_limited:
-                sources.warnings.append({"code": "analysis_limit_reached", "path": path})
+        except InterruptedError:
+            raise
         except (OSError, UnicodeError, ValueError, RecursionError) as exc:
             sources.warnings.append({"code": "lua_analysis_failed", "path": path, "message": str(exc)})
             if analyzer:
