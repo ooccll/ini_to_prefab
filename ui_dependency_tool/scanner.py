@@ -192,8 +192,15 @@ class Analyzer:
                 return self.fields.get((obj, key)) or self.sources.exported(obj, key)
             return UNKNOWN
         if kind == "binary_expression":
-            left, right = self.value(field(node, "left"), env), self.value(field(node, "right"), env)
             op = txt(field(node, "operator"))
+            left = self.value(field(node, "left"), env)
+            if op in ("and", "or"):
+                left_truth = truth(left)
+                if left_truth is not UNKNOWN and left_truth != (op == "and"):
+                    return left
+                right = self.value(field(node, "right"), env)
+                return right if left_truth is not UNKNOWN else UNKNOWN
+            right = self.value(field(node, "right"), env)
             if op in ("==", "~=") and type(left) in (str, bool) and type(right) is type(left):
                 return (left == right) if op == "==" else (left != right)
             if op == ".." and type(left) in (str, int, float) and type(right) in (str, int, float):
@@ -448,9 +455,12 @@ class Analyzer:
         if isinstance(fn, Function):
             return self.invoke(fn, ([receiver] if name.type == "method_index_expression" else []) + args,
                                call_line=node.start_point.row + 1)
-        if txt(name) == "Station.Lookup" and "Station" not in env and "Station" not in self.globals:
+        callee = txt(name)
+        if callee == "Station.Lookup" and "Station" not in env and "Station" not in self.globals:
             return self.sources.station_lookup(args)
-        if txt(name) == "ExecuteWithThis" and "ExecuteWithThis" not in env and "ExecuteWithThis" not in self.globals:
+        if callee == "IsMobileStreamingEnable" and not args and callee not in env and callee not in self.globals:
+            return False  # The default client scan uses the non-streaming profile.
+        if callee == "ExecuteWithThis" and callee not in env and callee not in self.globals:
             self.execute_with_this(node, args)
         return UNKNOWN
 
@@ -710,6 +720,7 @@ def scan(path, progress=lambda _: None, cancelled=lambda: False):
     report['analyzed_lua'] = sources.lua_files
     report['lua_dependencies'] = sources.lua_dependencies
     report['limits'].append('Lua 检测范围由 INI 对应脚本及字面量脚本依赖决定；其他公共模块由 AI 按需读取')
+    report['limits'].append('默认客户端静态分析按移动串流关闭处理，IsMobileStreamingEnable() 取 false')
     report['scope'] = [str(sources.selected_ini or sources.selected_directory or sources.default),
                        *[str(sources.client / p) for p in sources.lua_files]]
     if sources.selected_ini or sources.selected_directory:
@@ -721,7 +732,7 @@ def scan(path, progress=lambda _: None, cancelled=lambda: False):
         report['warnings'] = [w for w in report['warnings'] if w not in report['index_warnings']]
     else:
         report['analyzed_ini'] = report['entry_ini']
-    identity = ['ini-entry', report['scan_mode'], str(report['selected_ini'] or report['selected_directory']),
+    identity = ['ini-entry-desktop', report['scan_mode'], str(report['selected_ini'] or report['selected_directory']),
                 *[f["path"] + ":" + f["sha256"] for f in report["files"]]]
     report["scan_id"] = digest("\n".join(identity).encode())
     report["summary"] = summary(report)

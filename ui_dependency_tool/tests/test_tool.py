@@ -95,6 +95,26 @@ node:AppendTreeLeafFromIni("ui/Config/Default/A.ini", "Leaf")
     assert record["relations"][0]["host_path"] == "A/Tree"
 
 
+def test_default_desktop_streaming_condition_selects_ini_and_respects_shadowing(client):
+    (client / "B.ini").write_text("[Mod]\n._WndType=Handle\n", encoding="gbk")
+    script(client, '''local list = Station.Lookup("Normal/A/Wnd", "")
+local ini = IsMobileStreamingEnable() and "B.ini" or "A.ini"
+list:AppendItemFromIni(ini, "Mod")
+local function IsMobileStreamingEnable() return true end
+local overridden = IsMobileStreamingEnable() and "B.ini" or "A.ini"
+list:AppendItemFromIni(overridden, "Mod")
+local unknown = OtherRuntimeSwitch() and "B.ini" or "A.ini"
+list:AppendItemFromIni(unknown, "Mod")
+''')
+    report, _ = scan(client)
+    desktop, shadowed, unknown = report["records"]
+    assert desktop["status"] == shadowed["status"] == "resolved"
+    assert desktop["relations"][0]["target_ini"] == "ui/Config/Default/A.ini"
+    assert shadowed["relations"][0]["target_ini"] == "ui/Config/Default/B.ini"
+    assert unknown["reasons"] == ["ini_expression_unresolved"]
+    assert any("IsMobileStreamingEnable() 取 false" in limit for limit in report["limits"])
+
+
 def test_cached_template_and_anonymous_calls(client):
     script(client, '''module("A", ExportExternalLib)
 local INI='ui/Config/Default/A.ini'

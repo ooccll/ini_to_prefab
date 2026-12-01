@@ -68,6 +68,7 @@ AI 输出校验扫描 ID、任务 ID、INI／分节存在性、证据文件、�
 - 直接加载：`AppendItemFromIni`、`InsertItemFromIni`、`AppendContentFromIni`、`AppendSubModuleFromIni`、`AppendTreeLeafFromIni`。
 - 模板缓存：`CreateItemData` 来源和 `AppendItemFromData`；缓存入口单独归类，不当作最终实例挂载。
 - 追踪常量、字符串拼接、别名、直接表字段、`Station.Lookup`、`Lookup`、`ExportToLua` 及有证据的父节点／根节点。窗口路径与 Item 路径分别解析。双参数查找从指定窗口的根 Handle 查找 Item，完整挂载路径会包含该根 Handle。
+- 默认客户端静态扫描按移动串流关闭处理。直接调用全局 `IsMobileStreamingEnable()` 时取 `false`，因此可以沿 Lua 的 `and`／`or` 短路规则选出普通客户端分支。分析报告会记录这个假设。
 - 对同文件可定位函数做有限调用上下文分析。通过明确的 `module` 和 `OnFrameCreate` 绑定生命周期根，通过可确定节点与函数的 `ExecuteWithThis` 绑定回调对象。`GetRoot` 沿可确定的父链返回所属的 `WndFrame`。条件路径有分歧时记录仍未确定的调用上下文。
 - 模板分节与实例名分别保存；动态改名保留原表达式。动态节点保留模板来源和宿主路径，遇到 `ChangeRelation` 换父节点则转为待复核。
 
