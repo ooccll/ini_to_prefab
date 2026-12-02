@@ -114,10 +114,60 @@ def test_rich_run_keeps_escaping_newlines_and_only_verified_font_styles():
     label = {'_spacingX': 0, '_N$file': {'__uuid__': 'font'}}
     styles = {'5': {'stroke': 0, 'shadow': 0, 'uuid': 'font', 'color': [255, 0, 0], 'size': 17}}
     raw = r'<text>text="A & <KEY Use>\n\"B\""font=5</text>'
-    assert preview_runs(raw, label, {}, styles) == '<color=#ff0000><size=17>A &amp; [Use]<br/>"B"</size></color>'
+    assert preview_runs(raw, label, {}, styles) == (
+        '<color=#ff0000><size=17>A &amp; [Use]<br/>"B"</size></color>', 'A & [Use]\n"B"')
     for invalid in (raw.replace('font=5', 'font=9'), raw.replace('font=5', 'image=5'), raw + '<img/>'):
         with pytest.raises(ValueError):
             preview_runs(invalid, label, {}, styles)
+
+
+@pytest.mark.parametrize('constraint', ['parent_layout', 'incoming_anchor', 'child', 'width_anchor', 'auto_tip'])
+def test_rich_text_keeps_static_box_for_source_constraints(constraint):
+    from test_hd_button_fonts import NORMAL
+
+    source = {'Width': '72', 'Height': '20', 'MultiLine': '1', 'ShowAll': '1'}
+    caption = {'._WndType': 'Text', '._Parent': 'Root', '$Text': 'Caption'}
+    sections = {'Caption': caption}
+    if constraint == 'parent_layout':
+        sections['Flow'] = {'._WndType': 'Handle', '._Parent': 'Root', 'Width': '100', 'Height': '80',
+                            'HandleType': '3'}
+        caption['._Parent'] = 'Flow'
+    elif constraint == 'incoming_anchor':
+        sections['Panel'] = {'._WndType': 'WndWindow', '._Parent': 'Root', 'Width': '100', 'Height': '80'}
+        sections['Items'] = {'._WndType': 'Handle', '._Parent': 'Panel', 'Width': '100', 'Height': '80'}
+        caption['._Parent'] = 'Items'
+        sections['Follower'] = {'._WndType': 'WndWindow', '._Parent': 'Root', 'Width': '18', 'Height': '20',
+                                'AnchorDst': 'Panel,Caption', 'AnchorArgs': 'TOPLEFT,TOPRIGHT,0,0'}
+    elif constraint == 'child':
+        sections['Icon'] = {'._WndType': 'Image', '._Parent': 'Caption', 'Width': '12', 'Height': '12'}
+    elif constraint == 'width_anchor':
+        sections['Target'] = {'._WndType': 'WndWindow', '._Parent': 'Root', 'Width': '72', 'Height': '20'}
+        source.update(StretchAnchorDst='Target', StretchAnchorArgs='true,0,false,0')
+    elif constraint == 'auto_tip':
+        source['AutoTip'] = '1'
+    caption.update(source)
+    raw = '<text>text="Rich caption"</text>'
+    table = 'Scheme/Case/string.txt'
+    assets = {'hdCapabilities': {'localization': True, 'richLocalization': True, 'widgetSizeAnchor': True,
+                                'labelResizeHeight': True, 'labelOverflow': True},
+              'localization': {'clientRoot': '.', 'tables': {table: {'entries': {'Caption': {'value': raw}}}}}}
+
+    builder, objects, report = build(sections, visual_assets=assets, font_uuid=NORMAL, strings={'Caption': raw})
+
+    node = objects[builder.node_ids['Caption']]
+    assert (node['_contentSize']['width'], node['_contentSize']['height']) == (72, 20)
+    components = {objects[ref['__id__']]['__type__']: objects[ref['__id__']] for ref in node['_components']}
+    label = components['cc.Label']
+    assert 'cc.RichText' not in components and 'cc.Localization' not in components
+    assert label['_N$overflow'] == 1 and label['_enableWrapText']
+    assert label['_string'] == 'Rich caption'
+    bindings = builder.visual_bindings['Caption']
+    assert not bindings['localization']['mapped'] and bindings['localization']['sourceValue'] == raw
+    size = bindings['richTextSize']
+    assert not size['mapped'] and size['reason']
+    warning, = (w for w in report['warnings'] if w['code'] == 'hd_rich_text_size_static')
+    assert warning['node'] == 'Caption' and warning['reason'] == size['reason']
+    assert all(warning['source'][key] == value for key, value in source.items())
 
 
 DX = DEFAULT_ASSETS_ROOT.parent
@@ -248,6 +298,14 @@ def test_auto_package_round_trips_new_dx_fields(tmp_path, monkeypatch):
                 'Art': {'._WndType': 'Handle', '._Parent': 'Dialog', 'Width': '90', 'Height': '70'},
                 'Message': {'._WndType': 'Text', '._Parent': 'Art', '$Text': 'STR_TONG_WAR_TIP', 'RichText': '1',
                             'Width': '100', 'Height': '44', 'FontScheme': '0', 'EventID': '1'}}
+    rich_caption = dict(sections['Message'], Width='72', Height='20', MultiLine='1', EventID='0')
+    sections.update({
+        'NaturalRich': dict(rich_caption, AutoSize='1'),
+        'DefaultNaturalRich': {key: value for key, value in rich_caption.items() if key not in ('Width', 'Height')},
+        'FixedWidthRich': dict(rich_caption, ShowAll='1'),
+        'FixedWidthAutoHeightRich': dict(rich_caption, Height='0', ShowAll='0'),
+        'FixedBoxRich': dict(rich_caption, ShowAll='0'),
+    })
     for name, extra in [('LabelTips', {'AutoTip': '1'}),
                         ('WrappedLabel', {'MultiLine': '1'}),
                         ('VerticalLabel', {'Vertical': '1', 'VertLtoR': '1', 'MultiLine': '1'})]:
@@ -282,6 +340,24 @@ def test_auto_package_round_trips_new_dx_fields(tmp_path, monkeypatch):
     assert states['checkedNormalFontSchemeId'] == 4 and states['labelTarget'].endswith('Caption')
     assert nodes['Message__text']['textRef']['key'] == 'STR_TONG_WAR_TIP'
     assert nodes['Message__text']['text'] == '<font>帮会正在开战中</font>'
+    for name, width in [('NaturalRich', 0), ('DefaultNaturalRich', 0), ('FixedWidthRich', 72),
+                        ('FixedWidthAutoHeightRich', 72)]:
+        assert exported[name]['object_type'] == 'RichText'
+        assert nodes[name].get('maxWidth', 0) == width
+        assert nodes[name]['textRef'] == nodes['Message__text']['textRef']
+        binding = result.report['visualBindings'][name]['richTextSize']
+        assert binding['mapped'] and binding['maxWidth'] == width
+    clipped = nodes['FixedBoxRich']
+    assert exported['FixedBoxRich']['object_type'] == 'Label'
+    assert clipped['overflowType'] == 'Clamp' and clipped['enableWrap']
+    assert clipped['node']['contentSize'] == {'w': 72, 'h': 20}
+    assert clipped['labelText'] == '帮会正在开战中'
+    assert 'textRef' not in clipped
+    warning, = (w for w in result.report['warnings'] if w['code'] == 'hd_rich_text_size_static'
+                and w['node'] == 'FixedBoxRich')
+    assert warning['reason'] and not warning['mapped']
+    assert {key: warning['source'][key] for key in ('Width', 'Height', 'MultiLine', 'ShowAll')} == {
+        'Width': '72', 'Height': '20', 'MultiLine': '1', 'ShowAll': '0'}
     assert nodes['LabelTips']['autoTip'] and nodes['LabelTips']['overflowType'] == 'Clamp'
     assert nodes['WrappedLabel']['enableWrap'] and nodes['WrappedLabel']['overflowType'] == 'ResizeHeight'
     assert nodes['VerticalLabel']['writingMode'] == 'Vertical' and nodes['VerticalLabel']['columnDirection'] == 'LeftToRight'

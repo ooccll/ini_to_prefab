@@ -1134,10 +1134,8 @@ class PrefabBuilder:
                 if (not self.visual_assets.get('hdCapabilities', {}).get('richLocalization') or
                         not _literal_text_flag(cfg.get('RichText', '1'))):
                     raise ValueError('源富文本开关关闭或目标未支持 RichText 词条')
-                from .hd_rich_text import preview_runs, rich_component
-                preview = preview_runs(raw, label, metadata, self.visual_assets.get('targetFontSchemes', {}).get('schemes', {}))
-                width = self.objects[node_id]['_contentSize']['width'] if metadata.get('multiLine', _bool(cfg.get('MultiLine'))) else 0
-                rich = rich_component(label, preview, width)
+                from .hd_rich_text import localized_rich_text
+                rich, reason = localized_rich_text(self, name, cfg, label, metadata, raw)
             except ValueError as exc:
                 reason = str(exc)
         elif not reason and entry.get('value') != text:
@@ -1302,7 +1300,9 @@ class PrefabBuilder:
                 fields = [k for k in ('CheckAndEnable', 'UnCheckAndEnable', 'CheckAndDisable',
                           'UnCheckAndDisable', 'Checking', 'UnChecking') if k in cfg]
             elif typ == 'Text':
-                if self.layout_facts and self._layout_resize(cfg) and cfg.get('._Parent') not in self.flex_row_grids:
+                rich_size = self.visual_bindings.get(name, {}).get('richTextSize', {})
+                if (self.layout_facts and self._layout_resize(cfg) and
+                        cfg.get('._Parent') not in self.flex_row_grids and not rich_size.get('mapped')):
                     fields.append('AutoSize')
             elif typ == 'WndNewScrollBar' and not self.visual_bindings.get(name, {}).get('nativeScrollbar', {}).get('interactionMapped'):
                 fields = ['scrollbar interaction']
@@ -1678,6 +1678,10 @@ class PrefabBuilder:
                         "scroll": name, "layout": layout, "reason": "Explicit scroll layout replaces source Layout"})
 
     def build(self) -> list[dict[str, Any]]:
+        from .hd_label_layout import bind_label_overflow, bind_label_writing_modes, text_anchor_targets
+        caps = self.visual_assets.get('hdCapabilities', {})
+        text_layout_caps = ('labelVertical', 'labelResizeHeight', 'richLocalization')
+        self.text_anchor_targets = text_anchor_targets(self) if any(caps.get(key) for key in text_layout_caps) else set()
         root = self.root_name
         root_id = self._node(root, None, None)
         self.objects[0]["data"] = {"__id__": root_id}
@@ -1731,7 +1735,6 @@ class PrefabBuilder:
         if self.script_scrolls:
             from .script_scroll_graph import apply_script_scrolls
             apply_script_scrolls(self, self.script_scrolls)
-        from .hd_label_layout import bind_label_overflow, bind_label_writing_modes
         bind_label_overflow(self)
         bind_label_writing_modes(self)
         self._report_native_limits()

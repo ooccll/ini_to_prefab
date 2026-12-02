@@ -85,9 +85,21 @@ INI 的图片选项「通用透明度」对应 `Image.CommonAlpha`，默认关�
 
 固定边长的 `ShowAll=1`、`MultiLine=1` 文字保留源换行限制。横排固定宽度、自动增高，竖排固定高度、自动扩宽。生成保留原初始矩形。父级 Layout、锚点或子节点依赖原文字框时，横排沿用先前的转换结果，竖排用 `Clamp` 保留原框和换列。竖排裁剪使用 DX 的字形度量和标点规则，负间距使用 DX 支持的零值。边界条件与无法等价的源设置写入 `visualBindings.<文字>.labelWritingMode` 和 `hd_label_writing_mode_partial`。
 
+### 3.8 RichText 尺寸模式
+
+DX r6763 和 r6770 的 RichText 面板沿用 `cc.RichText._N$maxWidth`，游戏导出器读取同一字段。转换器按源排版为已核验的富文本词条选择尺寸模式，兼容已有该字段的 DX 导出器。
+
+| 源文字 | DX 尺寸模式 |
+|---|---|
+| 横排文字启用 `AutoSize`，省略宽高和 `AutoSize` 而沿用旧端默认自动大小，或单行文字可自然显示 | `NONE`，写 `maxWidth=0`。保留富文本的显式换行。 |
+| 横排多行、源宽有效，且源高小于一像素而触发自动增高，或 `ShowAll=1` 且原框无尺寸依赖 | `RESIZE_HEIGHT`，使用转换时源矩形的宽度。 |
+| 固定框裁剪、省略号、Tips 全显、`MlAutoAdj`，或父级布局、子节点和锚点依赖原文字框 | 保留原矩形。已核验的文案降为静态 Label，正宽高使用 `Clamp` 并保留多行换行开关。 |
+
+`visualBindings.<文字>.richTextSize` 记录尺寸模式和原始属性，`hd_rich_text_size_static` 给出静态回退原因。回退时原始词条路径、键和富文本内容保留在 `visualBindings.<文字>.localization`。普通 Label 和 VK 沿用各自的转换规则。见[富文本尺寸判定](../ini_to_prefab/hd_rich_text.py)与[DX 导出回归](../tests/test_dx_integration.py)。
+
 ## 4. 多语言扩展与现有映射回归
 
-**富文本与五表限制。** [词条解析](../ini_to_prefab/hd_localization.py)处理公共表、根节点私表以及目标 TXT 优先、KBT 后备的规则。普通文字绑定到实际显示的 Label；启用富文本且词条包含可验证的 `<text>…</text>` 分段时，生成 `cc.RichText + cc.Localization`。支持分段文字、换行、引号、`<KEY …>` 和可用同一 TTF 表达的字号与颜色。分段含未知属性、不匹配的字体、描边或阴影时保留静态文字并告警。输入框和占位文字沿用静态文案。见[富文本映射](../ini_to_prefab/hd_rich_text.py)。
+**富文本与五表限制。** [词条解析](../ini_to_prefab/hd_localization.py)处理公共表、根节点私表以及目标 TXT 优先、KBT 后备的规则。普通文字绑定到实际显示的 Label。启用富文本、词条的 `<text>…</text>` 分段可验证且尺寸模式可映射时，生成 `cc.RichText + cc.Localization`。支持分段文字、换行、引号、`<KEY …>` 和可用同一 TTF 表达的字号与颜色。分段含未知属性、不匹配的字体、描边或阴影时保留静态文字并告警。输入框和占位文字沿用静态文案。见[富文本映射](../ini_to_prefab/hd_rich_text.py)。
 
 在**最终单个预制**上，按 DX `ConvertFireToJson.js` 统计启用的 Label/RichText 词条及 Button/Toggle 提示所引用的不同表，同一张表只计一次。使用五张表可通过校验；第六张会在生成或发布前停止，并列出表名及其引用节点。制作人员可据此合并表或将相应源文案改为字面文本。
 

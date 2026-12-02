@@ -63,6 +63,8 @@ def bind_label_overflow(builder):
     for name, cfg in builder.sections.items():
         if cfg.get('._WndType') != 'Text':
             continue
+        if builder.visual_bindings.get(name, {}).get('richTextSize', {}).get('mapped') is False:
+            continue  # The static fallback already records the source overflow settings.
         auto_etc = _literal_text_flag(cfg.get('AutoEtc'))
         auto_tip = _literal_text_flag(cfg.get('AutoTip'))
         if not (auto_etc or auto_tip):
@@ -105,7 +107,7 @@ def bind_label_overflow(builder):
         builder.report['warnings'].append({'code': 'hd_label_overflow_static', 'node': name, **binding})
 
 
-def _anchor_targets(builder):
+def text_anchor_targets(builder):
     targets = {spec.target for spec in builder.size_anchors.values()}
     for name, cfg in builder.sections.items():
         for field in ('AnchorDst', 'StretchAnchorDst'):
@@ -117,7 +119,7 @@ def _anchor_targets(builder):
     return targets
 
 
-def _resize_conflict(builder, name, cfg, label, axes, anchor_targets):
+def text_resize_conflict(builder, name, cfg, label, axes):
     owner_id = label['node']['__id__']
     # An interaction Text already has a separate display child. Its alignment
     # Widget positions it within the source interaction rectangle without resizing it.
@@ -125,7 +127,7 @@ def _resize_conflict(builder, name, cfg, label, axes, anchor_targets):
         return '交互文字的换行尺寸跟随源约束，无法保留固定轴' if (
             cfg.get('StretchAnchorDst') or cfg.get('StretchAnchorArgs')) else None
     owner = builder.objects[owner_id]
-    if not owner['_parent'] or owner['_children'] or name in anchor_targets:
+    if not owner['_parent'] or owner['_children'] or name in builder.text_anchor_targets:
         return '源文字框承载根位置、子节点或其它节点的锚点'
     if cfg.get('AnchorDst') or cfg.get('AnchorArgs'):
         return '源文字显式指定了定位锚点'
@@ -146,15 +148,15 @@ def _resize_conflict(builder, name, cfg, label, axes, anchor_targets):
     return None
 
 
-def _full_text_mode(builder, name, cfg, label, vertical, multiline, targets):
+def _full_text_mode(builder, name, cfg, label, vertical, multiline):
     if _literal_text_flag(cfg.get('AutoSize')):
         # KGUI removes the wrapping limit while measuring explicit AutoSize.
         if label['_N$overflow'] == NONE:
             return NONE, None
-        conflict = _resize_conflict(builder, name, cfg, label, (0, 1), targets)
+        conflict = text_resize_conflict(builder, name, cfg, label, (0, 1))
         return (None, conflict) if conflict else (NONE, None)
     if not multiline:
-        conflict = _resize_conflict(builder, name, cfg, label, (0, 1), targets)
+        conflict = text_resize_conflict(builder, name, cfg, label, (0, 1))
         return (None, conflict) if conflict else (NONE, None)
     axis = 0 if vertical else 1
     key = 'Height' if vertical else 'Width'
@@ -164,17 +166,18 @@ def _full_text_mode(builder, name, cfg, label, vertical, multiline, targets):
         return None, '缺少按行或列换行所需的固定边长'
     if _literal_text_flag(cfg.get('MlAutoAdj')):
         return None, '旧端按内容额外调整换行边长'
-    conflict = _resize_conflict(builder, name, cfg, label, (axis,), targets)
+    conflict = text_resize_conflict(builder, name, cfg, label, (axis,))
     return (None, conflict) if conflict else (RESIZE_WIDTH if vertical else RESIZE_HEIGHT, None)
 
 
 def bind_label_writing_modes(builder):
     caps = builder.visual_assets.get('hdCapabilities', {})
     facts = (builder.visual_facts or {}).get('nodes', {})
-    targets = _anchor_targets(builder) if caps.get('labelVertical') or caps.get('labelResizeHeight') else set()
     for name, cfg in builder.sections.items():
         if cfg.get('._WndType') != 'Text':
             continue
+        if builder.visual_bindings.get(name, {}).get('richTextSize', {}).get('mapped') is False:
+            continue  # Preserve the static RichText fallback box.
         metadata = facts.get(name, {}).get('text', {})
         vertical = source_vertical(builder, cfg, metadata)
         multiline = bool(metadata.get('multiLine', _literal_text_flag(cfg.get('MultiLine'))))
@@ -204,7 +207,7 @@ def bind_label_writing_modes(builder):
             reason = '已有滚动布局接管了文字的换行与尺寸'
         else:
             autosize = vertical and _literal_text_flag(cfg.get('AutoSize'))
-            mode, reason = (_full_text_mode(builder, name, cfg, label, vertical, multiline, targets)
+            mode, reason = (_full_text_mode(builder, name, cfg, label, vertical, multiline)
                             if full or autosize else (CLAMP, None))
             if vertical and mode is None and positive_label_size(builder, label):
                 mode = CLAMP
