@@ -10,7 +10,13 @@
 
 ## 普通按钮
 
-目标工程支持 ButtonExt 时，源 `WndButton` 在同一交互节点生成 `cc.Button` 和 `cc.ButtonExt`。由 Item 的 `EventID` 生成的独立热区继续持有自己的按钮和命中矩形。
+源 `WndButton` 节点持有 `cc.Button`，目标工程支持时还持有 `cc.ButtonExt`。Button 的 Target 指向直属子节点 `Image_Btn`，状态贴图由该节点上的 `cc.Sprite` 和适用的 `cc.SpriteExt` 显示。无可用状态图时仍保留空的 Target。源子节点已占用 `Image_Btn` 时，工具给生成的节点名追加下划线。
+
+若按钮已有可映射的尺寸跟随，铺满按钮的背景通过原生 Widget 随相应轴调整。源 INI 显式指定的图片尺寸和偏移按原绘图框保留。
+
+按钮的直属 Handle 只承载内容。勾选「哑窗口」且直属 Handle 勾选「鼠标事件区域」时，按钮采用 Handle 的有效矩形作为点击区域，包括 Handle 相对按钮的偏移。按钮图片、Handle 和文字仍按原来的位置显示。`EventID` 是位掩码，「鼠标事件区域」对应 512，可以与其他事件组合。「鼠标进入离开」对应 256，单独勾选时使用原按钮矩形。
+
+转换报告的 `visualBindings.<按钮名>.handleHitArea` 记录源 Handle、映射结果及按钮局部坐标系中的矩形。遇到父 Layout 重排、遮罩裁剪等几何冲突时，工具保留静态布局并报告原因。由运行时改变尺寸的 Handle 以转换时的矩形为准。
 
 转换忽略 `WndButton` 的「标准帧」`Frame`。按钮背景使用独立图片或 UITex 状态组。仅靠 `Frame` 提供帧号的按钮仍会保留交互，且不会为该帧生成 `cc.Sprite`。
 
@@ -74,6 +80,8 @@ DX r6191 的五态字体字段写在 `cc.Toggle`，仅支持旧字段的 DX 写�
 ## 交互滚动条
 
 HD 导出器要求轨道是 ScrollView 的直接子节点，滑块及绑定的方向按钮属于这条轨道。源 `AutoResizeSlideButton=0` 可使用固定长度滑块。纵向的上、下按钮和横向的左、右按钮分别绑定到 `decrementButton`、`incrementButton`。名字唯一、同属一个 ScrollView 且能保留定位和显隐的同级按钮会移入轨道。报告 `visualBindings.<轨道>.nativeScrollbar.reparentedArrows` 记录父节点变化。
+
+HD 自动调整滑块长度时，随滑块拉伸的背景图在 Creator 中通过 Widget 沿滚动轴跟随。HD 导出器按初始尺寸导出这个 Widget。旧版仅同步显示的滚动条直接移动滑块贴图，按钮的点击矩形保留在原处。这些限制记录在滚动条的转换报告中。
 
 旧 INI 的步数和目标引擎的滚动距离使用不同单位。目标轨道点击固定翻一屏，滑块拖动会连续移动。不同的翻页步长、离散拖动和惯性滚轮会记录在转换报告中。源隐藏、禁用、共享或路径受到已知 Lua 引用保护的按钮保留原结构和告警。零尺寸方向按钮保留尺寸，报告标明点击区域为空。
 

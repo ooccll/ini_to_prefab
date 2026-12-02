@@ -2,6 +2,7 @@
 
 from collections import Counter
 
+from .button_image_layout import has_custom_button_image
 from .core import _bool
 from .hd_scroll_motion import _transform_ok, scrollbar_motion
 
@@ -195,6 +196,39 @@ def _place_on_track(builder, candidate, arrow):
     return arrow, True
 
 
+def _resize_thumb_image(builder, candidate):
+    if candidate['engine']['fixedHandleLength']:
+        return
+    thumb = candidate['thumb']
+    cfg = builder.sections[thumb]
+    if has_custom_button_image(cfg):
+        return
+    host_id = builder.node_ids[thumb]
+    render_id = builder.sprite_targets.get(thumb)
+    if render_id is None or render_id == host_id or not _component_ids(builder, render_id, 'cc.Sprite'):
+        return
+    render, host = builder.objects[render_id], builder.objects[host_id]
+    if _component_ids(builder, render_id, 'cc.Widget') or not _transform_ok(render):
+        candidate['limitations'].append('滑块贴图有独立变换或对齐设置，滑块自动缩放时保留贴图的初始尺寸')
+        return
+
+    vertical = candidate['axis'] == 'vertical'
+    axis, dim = ('y', 'height') if vertical else ('x', 'width')
+    image_size, host_size = (node['_contentSize'][dim] for node in (render, host))
+    before = (render['_trs']['array'][int(vertical)] + host['_anchorPoint'][axis] * host_size
+              - render['_anchorPoint'][axis] * image_size)
+    after = host_size - image_size - before
+    widget_id = builder._content_widget(render_id)
+    widget = builder.objects[widget_id]
+    widget['alignMode'] = 2  # cc.Widget.AlignMode.ALWAYS
+    if vertical:
+        widget.update(_alignFlags=5, _bottom=before, _top=after)
+    else:
+        widget.update(_alignFlags=40, _left=before, _right=after)
+    render['_components'].append({'__id__': widget_id})
+    candidate['limitations'].append('Creator 中滑块贴图随父节点缩放，HD 导出器只应用初始 Widget 布局')
+
+
 def _bind(builder, candidate, arrow_uses):
     track, owner = candidate['track'], candidate['scroll']
     bid, sid = candidate['trackId'], candidate['scrollId']
@@ -237,6 +271,7 @@ def _bind(builder, candidate, arrow_uses):
         children = builder.objects[bid]['_children']
         children[:0] = [{'__id__': i} for i in before]
         children.extend({'__id__': i} for i in after)
+    _resize_thumb_image(builder, candidate)
     _activate_when_content_grows(builder, candidate, bound_arrows)
     cid = builder.add(component)
     builder.objects[bid]['_components'].append({'__id__': cid})

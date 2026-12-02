@@ -57,7 +57,6 @@ def test_automatic_simplification_uses_source_identity_between_two_edit_boxes():
     sections = fixture()
     sections['Before'] = {'._WndType': 'WndEdit', '._Parent': 'Root'}
     sections['TEXT_LABEL'] = sections.pop('Btn')
-    sections['TEXT_LABEL']['ImageType'] = '7'
     sections['Image_Bg'] = {'._WndType': 'Text', '._Parent': 'Root'}
     sections['BACKGROUND_SPRITE'] = dict(sections.pop('Handle'), **{'._Parent': 'TEXT_LABEL', 'Height': '23'})
     sections['Text']['._Parent'] = 'BACKGROUND_SPRITE'
@@ -150,6 +149,12 @@ def test_button_background_lua_rule_and_warning(direct_background_reference):
         assert not any(o.get('_name') == 'Bg' for o in result)
         assert warnings[0]['operation'] == 'merge_button_background'
         assert warnings[0]['code'] == 'lua_indirect_access_unverified'
+        button, = [o for o in result if o['__type__'] == 'cc.Button']
+        target = result[button['_N$target']['__id__']]
+        assert target['_name'] == 'Image_Btn'
+        host = result[button['node']['__id__']]
+        assert [result[r['__id__']]['__type__'] for r in host['_components']] == ['cc.Button']
+        assert [result[r['__id__']]['__type__'] for r in target['_components']] == ['cc.Sprite']
 
 
 def test_plan_and_generated_report_keep_indirect_lua_warning(tmp_path):

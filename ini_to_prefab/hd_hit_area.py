@@ -119,11 +119,14 @@ def polygon_from_mask(data):
 def prepare_hit_areas(hd, manifest, client, sections_by_root):
     if not manifest['hdCapabilities'].get('buttonHitPolygon'):
         return
+    from .button_hit_geometry import handle_hit_areas
+
     areas = manifest.setdefault('hitAreas', {})
     for sections in sections_by_root:
-        for cfg in sections.values():
+        handle_areas = handle_hit_areas(sections)
+        for name, cfg in sections.items():
             raw = cfg.get('AreaFile')
-            if cfg.get('._WndType') != 'WndButton' or not raw or raw in areas:
+            if cfg.get('._WndType') != 'WndButton' or not raw or raw in areas or name in handle_areas:
                 continue
             try:
                 path = source_asset(Path(client), raw).resolve()
@@ -140,6 +143,7 @@ def prepare_hit_areas(hd, manifest, client, sections_by_root):
 
 
 def bind_hit_areas(objects, builder):
+    from .button_hit_geometry import handle_hit_areas
     from .hd_widget_graph import _source_components, _export_nodes
     from .node_identity import source_node_ids
     sources = {name: cfg for name, cfg in builder.sections.items() if cfg.get('AreaFile')}
@@ -148,7 +152,12 @@ def bind_hit_areas(objects, builder):
     nodes = source_node_ids(objects)
     components = _source_components(objects)
     counts, projected = _export_nodes(objects, components, objects[0]['data']['__id__'])
+    handle_areas = handle_hit_areas(builder.sections)
     for name, cfg in sources.items():
+        if name in handle_areas:
+            builder.visual_bindings.setdefault(name, {})['hitArea'] = {
+                'source': cfg['AreaFile'], 'mapped': False, 'reason': '哑窗口使用直属 Handle 的鼠标事件区域'}
+            continue
         owner = nodes.get(name)
         button = components.get(owner, {}).get('cc.Button')
         if counts[owner] != 1 or projected.get(owner) == owner:

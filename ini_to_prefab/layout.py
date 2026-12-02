@@ -126,8 +126,9 @@ def compare_local_layout(layout: dict, state: dict) -> dict:
     target={n['name']:n for n in state['nodes']}
     differences=[];checked=[];unknown=[]
     root=layout['snapshots'][0]['coordinateSpace']['root']
+    hit_geometry = layout.get('buttonHitGeometry', {})
     for name,fact in layout['nodes'].items():
-        geometry=rect_geometry(fact,root=name==root)
+        geometry=hit_geometry.get(name) or rect_geometry(fact,root=name==root)
         if geometry is None:
             unknown.append({'node':name,'reason':fact['status']});continue
         if name not in target:

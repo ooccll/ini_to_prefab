@@ -127,7 +127,8 @@ def test_no_drag_area_for_disabled_or_invalid_rectangle(tmp_path, drag, invalid)
     result = convert_ini(ConversionOptions(ini, tmp_path / "target/assets/Candidate", client))
     assert result.ok, result.report.get("error")
     objects = read_json(result.prefab_path)
-    assert [obj["_name"] for obj in objects if obj["__type__"] == "cc.Node"] == ["Screen", "Action"]
+    screen = objects[objects[0]["data"]["__id__"]]
+    assert [objects[ref["__id__"]]["_name"] for ref in screen["_children"]] == ["Action"]
     drag_warnings = [w for w in result.report["warnings"] if w["code"].startswith("frame_drag_")]
     assert [w["code"] for w in drag_warnings] == (["frame_drag_area_invalid"] if invalid else [])
     if invalid:

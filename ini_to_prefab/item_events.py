@@ -4,6 +4,7 @@ import copy
 # KGUI/elem/Managers/itemeventmgr.h: registered bits 0..23 except keyboard
 # down/up (12,13). Bits 24..27 and the auxiliary end/leave bits are not requests.
 MOUSE_EVENTS = 0x00FFCFFF
+MOUSE_EVENT_AREA = 0x00000200  # ITEM_EVENT_MOUSEAREA
 NATIVE_BUTTON_EVENTS = 0x00000115  # left down/up/click, mouse enter/leave
 
 
@@ -19,6 +20,19 @@ def add_item_button(builder, name, node_id, component_ids):
     cfg = builder.sections[name]
     mask = event_mask(cfg.get('EventID'))
     if not mask & MOUSE_EVENTS:
+        return
+    parent = builder.sections.get(cfg.get('._Parent'), {})
+    if cfg.get('._WndType') == 'Handle' and parent.get('._WndType') == 'WndButton':
+        from .core import _bool
+        # The window button owns interaction. Its geometry pass handles the
+        # dummy window's event area separately from the Handle's callbacks.
+        unsupported = mask & ~MOUSE_EVENT_AREA if _bool(parent.get('DummyWnd')) else mask
+        binding = {'sourceEventID': mask, 'mouseMask': mask & MOUSE_EVENTS, 'buttonAdded': False,
+                   'businessCallbacksMigrated': False, 'nativeEvents': [], 'unsupportedMask': unsupported}
+        builder.visual_bindings.setdefault(name, {})['itemEvents'] = binding
+        if unsupported:
+            builder.report['warnings'].append({'code': 'item_events_partial', 'node': name, **binding,
+                'reason': '按钮直属 Handle 保留源事件设置，独立 Item 事件和 Lua 回调未映射。'})
         return
     existing = {'cc.Button', 'cc.Toggle', 'cc.EditBox', 'cc.ScrollView', 'cc.Slider', 'cc.Scrollbar'}
     types = {builder.objects[c]['__type__'] for c in component_ids}

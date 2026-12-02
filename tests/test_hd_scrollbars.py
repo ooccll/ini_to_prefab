@@ -66,6 +66,34 @@ def test_binds_buttons_and_native_units_in_both_directions(tmp_path, vertical, i
     assert call_json('prefab_tool', 'validate', path, '--force')['errors'] == 0
 
 
+@pytest.mark.parametrize(('vertical', 'custom_image'), [(True, False), (False, False), (True, True)])
+def test_auto_sized_thumb_image_follows_the_button_in_creator(vertical, custom_image):
+    thumb = {'Image': 'thumb.png', 'Width': '14' if vertical else '50',
+             'Height': '50' if vertical else '14'}
+    if custom_image:
+        thumb['ImageWidth'] = '12'
+    sections = scene(vertical, Track={'AutoResizeSlideButton': '1'}, Thumb=thumb)
+    builder, objects, report = build_hd(sections)
+    scrollbar, = [o for o in objects if o['__type__'] == 'cc.Scrollbar']
+    assert not scrollbar['fixedHandleLength']
+    button = objects[scrollbar['handleButton']['__id__']]
+    image = objects[button['_N$target']['__id__']]
+    assert image['_name'] == 'Image_Btn'
+    widgets = [objects[r['__id__']] for r in image['_components']
+               if objects[r['__id__']]['__type__'] == 'cc.Widget']
+    if custom_image:
+        assert not widgets
+    else:
+        widget, = widgets
+        assert widget['alignMode'] == 2 and widget['_target'] == button['node']
+        assert widget['_alignFlags'] == (5 if vertical else 40)
+        for edge in ('_top', '_bottom', '_left', '_right'):
+            assert widget[edge] == 0
+        assert image['_contentSize'] == objects[builder.node_ids['Thumb']]['_contentSize']
+    assert any(w['code'] == 'native_scrollbar_partial' and any('只应用初始 Widget' in text for text in w['limitations'])
+               for w in report['warnings']) is (not custom_image)
+
+
 @pytest.mark.parametrize('vertical', [True, False])
 def test_scroll_sibling_arrow_moves_onto_track_at_same_position(vertical):
     sections = scene(vertical, external_arrow=True, Track={'Left': '7', 'Top': '9'},

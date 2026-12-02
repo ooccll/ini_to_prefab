@@ -810,19 +810,17 @@ class PrefabBuilder:
 
     def _sprite(self, name: str, node_id: int, cfg: dict[str, str]) -> list[int]:
         kind = cfg.get('._WndType')
+        is_button = kind == 'WndButton'
         image = cfg.get('Image', '')
-        frame = -1 if kind == 'WndButton' else _int(cfg.get('Frame'), -1)
+        frame = -1 if is_button else _int(cfg.get('Frame'), -1)
         capabilities = self.visual_assets.get('hdCapabilities', {})
         hd_toggle = (kind == 'WndCheckBox' and
                      any(capabilities.get(k) for k in ('toggleImages', 'toggleFonts', 'toggleSfx', 'hoverTips',
                                                        'toggleHoverFrameAnim')))
-        # Child type dispatch prefers Sprite over Toggle. At the prefab root the
-        # reader takes the first supported component, including a Button's Sprite.
-        hd_button_root = (name == self.root_name and kind == 'WndButton' and
-                          any(capabilities.get(key) for key in ('buttonTouch', 'buttonFonts', 'buttonSfx', 'hoverTips',
-                                                               'buttonHitPolygon', 'buttonHoverFrameAnim')))
-        separate_control_sprite = hd_toggle or hd_button_root
-        if separate_control_sprite and not image:
+        # The Button owns the hit rectangle. Its target owns the paint rectangle.
+        # Child type dispatch prefers Sprite over Toggle in the HD exporter.
+        separate_control_sprite = is_button or hd_toggle
+        if hd_toggle and not image:
             return []
         fact=self.visual_facts["nodes"].get(name,{}) if self.visual_facts else {}
         resource=fact.get("resource",{})
@@ -841,8 +839,7 @@ class PrefabBuilder:
                 data = self._resolve_frame(name, image, frame, image_type)
             elif (reason := self._missing_image_reason(image, None)):
                 self._warn_missing_image(name, image, None, reason)
-        if kind == 'WndButton' and not any(states.values()):
-            return []
+        has_sprite = not is_button or any(states.values())
         native_blur = False
         separate_blur_sprite = False
         from .item_events import MOUSE_EVENTS, event_mask
@@ -850,7 +847,7 @@ class PrefabBuilder:
                                  and capabilities.get('globalAlpha') and
                                  (event_mask(cfg.get('EventID')) & MOUSE_EVENTS or self.children.get(name)))
         blur_note = None
-        if background_blur:
+        if background_blur and has_sprite:
             native_blur, blur_note = self._background_blur_support(image_type, cfg, data, capabilities)
             if not native_blur:
                 self.report['warnings'].append({'code': 'sprite_mode_partial', 'node': name,
@@ -863,7 +860,7 @@ class PrefabBuilder:
         # A distinct background paint rectangle needs an internal renderer, while the original node keeps the hit rectangle.
         paint=resource.get("stablePaintRect");fact_rect=self.layout_facts["nodes"].get(name,{}).get("rect") if self.layout_facts else None
         # A negative state group lets ini_render derive its paint rectangle from Frame.
-        rebuild_button_paint = kind == 'WndButton' and _int(resource.get('group'), 0) < 0
+        rebuild_button_paint = is_button and _int(resource.get('group'), 0) < 0
         image_only_transform = image_type in {6,7,8,9}
         transformed = False
         current = name
@@ -888,7 +885,7 @@ class PrefabBuilder:
         if (separate_control_sprite or separate_blur_sprite or separate_alpha_sprite or image_only_transform or
                 (paint and fact_rect and paint != fact_rect and kind in {'WndButton', 'WndCheckBox'})):
             child=copy.deepcopy(self.objects[node_id])
-            child["_name"] = self.internal_child_name(node_id, "Image_Bg")
+            child["_name"] = self.internal_child_name(node_id, "Image_Btn" if is_button else "Image_Bg")
             child["_parent"]={"__id__":node_id};child["_children"]=[];child["_components"]=[]
             child["_migrationOrigin"]={"kind":"internal","owner":name,"role":"background"}
             child["_contentSize"]=_size(paint["w"],paint["h"])
@@ -907,6 +904,8 @@ class PrefabBuilder:
             child["_prefab"]={"__id__":info}
             self.objects[node_id]["_children"].append({"__id__":owner_id})
         self.sprite_targets[name]=owner_id
+        if not has_sprite:
+            return []
         obj = {"__type__": "cc.Sprite", "_name": "", "_objFlags": 0, "node": {"__id__": owner_id},
                "_enabled": True, "_materials": [{"__uuid__": SPRITE_MATERIAL_UUID}], "_srcBlendFactor": 770,
                "_dstBlendFactor": 771, "_spriteFrame": self._frame_reference(data),
@@ -2325,8 +2324,6 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
                 row['source'] = match
         auto_review['scrolls'] = scroll_review
     objects, changes, bindings = simplify(objects, audit, decisions)
-    from .hd_hit_area import bind_hit_areas
-    bind_hit_areas(objects, builder)
     positioning = add_position_widgets(objects, sections, root, report)
     if specs:
         from .hd_widget_graph import bind_cross_widgets
@@ -2334,6 +2331,14 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     if builder.size_anchors:
         from .hd_size_widget_graph import bind_size_widgets
         bind_size_widgets(objects, sections, report, builder.size_anchors)
+    from .button_hit_geometry import bind_handle_hit_areas
+    from .button_image_layout import bind_button_image_sizes
+    from .hd_hit_area import bind_hit_areas
+    hit_geometry = bind_handle_hit_areas(objects, builder)
+    if layout and hit_geometry:
+        layout = dict(layout, buttonHitGeometry=hit_geometry)
+    bind_button_image_sizes(objects, builder)
+    bind_hit_areas(objects, builder)
     capabilities = visual_assets.get('hdCapabilities', {})
     from .hd_alpha import bind_global_alpha
     bind_global_alpha(objects, builder, capabilities)

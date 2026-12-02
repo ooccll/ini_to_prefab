@@ -55,22 +55,26 @@ class Resolver:
 def test_background_paint_rect_does_not_change_button_hit_rect():
     s=OrderedDict({'Root':{'._WndType':'WndFrame','Width':'200','Height':'100'},
       'Btn':{'._WndType':'WndButton','._Parent':'Root','Width':'90','Height':'24','Left':'0','Top':'0',
-             'Image':'ui/Image/Test.UITex','Frame':'999','NormalGroup':'104','MouseOverGroup':'105'}})
+             'Image':'ui/Image/Test.UITex','Frame':'999','NormalGroup':'104','MouseOverGroup':'105',
+             'MouseDownGroup':'106','DisableGroup':'107'}})
     visual={'nodes':{'Btn':{'resource':{'imageType':10,'stablePaintRect':{'x':0,'y':-3,'w':88,'h':24}},'state':{}}}}
     layout={'snapshots':[{'nodes':[]}],'nodes':{'Root':{'status':'final','rect':{'x':0,'y':0,'w':200,'h':100},'parentRect':None},
        'Btn':{'status':'final','rect':{'x':0,'y':0,'w':90,'h':24},'parentRect':{'x':0,'y':0,'w':200,'h':100}}},'clipOwners':[]}
-    assets={'fonts':{},'images':{'source':{'rawPath':'ui/Image/Test.UITex','groups':{'104':[{'frame_index':100,'interval_ms':100}],'105':[{'frame_index':101,'interval_ms':100}]}}}}
+    groups = {str(group): [{'frame_index': group - 4, 'interval_ms': 100}] for group in range(104, 108)}
+    assets={'fonts':{},'images':{'source':{'rawPath':'ui/Image/Test.UITex','groups':groups}}}
     report={'warnings':[],'errors':[]}
     builder=PrefabBuilder('Root',s,report,Resolver(),layout_facts=layout,visual_facts=visual,visual_assets=assets)
     objects=builder.build();btn=objects[builder.node_ids['Btn']]
     assert btn['_contentSize']['width']==90
-    bg=next(o for o in objects if o.get('_name')=='Image_Bg')
+    bg=next(o for o in objects if o.get('_name')=='Image_Btn')
     assert bg['_contentSize']['width']==88 and bg['_trs']['array'][:2]==[-1,3]
     assert objects[bg['_components'][0]['__id__']]['_spriteFrame']=={'__uuid__':'frame-100-slice-10'}
     button=next(o for o in objects if o.get('__type__')=='cc.Button')
     assert objects[button['_N$target']['__id__']] is bg
     assert button['_N$normalSprite']['__uuid__']=='frame-100-slice-10'
     assert button['_N$hoverSprite']['__uuid__']=='frame-101-slice-10'
+    assert button['_N$pressedSprite']['__uuid__']=='frame-102-slice-10'
+    assert button['_N$disabledSprite']['__uuid__']=='frame-103-slice-10'
 
 
 def test_button_hover_group_ignores_standard_frame_paint_rect():
@@ -89,10 +93,29 @@ def test_button_hover_group_ignores_standard_frame_paint_rect():
     objects = builder.build()
     sprite, = (obj for obj in objects if obj['__type__'] == 'cc.Sprite')
     button, = (obj for obj in objects if obj['__type__'] == 'cc.Button')
-    assert sprite['node'] == button['_N$target'] == {'__id__': builder.node_ids['Button']}
+    assert sprite['node'] == button['_N$target'] == {'__id__': builder.sprite_targets['Button']}
+    target = objects[sprite['node']['__id__']]
+    assert target['_name'] == 'Image_Btn' and target['_parent'] == button['node']
+    assert (target['_contentSize']['width'], target['_contentSize']['height']) == (90, 24)
     assert sprite['_spriteFrame'] is None
     assert button['_N$normalSprite'] is None
     assert button['_N$hoverSprite'] == {'__uuid__': 'frame-101-slice-0'}
+
+
+def test_button_render_target_avoids_existing_child_name():
+    sections = {
+        'Button': {'._WndType': 'WndButton', 'Image': 'ui/Image/Test.png'},
+        'Image_Btn': {'._WndType': 'Handle', '._Parent': 'Button'},
+    }
+    builder = PrefabBuilder('Button', sections, {'warnings': []}, Resolver())
+
+    objects = builder.build()
+    button, = (obj for obj in objects if obj['__type__'] == 'cc.Button')
+    target = objects[button['_N$target']['__id__']]
+    assert objects[builder.node_ids['Image_Btn']]['_name'] == 'Image_Btn'
+    assert target['_name'] != 'Image_Btn'
+    sprite, = (obj for obj in objects if obj['__type__'] == 'cc.Sprite')
+    assert sprite['node'] == button['_N$target']
 
 
 def test_text_uses_resolved_source_table_font_and_effects(tmp_path):

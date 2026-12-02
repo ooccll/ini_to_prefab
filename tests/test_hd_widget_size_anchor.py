@@ -55,6 +55,56 @@ def node_and_widget(objects, name):
     return node, widgets[0]
 
 
+@pytest.mark.parametrize(('stretch', 'custom_image', 'handle_area'), [
+    (True, False, False), (False, False, False), (True, True, False), (True, False, True),
+])
+def test_button_image_follows_only_mapped_visual_size_constraints(tmp_path, stretch, custom_image, handle_area):
+    button = window(14, 25, 72, 16, Image='ui/Image/thumb.png', **{'._WndType': 'WndButton'})
+    if stretch:
+        button.update(StretchAnchorDst='SizeTarget', StretchAnchorArgs='true,-8,false,0')
+    if custom_image:
+        button.update(ImageWidth=50)
+    nodes = {'Button': button, 'SizeTarget': window(68, 40, 80, 50)}
+    if handle_area:
+        button['DummyWnd'] = 1
+        nodes['HitArea'] = {'._WndType': 'Handle', '._Parent': 'Button',
+                            'Width': 110, 'Height': 35, 'EventID': 512}
+    result = convert(write_ini(tmp_path, **nodes), capabilities())
+    objects = read_json(result.prefab_path)
+    host, host_widget = node_and_widget(objects, 'Button')
+    control = next(objects[r['__id__']] for r in host['_components']
+                   if objects[r['__id__']]['__type__'] == 'cc.Button')
+    image = objects[control['_N$target']['__id__']]
+    assert image['_name'] == 'Image_Btn'
+    widgets = [objects[r['__id__']] for r in image['_components']
+               if objects[r['__id__']]['__type__'] == 'cc.Widget']
+    if not stretch or custom_image or handle_area:
+        assert not widgets
+        return
+    widget, = widgets
+    assert host_widget['sizeAnchorWidth'] and not host_widget['sizeAnchorHeight']
+    assert widget['alignMode'] == 2 and widget['_alignFlags'] == 8
+    assert widget['sizeAnchorTarget'] == image['_parent']
+    assert widget['sizeAnchorWidth'] and not widget['sizeAnchorHeight']
+    assert image['_contentSize'] == host['_contentSize']
+
+
+def test_button_image_follows_layout_only_on_the_child_resize_axis():
+    from ini_to_prefab.button_image_layout import bind_button_image_sizes
+    from test_native_mapping import build
+
+    builder, objects, _ = build({
+        'Group': {**window(0, 0, 150, 50), '._WndType': 'WndContainer', 'ContainerType': '1'},
+        'Button': {**window(0, 0, 72, 16), '._WndType': 'WndButton', '._Parent': 'Group', 'Image': 'thumb.png'},
+    })
+    parent_layout = next(obj for obj in objects if obj['__type__'] == 'cc.Layout')
+    parent_layout.update({'_resize': 2, '_N$layoutType': 2})  # Vertical CHILDREN resize.
+    bind_button_image_sizes(objects, builder)
+    image, widget = node_and_widget(objects, 'Image_Btn')
+    assert widget['alignMode'] == 2 and widget['_alignFlags'] == 5
+    assert widget['_target'] == image['_parent'] == {'__id__': builder.node_ids['Button']}
+
+
 @pytest.mark.parametrize('cross_widgets', [False, True])
 def test_client_position_uses_root_with_or_without_hd_cross_widgets(tmp_path, cross_widgets):
     path = write_ini(tmp_path, Group=window(20, 30, 100, 75),

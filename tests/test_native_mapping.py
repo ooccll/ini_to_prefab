@@ -41,7 +41,10 @@ def test_button_standard_frame_does_not_create_sprite_or_supply_size(visual_fact
 
     button = node(objects, 'B')
     assert button['_contentSize'] == {'__type__': 'cc.Size', 'width': 0, 'height': 0}
-    assert component(objects, 'cc.Button')['node'] == {'__id__': builder.node_ids['B']}
+    control = component(objects, 'cc.Button')
+    assert control['node'] == {'__id__': builder.node_ids['B']}
+    target = objects[control['_N$target']['__id__']]
+    assert target['_name'] == 'Image_Btn' and target['_parent'] == control['node']
     assert not any(obj['__type__'] == 'cc.Sprite' for obj in objects)
 
 
@@ -189,7 +192,11 @@ def test_native_scrollbar_uses_component_refs_only_when_thumb_geometry_matches(r
     bars=[o for o in objs if o.get('__type__')=='cc.Scrollbar']
     assert bool(bars)==mapped
     if mapped:
-        assert objs[bars[0]['_N$handle']['__id__']]['__type__']=='cc.Sprite'
+        sprite = objs[bars[0]['_N$handle']['__id__']]
+        assert sprite['__type__'] == 'cc.Sprite'
+        assert sprite['node'] == component(objs, 'cc.Button')['_N$target']
+        assert objs[sprite['node']['__id__']]['_name'] == 'Image_Btn'
+        assert any(w['code'] == 'native_scrollbar_partial' and 'hit area' in w['limitations'][0] for w in r['warnings'])
         assert bars[0]['_N$direction']==1 and not bars[0]['enableAutoHide']
         assert component(objs,'cc.ScrollView')['_N$verticalScrollBar']=={'__id__':objs.index(bars[0])}
     else: assert any(w['code']=='native_scrollbar_unmapped' for w in r['warnings'])

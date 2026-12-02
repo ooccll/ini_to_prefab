@@ -55,6 +55,7 @@ Git 基线 `3dedb79` 在本机将 `buttonTouch` 和 `toggleFonts` 误判为假�
 旧 `AreaFile` 指向独立命中位图。KGUI 的 `driver/Graphic/kareatest.h` 先读宽、高两个无符号整数，随后按 `ceil(宽×高/8)` 读数据。像素索引为 `x + y × 宽`，每字节从低位起。[热区转换](../ini_to_prefab/hd_hit_area.py)沿像素边界构造轮廓，量化、检查自交并逐行比对源命中。失败时 `hd_hit_area_rectangular` 会列出资源路径和原因。
 
 - 仅在实际导出为普通 Button、尺寸有效且源位图可解析时自动提取轮廓。源坐标左上起算，DX 使用按钮矩形左下为原点、两轴 0～1 的坐标。将轮廓存入 `buttonHitPolygon` 的 JSON 字符串并启用 `buttonHitPolygonEnabled`。
+- 哑窗口按钮的直属 Handle 勾选「鼠标事件区域」时，优先使用 Handle 热区。按钮自身的 `AreaFile` 保留在报告中，详见[普通按钮](hd-native-mapping.md#普通按钮)。
 - 以 DX `button-hit-area/geometry.js::polygonForStorage` 为准，产出单一无自交轮廓、3～50 点，并复核保留两位小数后的形状。含孔、多岛、极窄部位、坏文件或精简后命中结果显著改变时，保留原始资源引用、矩形回退及原因。按钮显示图片的透明度不能证明源命中范围，Toggle 当前也没有对应的多边形导出入口。
 - 用上下不对称轮廓验证纵轴，用边界内外测试点或像素命中对照验证量化结果。核对原生 `Button.hitPolygon`，再在 Creator 重开预制检查轮廓可编辑。
 

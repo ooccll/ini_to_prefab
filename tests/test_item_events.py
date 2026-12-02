@@ -23,6 +23,28 @@ def test_non_mouse_events_do_not_make_buttons(event):
     assert not any(o.get('__type__') == 'cc.Button' for o in objects)
 
 
+@pytest.mark.parametrize('event', [None, '0', '16', '256', '512', '0x311'])
+@pytest.mark.parametrize('dummy', ['0', '1'])
+def test_button_handle_does_not_get_an_independent_button(event, dummy):
+    handle = {'._WndType': 'Handle', '._Parent': 'Button', 'Width': '60', 'Height': '40'}
+    if event is not None:
+        handle['EventID'] = event
+    b, objects, _ = build({
+        'Button': {'._WndType': 'WndButton', '._Parent': 'Root', 'DummyWnd': dummy,
+                   'Width': '30', 'Height': '20'},
+        'ButtonHandle': handle,
+        'Item': {'._WndType': 'Handle', '._Parent': 'Root', 'EventID': '16'},
+    })
+
+    assert {o['node']['__id__'] for o in objects if o.get('__type__') == 'cc.Button'} == {
+        b.node_ids['Button'], b.node_ids['Item'],
+    }
+    if event_mask(event):
+        binding = b.visual_bindings['ButtonHandle']['itemEvents']
+        assert binding['sourceEventID'] == event_mask(event)
+        assert not binding['buttonAdded'] and binding['nativeEvents'] == []
+
+
 @pytest.mark.parametrize('kind', ['WndButton', 'WndCheckBox', 'WndPage'])
 def test_existing_interactive_component_is_not_duplicated(kind):
     b, objects, _ = build({'Item': {'._WndType': kind, '._Parent': 'Root', 'EventID': '273'}})

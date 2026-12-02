@@ -76,7 +76,7 @@ def automatic_decisions(objects: list[dict], audit: dict, *, preserve_hierarchy=
             typ = audit['sections'].get(child, {}).get('._WndType')
             if typ == 'Image':
                 attempt('buttonBackgrounds', {'button': name, 'image': child, 'staticReviewed': True,
-                    'reason': 'Automatic equal-size static button background checks.'}, child)
+                    'reason': 'Static image matches the dedicated Button Target.'}, child)
             elif typ == 'Text':
                 attempt('buttonLabels', {'button': name, 'label': child,
                     'reason': 'Preserve the text render node and expose its button label properties.'}, child)

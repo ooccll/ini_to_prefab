@@ -107,31 +107,49 @@ def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[di
             raise ValueError('buttonBackgrounds requires WndButton and Image')
         if image.get('_parent') != {'__id__': button_id} or image['_children']:
             raise ValueError(f'{image_name}: background must be a direct leaf after Handle folding')
-        if image['_trs']['array'] != [0, 0, 0, 0, 0, 0, 1, 1, 1, 1] or image.get('_skewX', 0) or image.get('_skewY', 0):
+        controls = [objects[ref['__id__']] for ref in button['_components']
+                    if objects[ref['__id__']]['__type__'] == 'cc.Button']
+        target_ref = controls[0].get('_N$target') if len(controls) == 1 else None
+        if target_ref not in button['_children']:
+            raise ValueError(f'{button_name}: expected a dedicated Button Target')
+        target_id = target_ref['__id__']
+        target = objects[target_id]
+        origin = target.get('_migrationOrigin', {})
+        if origin.get('kind') != 'internal' or origin.get('owner') != button_name or target['_children']:
+            raise ValueError(f'{button_name}: expected an internal leaf Button Target')
+        if any(controls[0].get(field) for field in ('_N$normalSprite', '_N$pressedSprite', '_N$hoverSprite',
+                                                   '_N$disabledSprite', 'pressedSprite', 'hoverSprite')):
+            raise ValueError(f'{button_name}: already has state sprites')
+        if any(image.get(attr) != target.get(attr) for attr in ('_trs', '_skewX', '_skewY', '_eulerAngles')):
             raise ValueError(f'{image_name}: background has a distinct transform')
         allowed_image = {'._WndType', '._Parent', 'Left', 'Top', 'Width', 'Height', 'Image', 'Frame', 'ImageType', 'Alpha', 'LockShowAndHide'}
         if set(audit['sections'][image_name]) - allowed_image:
             raise ValueError(f'{image_name}: unclassified image behavior prevents merging')
         for attr in ('_contentSize', '_anchorPoint', '_opacity', '_color', '_active'):
-            if image[attr] != button[attr]: raise ValueError(f'{image_name}: distinct {attr}')
+            if image[attr] != target[attr]: raise ValueError(f'{image_name}: distinct {attr}')
         sprites = [r['__id__'] for r in image['_components'] if objects[r['__id__']]['__type__'] == 'cc.Sprite']
         if len(sprites) != 1 or len(image['_components']) != 1:
             raise ValueError(f'{image_name}: expected exactly one Sprite')
         sprite_id = sprites[0]
-        # References from the moved Sprite's owner are expected. All other component references block the merge.
-        objects[sprite_id]['node'] = {'__id__': button_id}
-        structural_only(image_id)
-        for ref in list(button['_components']):
+        for ref in target['_components']:
             old_id = ref['__id__']; old = objects[old_id]
-            if old['__type__'] == 'cc.Sprite':
-                if old.get('_spriteFrame') is not None: raise ValueError(f'{button_name}: already has a background')
-                if any(old_id in set(_walk_refs(o)) for i,o in enumerate(objects) if i != button_id and i not in removed):
-                    raise ValueError(f'{button_name}: existing Sprite is referenced')
-                button['_components'].remove(ref); removed.add(old_id)
-        button['_components'].insert(0, {'__id__': sprite_id})
-        button['_children'].remove({'__id__': image_id}); discard(image_id)
-        bindings[image_name] = {'kind': 'button_background', 'target': button_name, 'component': 'cc.Sprite', 'runtimeAlias': False}
-        changes.append({'operation': 'merge_button_background', 'source': image_name, 'target': button_name, 'reason': operation['reason']})
+            if old['__type__'] != 'cc.Sprite' or old.get('_spriteFrame') is not None:
+                raise ValueError(f'{button_name}: already has a background')
+            if any(old_id in _walk_refs(o) for i, o in enumerate(objects) if i != target_id and i not in removed):
+                raise ValueError(f'{button_name}: existing Sprite is referenced')
+            removed.add(old_id)
+        # The source Sprite keeps its settings and its drawing order on the Target.
+        objects[sprite_id]['node'] = target_ref
+        structural_only(image_id)
+        target['_components'] = [{'__id__': sprite_id}]
+        button['_children'].remove(target_ref)
+        image_index = button['_children'].index({'__id__': image_id})
+        button['_children'][image_index] = target_ref
+        discard(image_id)
+        bindings[image_name] = {'kind': 'button_background', 'target': button_name, 'renderNode': target['_name'],
+                                'component': 'cc.Sprite', 'runtimeAlias': False}
+        changes.append({'operation': 'merge_button_background', 'source': image_name, 'target': button_name,
+                        'renderNode': target['_name'], 'reason': operation['reason']})
     for operation in decisions.get('buttonLabels', []):
         button_name, label_name = operation['button'], operation['label']
         if button_name not in source_ids or label_name not in source_ids: raise ValueError('unknown button label binding')

@@ -1,0 +1,228 @@
+from collections import OrderedDict
+
+import pytest
+
+from ini_to_prefab.button_hit_geometry import bind_handle_hit_areas
+from ini_to_prefab.core import PrefabBuilder, add_position_widgets
+from ini_to_prefab.hd_hit_area import bind_hit_areas
+from ini_to_prefab.layout import compare_local_layout
+from ini_to_prefab.planning import symbolic_plan
+from ini_to_prefab.toolkit import call_json
+from ini_to_prefab.validation import inspect_layout_refresh
+
+
+class Resolver:
+    def resolve(self, *args):
+        return None
+
+
+def source():
+    return OrderedDict({
+        'Root': {'._WndType': 'WndFrame', 'Width': '400', 'Height': '180'},
+        'Btn': {'._WndType': 'WndButton', '._Parent': 'Root', 'Left': '100', 'Top': '30',
+                'Width': '80', 'Height': '40', 'DummyWnd': '1'},
+        'Handle': {'._WndType': 'Handle', '._Parent': 'Btn', 'Left': '-12', 'Top': '4',
+                   'Width': '120', 'Height': '64', 'EventID': '768'},
+        'Icon': {'._WndType': 'Image', '._Parent': 'Handle', 'Left': '2', 'Top': '6',
+                 'Width': '20', 'Height': '20'},
+        'Adornment': {'._WndType': 'WndWindow', '._Parent': 'Btn', 'Left': '15', 'Top': '8',
+                      'Width': '90', 'Height': '30', 'AnchorDst': '../',
+                      'AnchorArgs': 'RIGHT,RIGHT,25,3'},
+    })
+
+
+def fact(rect, parent=None):
+    return {'status': 'final', 'rect': dict(zip(('x', 'y', 'w', 'h'), rect)),
+            'parentRect': dict(zip(('x', 'y', 'w', 'h'), parent)) if parent else None}
+
+
+def build(sections, root='Root', *, layout=None, assets=None):
+    report = {'warnings': [], 'errors': []}
+    builder = PrefabBuilder(root, sections, report, Resolver(), layout_facts=layout, visual_assets=assets)
+    objects = builder.build()
+    add_position_widgets(objects, sections, root, report)
+    return builder, objects
+
+
+def node(builder, name):
+    return builder.objects[builder.node_ids[name]]
+
+
+def widget(builder, name):
+    return next(builder.objects[ref['__id__']] for ref in node(builder, name)['_components']
+                if builder.objects[ref['__id__']]['__type__'] == 'cc.Widget')
+
+
+def test_offset_hit_area_preserves_final_layout_and_visual_subtree(tmp_path):
+    sections = source()
+    root, button, handle = (0, 0, 400, 180), (100, 30, 80, 40), (88, 34, 120, 64)
+    layout = {'clipOwners': [], 'snapshots': [{'coordinateSpace': {'root': 'Root'}}],
+              'nodes': {'Root': fact(root), 'Btn': fact(button, root), 'Handle': fact(handle, button),
+                        'Icon': fact((90, 40, 20, 20), handle), 'Adornment': fact((115, 38, 90, 30), button)}}
+    # Measured geometry wins over the raw dimensions of the Handle.
+    sections['Handle'].update(Width='999', Left='999')
+    builder, objects = build(sections, layout=layout)
+    original_positions = {name: node(builder, name)['_trs']['array'][:2]
+                          for name in ('Btn', 'Handle', 'Icon', 'Adornment')}
+    old_adornment_widget = widget(builder, 'Adornment').copy()
+
+    effective = bind_handle_hit_areas(objects, builder)
+
+    assert node(builder, 'Btn')['_contentSize'] == {'__type__': 'cc.Size', 'width': 120, 'height': 64}
+    assert node(builder, 'Btn')['_anchorPoint']['x'] == pytest.approx(52 / 120)
+    assert node(builder, 'Btn')['_anchorPoint']['y'] == pytest.approx(48 / 64)
+    assert all(node(builder, name)['_trs']['array'][:2] == xy for name, xy in original_positions.items())
+    assert widget(builder, 'Adornment')['_right'] == old_adornment_widget['_right'] + 28
+    assert widget(builder, 'Adornment')['_verticalCenter'] == old_adornment_widget['_verticalCenter'] + 16
+    assert builder.visual_bindings['Handle']['itemEvents']['mappedTo'] == 'Btn'
+    assert builder.visual_bindings['Btn']['handleHitArea']['hitRect'] == {
+        'left': -52, 'bottom': -48, 'width': 120, 'height': 64}
+
+    def hits(x, y):
+        attrs = node(builder, 'Btn')
+        w, h = (attrs['_contentSize'][field] for field in ('width', 'height'))
+        ax, ay = (attrs['_anchorPoint'][axis] for axis in ('x', 'y'))
+        return 0 <= x + ax * w <= w and 0 <= y + ay * h <= h
+
+    assert hits(-51, 0) and hits(67, -47)
+    assert not hits(-53, 0) and not hits(69, 0) and not hits(0, 17)
+
+    graph = symbolic_plan(objects, 'fixture')
+    path = tmp_path / 'widget-refresh.prefab'
+    call_json('prefab_tool', 'create', str(path), '--plan', '-', '--force', '--allow-unknown', request=graph)
+    state = call_json('prefab_render', 'state', str(path), '--canvas-w', '400', '--canvas-h', '180')
+    refreshed = compare_local_layout(dict(layout, buttonHitGeometry=effective), state)
+    assert refreshed['ok'], refreshed
+    assert inspect_layout_refresh(path, graph)['differences'] == []
+
+
+@pytest.mark.parametrize('dummy,events', [('0', '512'), ('1', '0'), ('1', '256'), ('1', '2048')])
+def test_other_event_flags_do_not_replace_button_bounds(dummy, events):
+    sections = source()
+    sections['Btn']['DummyWnd'] = dummy
+    sections['Handle']['EventID'] = events
+    builder, objects = build(sections)
+
+    assert bind_handle_hit_areas(objects, builder) == {}
+    assert node(builder, 'Btn')['_contentSize']['width'] == 80
+    assert all(objects[ref['__id__']]['__type__'] != 'cc.Button'
+               for ref in node(builder, 'Handle')['_components'])
+
+
+def test_root_button_keeps_its_origin_when_hit_bounds_exclude_its_pivot():
+    sections = source()
+    del sections['Root']
+    del sections['Btn']['._Parent']
+    sections['Handle'].update(Left='80', Top='50', Width='15', Height='20', EventID='0x200')
+    builder, objects = build(sections, root='Btn')
+
+    assert bind_handle_hit_areas(objects, builder) == {'Btn': [15, 20, 47.5, -40]}
+    assert node(builder, 'Btn')['_trs']['array'][:2] == [0, 0]
+    assert node(builder, 'Btn')['_anchorPoint']['x'] == pytest.approx(-40 / 15)
+    assert node(builder, 'Btn')['_anchorPoint']['y'] == pytest.approx(2.5)
+
+
+@pytest.mark.parametrize('transform,hit_rect', [
+    ({'PivotScaleX': '2', 'PivotScaleY': '0.5'}, (-112, -32, 240, 32)),
+    ({'PivotX': '0.25', 'PivotScaleX': '-1'}, (-112, -48, 120, 64)),
+    ({'PivotRotate': '1.5707963'}, (-24, -76, 64, 120)),
+])
+def test_axis_aligned_handle_transform_uses_transformed_hit_bounds(transform, hit_rect):
+    sections = source()
+    sections['Handle'].update(transform)
+    builder, objects = build(sections)
+    transforms = {name: node(builder, name)['_trs']['array'].copy()
+                  for name in ('Btn', 'Handle', 'Icon')}
+
+    bind_handle_hit_areas(objects, builder)
+
+    hit = builder.visual_bindings['Btn']['handleHitArea']['hitRect']
+    assert tuple(hit.values()) == pytest.approx(hit_rect)
+    assert all(node(builder, name)['_trs']['array'] == trs for name, trs in transforms.items())
+
+
+@pytest.mark.parametrize('changes,expected', [
+    ({'PivotRotate': '0.5'}, '独立变换'), ({'Width': '0'}, '有效尺寸'),
+    ({'LockShowAndHide': '1'}, '直属 Handle 隐藏'),
+])
+def test_unrepresentable_handle_keeps_static_geometry_and_source_facts(changes, expected):
+    sections = source()
+    sections['Handle'].update(changes)
+    builder, objects = build(sections)
+
+    assert bind_handle_hit_areas(objects, builder) == {}
+    assert node(builder, 'Btn')['_contentSize']['width'] == 80
+    assert builder.visual_bindings['Handle']['itemEvents']['unsupportedMask'] & 512
+    binding = builder.visual_bindings['Btn']['handleHitArea']
+    assert not binding['mapped'] and binding['sourceHandles'] == {'Handle': 768}
+    assert expected in binding['reason']
+    assert any(w['code'] == 'button_handle_hit_area_static' for w in builder.report['warnings'])
+
+
+def test_dummy_button_uses_handle_even_when_window_area_file_is_declared():
+    sections = source()
+    sections['Btn']['AreaFile'] = 'mask.bin'
+    assets = {'hitAreas': {'mask.bin': {'polygon': [{'x': 0, 'y': 0}, {'x': 1, 'y': 0}, {'x': 0, 'y': 1}]}}}
+    builder, objects = build(sections, assets=assets)
+
+    bind_handle_hit_areas(objects, builder)
+    bind_hit_areas(objects, builder)
+
+    button = next(obj for obj in objects if obj.get('__type__') == 'cc.Button')
+    assert not button.get('buttonHitPolygonEnabled')
+    binding = builder.visual_bindings['Btn']
+    assert binding['handleHitArea']['mapped']
+    assert binding['hitArea']['source'] == 'mask.bin' and not binding['hitArea']['mapped']
+
+
+def test_layout_controlled_button_keeps_original_footprint():
+    sections = source()
+    sections['Root'].update({'._WndType': 'WndContainer', 'ContainerType': '1'})
+    builder, objects = build(sections)
+
+    assert bind_handle_hit_areas(objects, builder) == {}
+    assert node(builder, 'Btn')['_contentSize']['width'] == 80
+    assert 'Layout' in builder.visual_bindings['Btn']['handleHitArea']['reason']
+
+
+def test_widget_dependent_on_button_retains_relative_margins_and_original_size():
+    sections = source()
+    sections['Dependent'] = {'._WndType': 'WndWindow', '._Parent': 'Root', 'Left': '220', 'Width': '100', 'Height': '10'}
+    builder, objects = build(sections)
+    dependent = widget(builder, 'Dependent')
+    button = {'__id__': builder.node_ids['Btn']}
+    dependent.update(_target=button, _alignFlags=8, _left=1.5, _isAbsLeft=False,
+                     sizeAnchorTarget=button, sizeAnchorWidth=True, sizeAnchorWidthOffset=20)
+
+    bind_handle_hit_areas(objects, builder)
+
+    assert dependent['_left'] == pytest.approx(1.1)
+    assert dependent['sizeAnchorWidthOffset'] == -20
+    assert dependent['_originalWidth'] == 100
+
+
+def test_scaled_button_keeps_enabled_parent_widget_alignment():
+    sections = source()
+    sections['Btn'].update(AnchorDst='../', AnchorArgs='TOPLEFT,TOPLEFT,60,20')
+    builder, objects = build(sections)
+    node(builder, 'Btn')['_trs']['array'][7:9] = [-2, 1.5]
+    alignment = widget(builder, 'Btn')
+    alignment.update(_target={'__id__': builder.node_ids['Root']}, _enabled=True)
+
+    bind_handle_hit_areas(objects, builder)
+
+    assert alignment['_left'] == 4
+    assert alignment['_top'] == 26
+    anchor = node(builder, 'Btn')['_anchorPoint']
+    assert -200 + alignment['_left'] + (1 - anchor['x']) * 120 * 2 == -60
+    assert 90 - alignment['_top'] + (anchor['y'] - 1) * 64 * 1.5 == 40
+
+
+def test_scaled_button_with_nonparent_widget_retains_static_layout():
+    builder, objects = build(source())
+    node(builder, 'Btn')['_trs']['array'][7] = 2
+    widget(builder, 'Btn')['_target'] = {'__id__': builder.node_ids['Adornment']}
+
+    assert bind_handle_hit_areas(objects, builder) == {}
+    assert node(builder, 'Btn')['_contentSize']['width'] == 80
+    assert '非直属父节点' in builder.visual_bindings['Btn']['handleHitArea']['reason']

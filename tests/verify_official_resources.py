@@ -35,9 +35,15 @@ from verify_atlas_parity import CREATOR, REFERENCE, RENDER_MAIN, RENDER_SCENE
 EXPORT_SCENE = r"""
 async function verifyExport(request) {
   const path = require('path');
-  const utils = require(path.join(request.exporter, 'Utils.js'));
   const parse = require(path.join(request.exporter, 'parser/ConvertFireToJson.js'));
-  const uuidmap = await new Promise(resolve => utils.getAssetsInfo(resolve));
+  const loader = path.join(request.exporter, 'ExportAssets.js');
+  const uuidmap = await new Promise((resolve, reject) => {
+    if (fs.existsSync(loader)) {
+      require(loader)(Editor.remote.assetdb, false, (error, assets) => error ? reject(error) : resolve(assets));
+    } else {
+      require(path.join(request.exporter, 'Utils.js')).getAssetsInfo(resolve);
+    }
+  });
   const errors = [], originalError = Editor.error;
   Editor.error = (...args) => { errors.push(args.map(String).join(' ')); originalError(...args); };
   try {
@@ -239,7 +245,8 @@ def main():
   const text = instance.getChildByName('HoverText').getChildByName('HoverText__text');
   if (!text || text.getComponent(cc.Label).string !== 'Hover label') throw Error('Interactive label lost');
   const selected = instance.getChildByName(request.node);
-  const actualSprite = selected.getComponent(cc.Sprite);
+  const button = selected.getComponent(cc.Button);
+  const actualSprite = (button ? button.target : selected).getComponent(cc.Sprite);
   let frame = actualSprite.spriteFrame;
   if (!['Atlas', 'Animated'].includes(request.node) && actualSprite.spriteAtlas) throw Error('Standalone image has an atlas');
   if (frame.name.includes('__slice')) throw Error('Converter renamed an official frame');
@@ -252,7 +259,6 @@ def main():
     }
     frame = frames[0].value;
   }
-  const button = selected.getComponent(cc.Button);
   if (button && (!(button.normalSprite instanceof cc.SpriteFrame) || button.normalSprite.insetLeft !== 3))
     throw Error('Button native SpriteFrame binding failed');
   if (request.reference) {
