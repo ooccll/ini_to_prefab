@@ -25,6 +25,7 @@ from .default_paths import (DEFAULT_ASSETS_ROOT, DEFAULT_ATLAS_ASSET_SUBDIR, DEF
 from .resource_identity import inspect_image_source
 from .icon_single_image import installed_icon_base, is_icon_uitex, is_single_icon
 from .node_identity import available_child_name, source_node_ids, source_section
+from .layout import measured_size, rect_geometry
 
 
 SPRITE_MATERIAL_UUID = "eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432"
@@ -553,25 +554,27 @@ class PrefabBuilder:
     def _node_size(self, name: str) -> tuple[float, float]:
         cfg = self.sections[name]
         if self.layout_facts:
-            from .layout import rect_geometry
-            geometry = rect_geometry(self.layout_facts["nodes"][name], root=name == self.root_name)
-            if geometry is not None:return geometry[:2]
-            if name not in self._layout_unknown:
+            fact = self.layout_facts['nodes'][name]
+            size = measured_size(fact)
+            if (size is None or fact['status'] != 'final') and name not in self._layout_unknown:
                 self._layout_unknown.add(name)
                 self.report["warnings"].append({"code":"layout_not_final", "node":name,
-                    "status":self.layout_facts["nodes"][name]["status"]})
+                    "status":fact['status']})
+            if size is not None:
+                return size
         return _num(cfg.get("Width")), _num(cfg.get("Height"))
 
-    def _node_pos(self, name: str, parent: str | None, width: float, height: float) -> tuple[float, float]:
+    def _node_pos(self, name: str, parent_id: int | None, width: float, height: float) -> tuple[float, float]:
+        if parent_id is None:
+            return 0.0, 0.0
+        parent_size = self.objects[parent_id]['_contentSize']
+        pw, ph = parent_size['width'], parent_size['height']
         cfg = self.sections[name]
         if self.layout_facts:
-            from .layout import rect_geometry
-            geometry = rect_geometry(self.layout_facts["nodes"][name], root=parent is None)
+            # Measure the offsets in the source snapshot and express them in the emitted parent box.
+            geometry = rect_geometry(self.layout_facts["nodes"][name], parent_size=(pw, ph))
             if geometry is not None:return geometry[2:]
         left, top = _num(cfg.get("Left")), _num(cfg.get("Top"))
-        if parent is None:
-            return 0.0, 0.0
-        pw, ph = self._node_size(parent)
         return left + width / 2 - pw / 2, ph / 2 - top - height / 2
 
     def _autosize_single_row_handle(self, name: str, cfg: dict[str, str]) -> bool:
@@ -630,7 +633,7 @@ class PrefabBuilder:
         typ = cfg.get("._WndType", "")
         width, height = self._node_size(name)
         if (typ != 'WndButton' and (width <= 0 or height <= 0) and
-                not (self.layout_facts and self.layout_facts['nodes'][name]['status'] == 'final')):
+                not (self.layout_facts and measured_size(self.layout_facts['nodes'][name]) is not None)):
             image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
             if image and image.casefold() != 'fromiconid' and frame >= 0 and not self._missing_image_reason(image, frame):
                 frame_data = self._resolve_frame(name, image, frame)
@@ -639,7 +642,7 @@ class PrefabBuilder:
                         width = float(frame_data.get("width", 0))
                     if height <= 0:
                         height = float(frame_data.get("height", 0))
-        x, y = self._node_pos(name, parent_name, width, height)
+        x, y = self._node_pos(name, parent_id, width, height)
         centered = self.centered_layouts.get(name, {})
         if centered.get('kind') == 'row':
             width = centered['width']
@@ -1949,7 +1952,7 @@ def _write_json(path: Path, data: Any) -> None:
 
 
 def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[str, dict[str, str]],
-                         root_name: str, report: dict[str, Any]) -> dict[str, Any]:
+                         root_name: str, report: dict[str, Any], layout: dict | None = None) -> dict[str, Any]:
     """Add stable parent-relative Widgets after structural simplification.
 
     Position widgets are deliberately deferred until after ``simplify``.  A
@@ -1966,6 +1969,7 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
     }
 
     source_nodes = source_node_ids(objects)
+    layout_nodes = (layout or {}).get('nodes', {})
     static_handles = {source_nodes[w['node']] for w in report.get('warnings', [])
                       if w.get('code') == 'handle_centering_static' and w.get('node') in source_nodes}
 
@@ -2034,12 +2038,30 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
             "pivotPreserved": explicit_pivot,
         }
 
-    def text_widget_geometry(cfg: dict[str, str], node: dict[str, Any], parent: dict[str, Any]) -> dict[str, Any] | None:
+    def measured_widget_position(name: str, node: dict[str, Any], parent: dict[str, Any],
+                                 flags: int, x: float, y: float) -> tuple[float, float]:
+        fact = layout_nodes.get(name, {})
+        source_parent = fact.get('parentRect')
+        if (fact.get('status') != 'final' or fact.get('rect') is None or source_parent is None
+                or source_section(parent) != sections[name].get('._Parent')):
+            return x, y
+        # The builder preserved the left/top edges. Move the initial anchor if
+        # the Widget instead preserves the far edge, center, or both edges.
+        anchor = node['_anchorPoint']
+        horizontal = {16: 0.5, 32: 1.0, 40: anchor['x']}.get(flags & 56, 0.0)
+        vertical = {2: 0.5, 4: 1.0, 5: 1 - anchor['y']}.get(flags & 7, 0.0)
+        size = parent['_contentSize']
+        return (x + (size['width'] - source_parent['w']) * horizontal,
+                y - (size['height'] - source_parent['h']) * vertical)
+
+    def text_widget_geometry(name: str, cfg: dict[str, str], node: dict[str, Any],
+                             parent: dict[str, Any]) -> dict[str, Any] | None:
         """Return Widget flags/offsets matching Text HAlign and VAlign."""
         if cfg.get("._WndType") != "Text":
             return None
         h_align = max(0, min(2, _int(cfg.get("HAlign"))))
         v_align = max(0, min(2, _int(cfg.get("VAlign"))))
+        flags = (8, 16, 32)[h_align] | (1, 2, 4)[v_align]
         size, parent_size = node.get("_contentSize", {}), parent.get("_contentSize", {})
         anchor, parent_anchor = node.get("_anchorPoint", {}), parent.get("_anchorPoint", {})
         arr = node.get("_trs", {}).get("array", [])
@@ -2049,32 +2071,27 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
             x, y = float(arr[0]), float(arr[1])
             ax, ay = float(anchor.get("x", 0.5)), float(anchor.get("y", 0.5))
             pax, pay = float(parent_anchor.get("x", 0.5)), float(parent_anchor.get("y", 0.5))
+            x, y = measured_widget_position(name, node, parent, flags, x, y)
             values = (width, height, parent_width, parent_height, x, y, ax, ay, pax, pay)
             if not all(math.isfinite(value) for value in values):
                 raise ValueError("non-finite geometry")
         except (TypeError, ValueError, IndexError, KeyError):
             return None
 
-        flags = 0
+        arr[0], arr[1] = x, y
         offsets = {"_left": 0, "_right": 0, "_top": 0, "_bottom": 0,
                    "_horizontalCenter": 0, "_verticalCenter": 0}
         if h_align == 0:
-            flags |= 8
             offsets["_left"] = x + pax * parent_width - ax * width
         elif h_align == 1:
-            flags |= 16
             offsets["_horizontalCenter"] = x + (0.5 - ax) * width - (0.5 - pax) * parent_width
         else:
-            flags |= 32
             offsets["_right"] = (1.0 - pax) * parent_width - x - (1.0 - ax) * width
         if v_align == 0:
-            flags |= 1
             offsets["_top"] = (1.0 - pay) * parent_height - y - (1.0 - ay) * height
         elif v_align == 1:
-            flags |= 2
             offsets["_verticalCenter"] = y + (0.5 - ay) * height - (0.5 - pay) * parent_height
         else:
-            flags |= 4
             offsets["_bottom"] = y - ay * height + pay * parent_height
         offsets["_alignFlags"] = flags
         offsets["sourceAlignment"] = {"hAlign": h_align, "vAlign": v_align}
@@ -2134,8 +2151,12 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
             record["sourceAlignment"] = text_alignment
         existing = widget_component(node)
         if existing is not None:
+            flags = existing.get('_alignFlags', 0)
+            if flags and existing.get('_enabled') and (existing.get('_target') or {}).get('__id__', parent_id) == parent_id:
+                arr = node['_trs']['array']
+                arr[0], arr[1] = measured_widget_position(name, node, parent, flags, arr[0], arr[1])
             record.update({"mode": "widget_constraint", "reason": "Existing source anchor or stretch relation",
-                           "alignFlags": existing.get("_alignFlags", 0),
+                           "alignFlags": flags,
                            "anchorPoint": node.get("_anchorPoint")})
             continue
 
@@ -2182,7 +2203,7 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
             })
             continue
 
-        text_geometry = text_widget_geometry(cfg, node, parent)
+        text_geometry = text_widget_geometry(name, cfg, node, parent)
         if text_geometry is not None:
             flags = text_geometry.pop("_alignFlags")
             record["sourceAlignment"] = {
@@ -2351,7 +2372,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
                 row['source'] = match
         auto_review['scrolls'] = scroll_review
     objects, changes, bindings = simplify(objects, audit, decisions)
-    positioning = add_position_widgets(objects, sections, root, report)
+    positioning = add_position_widgets(objects, sections, root, report, layout)
     if specs:
         from .hd_widget_graph import bind_cross_widgets
         bind_cross_widgets(objects, builder.position_sections, layout, report, specs=specs,

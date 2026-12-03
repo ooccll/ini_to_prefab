@@ -3,7 +3,7 @@ from pathlib import Path
 import copy
 import pytest
 
-from ini_to_prefab.core import PrefabBuilder
+from ini_to_prefab.core import PrefabBuilder, add_position_widgets
 from ini_to_prefab.layout import collect_layout,rect_geometry,compare_local_layout
 from ini_to_prefab.planning import symbolic_plan
 from ini_to_prefab.toolkit import call_json
@@ -51,6 +51,66 @@ def test_hidden_prepass_is_not_used_as_final_geometry():
 def test_legitimate_final_zero_size_is_preserved():
     fact={'status':'final','rect':{'x':0,'y':0,'w':0,'h':0},'parentRect':{'x':0,'y':0,'w':100,'h':100}}
     assert rect_geometry(fact)==(0,0,-50,50)
+
+
+def test_keeps_measured_size_and_declared_position_when_parent_placement_is_unknown():
+    source = sections()
+    source['Content'] = {'._WndType': 'Handle', '._Parent': 'Root', 'Width': '1', 'Height': '2',
+                         'Left': '15', 'Top': '5'}
+    layout = facts('parent-not-final')
+    layout['nodes']['Root']['status'] = 'runtime-unknown'
+    report = {'warnings': [], 'errors': []}
+    builder = PrefabBuilder('Root', source, report, Resolver(), layout_facts=layout)
+    objects = builder.build()
+    child = objects[builder.node_ids['Content']]
+    assert child['_contentSize'] == {'__type__': 'cc.Size', 'width': 150, 'height': 80}
+    assert child['_trs']['array'][:2] == [-10, 5]
+    assert {'code': 'layout_not_final', 'node': 'Content', 'status': 'parent-not-final'} in report['warnings']
+
+
+@pytest.mark.parametrize('parent_status', ['runtime-unknown', 'final'])
+@pytest.mark.parametrize('alignment, expected, position', [
+    (None, {'_left': 21, '_top': 16}, (-79, 29)),
+    (1, {'_horizontalCenter': -29, '_verticalCenter': 12}, (-29, 12)),
+    (2, {'_right': 79, '_bottom': 40}, (71, -20)),
+    ('CENTER,CENTER,-29,-12', {'_horizontalCenter': -29, '_verticalCenter': 12}, (-29, 12)),
+    ('BOTTOMRIGHT,BOTTOMRIGHT,-79,-40', {'_right': 79, '_bottom': 40}, (21, -5)),
+    ('TOPLEFT,TOPLEFT,21,16', {'_left': 21, '_top': 16, '_right': 79, '_bottom': 40}, (-29, 12)),
+])
+def test_widget_preserves_measured_margins_with_a_different_emitted_parent_size(
+        parent_status, alignment, expected, position):
+    source = OrderedDict({
+        'Root': {'._WndType': 'WndFrame', 'Width': '300', 'Height': '120'},
+        'Parent': {'._WndType': 'WndWindow', '._Parent': 'Root', 'Width': '300', 'Height': '120'},
+        'Child': {'._WndType': 'Handle', '._Parent': 'Parent', 'Left': '91', 'Top': '93'},
+    })
+    if isinstance(alignment, int):
+        source['Child'].update({'._WndType': 'Text', 'HAlign': str(alignment), 'VAlign': str(alignment)})
+    if isinstance(alignment, str):
+        source['Child'].update({'._WndType': 'WndWindow', 'AnchorDst': '../', 'AnchorArgs': alignment})
+        if alignment.startswith('TOPLEFT'):
+            source['Child'].update(StretchAnchorDst='../', StretchAnchorArgs='true,-100,true,-56')
+    root = {'x': 5, 'y': 13, 'w': 300, 'h': 120}
+    measured_parent = dict(root, w=200, h=86)
+    measured_child = {'x': 26, 'y': 29, 'w': 100, 'h': 30}
+    # The parent either falls back to its INI size or is measured in a different visibility state.
+    parent_rect = measured_parent if parent_status == 'runtime-unknown' else root
+    layout = {'clipOwners': [], 'nodes': {
+        'Root': {'status': 'final', 'rect': root},
+        'Parent': {'status': parent_status, 'rect': parent_rect, 'parentRect': root, 'snapshot': 0},
+        'Child': {'status': 'final', 'rect': measured_child, 'parentRect': measured_parent, 'snapshot': 1},
+    }}
+    report = {'warnings': [], 'errors': []}
+    builder = PrefabBuilder('Root', source, report, Resolver(), layout_facts=layout)
+    objects = builder.build()
+    add_position_widgets(objects, source, 'Root', report, layout)
+    node_id = builder.node_ids['Child']
+    child = objects[node_id]
+    parent = objects[builder.node_ids['Parent']]
+    widget = next(o for o in objects if o['__type__'] == 'cc.Widget' and o['node']['__id__'] == node_id)
+    assert {field: widget[field] for field in expected} == expected
+    assert parent['_contentSize'] == {'__type__': 'cc.Size', 'width': 300, 'height': 120}
+    assert tuple(child['_trs']['array'][:2]) == position
 
 
 def test_probe_records_page_and_visibility_state_without_editing_source(monkeypatch,tmp_path):

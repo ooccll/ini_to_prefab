@@ -112,13 +112,23 @@ def collect_layout(ini: Path, sections: dict, *, probe_hidden=False, workers=DEF
             'statusCounts':dict(Counter(n['status'] for n in nodes.values()))}
 
 
-def rect_geometry(fact: dict, *, root=False) -> tuple[float,float,float,float] | None:
+def measured_size(fact: dict) -> tuple[float, float] | None:
+    # An unresolved parent affects local placement, but the renderer still measured this node.
+    rect = fact.get('rect')
+    if rect is not None and fact.get('status') in {'final', 'parent-not-final'}:
+        return rect['w'], rect['h']
+    return None
+
+
+def rect_geometry(fact: dict, *, root=False,
+                  parent_size: tuple[float, float] | None = None) -> tuple[float, float, float, float] | None:
     if fact.get('status')!='final' or fact.get('rect') is None:return None
     r=fact['rect'];w,h=r['w'],r['h']
     if root:return w,h,0.0,0.0
     p=fact.get('parentRect')
     if p is None:return None
-    return w,h,(r['x']+w/2)-(p['x']+p['w']/2),(p['y']+p['h']/2)-(r['y']+h/2)
+    pw, ph = parent_size if parent_size is not None else (p['w'], p['h'])
+    return w, h, r['x'] - p['x'] + (w - pw) / 2, p['y'] - r['y'] + (ph - h) / 2
 
 
 def compare_local_layout(layout: dict, state: dict) -> dict:
