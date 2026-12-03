@@ -63,8 +63,10 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
                       progress: Callable[[str], None] | None = None,
                       work_root: Path | None = None, atlas_destination: Path | None = None,
                       publication=None, existing_prefab: Path | None = None,
+                      previous_prefab: Path | None = None,
                       atlas_asset_subdir: Path | None = None,
-                      dependency_report: Path | None = None, include_ai_widgets=False) -> ConversionResult:
+                      dependency_report: Path | None = None, include_ai_widgets=False,
+                      manifest: dict | None = None) -> ConversionResult:
     ini = ini.resolve()
     if not ini.is_file():
         raise FileNotFoundError(ini)
@@ -82,7 +84,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
     assets = out_root / 'project/assets'
     atlas_asset_subdir = normalize_atlas_asset_subdir(atlas_asset_subdir or DEFAULT_ATLAS_ASSET_SUBDIR)
     atlas_stage_root = assets / atlas_asset_subdir
-    prefab = assets / 'Prefab' / (ini.stem if dependency_report else '') / (ini.stem + '.prefab')
+    prefab = assets / 'Prefab' / (ini.stem + '.prefab')
     report_path = out_root / 'result.json'
     artifacts = {'prefab': str(prefab), 'assets': str(assets), 'report': str(report_path)}
     report = {'kind': 'ini-automatic-conversion', 'ok': False, 'status': 'running',
@@ -121,19 +123,13 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         if graph['cycles'] or graph['missingParents'] or len(graph['roots']) != 1:
             raise ValueError('source must have one root and no cycles or missing parents')
         widget_audits = []
-        manifest = None
         if dependency_report:
-            from .widget_export import load_manifest, prepare_widget_bundle, subtree_audit
-            names, occupied = {}, set()
-            if publication and existing_prefab:
-                state, names, occupied = prepare_widget_bundle(publication, existing_prefab, ini, client)
-            existing_names = set(names.values())
-            manifest = load_manifest(dependency_report, ini, client, include_ai=include_ai_widgets,
-                                     names=names, occupied=occupied)
-            if publication and existing_prefab:
-                staged = out_root / 'widget-bundle.json'
-                write_json(staged, {'source': str(ini), 'names': [[*identity, name] for identity, name in sorted(names.items())]})
-                publication.add(staged, state)
+            from .widget_export import load_manifest, subtree_audit
+            if manifest is None:
+                manifest = load_manifest(dependency_report, ini, client, include_ai=include_ai_widgets)
+            if manifest['templates']:
+                prefab = prefab.parent / ini.stem / prefab.name
+                report['output'] = artifacts['prefab'] = str(prefab)
             cache = {ini: audit}
             for row in manifest['templates']:
                 source = row['source_path']
@@ -142,16 +138,6 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
                 selected = subtree_audit(cache[source], row['node'])
                 row['manifest_inputs'] = manifest['inputs']
                 widget_audits.append((row, selected))
-                if publication and existing_prefab:
-                    target = existing_prefab.parent / (row['prefab_name'] + '.prefab')
-                    publication.add_destination(target)
-                    meta = target.with_suffix('.prefab.meta')
-                    target_exists = publication.watch(target)
-                    if generate_prefab_meta:
-                        publication.add_destination(meta)
-                    meta_exists = publication.watch(meta) if generate_prefab_meta else meta.exists()
-                    if row['prefab_name'] not in existing_names and (target_exists or meta_exists):
-                        raise RuntimeError(f'Widget 输出位置在转换期间已被占用：{target}')
             report['widgetManifest'] = {k: manifest[k] for k in ('path', 'scanId', 'pending', 'excludedAi', 'includeAi')}
             report['widgetManifest']['inputs'] = manifest['inputs']
             report['widgetManifest']['targetOnly'] = sum(any(not origin['host_proven'] for origin in row['origins']) for row, _ in widget_audits)
@@ -206,7 +192,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
                                     visual_assets=visual, identity_namespace=identity_namespace)
         from .target_creator import creator_project_for_fonts
         authoring_project = creator_project_for_fonts(target_project, imported_font_root)
-        animation_target = existing_prefab
+        animation_target = previous_prefab or existing_prefab
         if animation_target is None and authoring_project is not None:
             animation_target = authoring_project / 'assets/Prefab' / prefab.name
         plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=preserve_hierarchy,
@@ -226,15 +212,15 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         save('decisions', plan['decisions'])
         save('simplification-review', plan['automaticReview'])
         existing_meta = None
-        if not generate_prefab_meta:
-            plan['graphPlan'].pop('assetUuid', None)
-        elif existing_prefab is not None:
-            target_meta = existing_prefab.with_suffix('.prefab.meta')
+        if previous_prefab or (generate_prefab_meta and existing_prefab):
+            target_meta = (previous_prefab or existing_prefab).with_suffix('.prefab.meta')
             if target_meta.is_file():
                 existing_meta = target_meta
                 old_meta = read_json(existing_meta)
                 if not old_meta.get('uuid'): raise ValueError('Existing prefab metadata has no UUID')
                 plan['graphPlan']['assetUuid'] = old_meta['uuid']
+        if not generate_prefab_meta and existing_meta is None:
+            plan['graphPlan'].pop('assetUuid', None)
         save('plan', plan)
         report.update(sourceNodes=plan['sourceNodeCount'], targetNodes=plan['targetNodeCount'],
                       visualBindings=plan['visualBindings'], localizationTables=plan['localizationTables'],
@@ -255,7 +241,11 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             shutil.copy2(existing_meta, prefab.with_suffix('.prefab.meta'))
         report['stages'][stage] = 'success'
         if manifest:
-            begin('widgets', '生成动态模板 Widget 预制')
+            message = (
+                f'正在生成 {len(widget_audits)} 个动态模板 Widget 预制'
+                if widget_audits else '检测清单中没有可导出的动态模板，跳过 Widget 生成'
+            )
+            begin('widgets', message)
             from .widget_export import generate_widget
             report['widgets'] = []
             for row, selected in widget_audits:
@@ -321,6 +311,72 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
     return ConversionResult(report['ok'], prefab, report_path, report)
 
 
+def _previous_publication_owns(ini: Path, prefab: Path, digest: str) -> bool:
+    # Flat outputs from older versions had no ownership record.
+    reports = (PROJECT_ROOT / 'reports').glob('publish_*/result.json')
+    for path in sorted(reports, reverse=True):
+        try:
+            report = read_json(path)
+        except (OSError, ValueError):
+            continue
+        if (isinstance(report, dict) and report.get('kind') == 'ini-final-conversion'
+                and report.get('ok') is True and Path(report['output']) == prefab):
+            return Path(report['input']) == ini and any(
+                Path(file['target']) == prefab and file.get('after') == digest for file in report.get('files', [])
+            )
+    return False
+
+
+def _prepare_prefab_publication(publication, ini, client, flat, grouped, manifest, generate_meta):
+    from .widget_export import assign_widget_names, prepare_widget_bundle
+
+    templates = manifest['templates'] if manifest else []
+    target, alternate = (grouped, flat) if templates else (flat, grouped)
+    state, names, previous = prepare_widget_bundle(publication, grouped, ini, client)
+    target_digest = publication.watch(target)
+    alternate_digest = publication.watch(alternate)
+    if previous is None and alternate_digest and not target_digest:
+        if not _previous_publication_owns(ini, alternate, alternate_digest):
+            raise ValueError(f'无法确认同名预制的来源：{alternate}。请选择其他 Prefab 输出目录')
+        previous = alternate
+
+    moved_prefab = None
+    moved_meta = False
+    if previous == alternate and alternate_digest:
+        meta = target.with_suffix('.prefab.meta')
+        old_meta = alternate.with_suffix('.prefab.meta')
+        moved_meta = bool(publication.watch(old_meta))
+        target_meta = publication.watch(meta) if generate_meta or moved_meta else meta.exists()
+        if target_digest or target_meta:
+            raise ValueError(f'预制迁移目标已被占用：{target}')
+        publication.remove(alternate)
+        if moved_meta:
+            publication.remove(old_meta)
+        moved_prefab = alternate
+
+    if templates:
+        existing_names = set(names.values())
+        occupied = {p.name.casefold().removesuffix('.meta').removesuffix('.prefab')
+                    for p in grouped.parent.glob('*') if p.name.casefold().endswith(('.prefab', '.prefab.meta'))}
+        assign_widget_names(templates, ini, client, names, occupied)
+        for row in templates:
+            widget = grouped.parent / (row['prefab_name'] + '.prefab')
+            meta = widget.with_suffix('.prefab.meta')
+            publication.add_destination(widget)
+            widget_exists = publication.watch(widget)
+            if generate_meta:
+                publication.add_destination(meta)
+            meta_exists = publication.watch(meta) if generate_meta else meta.exists()
+            if row['prefab_name'] not in existing_names and (widget_exists or meta_exists):
+                raise RuntimeError(f'Widget 输出位置在转换期间已被占用：{widget}')
+
+    staged = publication.work / 'widget-bundle.json'
+    write_json(staged, {'source': str(ini), 'grouped': bool(templates),
+                        'names': [[*identity, name] for identity, name in sorted(names.items())]})
+    publication.add(staged, state)
+    return moved_prefab, moved_meta
+
+
 def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: Path | None = None,
                       atlas_root: Path | None = None, imported_font_root: Path | None = None,
                       prefab_root: Path | None = None, atlas_output_root: Path | None = None,
@@ -360,8 +416,9 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
     from .publication import Publication
     prefab_root = (prefab_root or DEFAULT_PREFAB_ROOT).absolute()
     atlas_output_root = (atlas_output_root or DEFAULT_ATLAS_ROOT).absolute()
-    final_prefab = prefab_root / (ini.stem if dependency_report else '') / (ini.stem + '.prefab')
-    final_meta = final_prefab.with_suffix('.prefab.meta')
+    flat_prefab = prefab_root / (ini.stem + '.prefab')
+    grouped_prefab = prefab_root / ini.stem / flat_prefab.name
+    final_prefab = flat_prefab
     task = scratch_directory(PROJECT_ROOT / 'temp', datetime.now().strftime('publish_%Y%m%d_%H%M%S_'))
     token = uuid.uuid4().hex
     write_json(task / 'owner.json', {'token': token})
@@ -371,6 +428,19 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
               'input': str(ini), 'output': str(final_prefab), 'atlasOutput': str(atlas_output_root),
               'report': str(report_path), 'workDirectory': str(task), 'stages': {}}
     try:
+        client = None
+        manifest = None
+        if dependency_report or grouped_prefab.with_suffix('.widgets.json').is_file():
+            client = (client_root or infer_client(ini)).resolve()
+            if not ini.is_relative_to(client):
+                raise ValueError('INI is outside the selected client root')
+        if dependency_report:
+            from .widget_export import load_manifest
+            manifest = load_manifest(dependency_report, ini, client, include_ai=include_ai_widgets, assign_names=False)
+            if manifest['templates']:
+                final_prefab = grouped_prefab
+                report['output'] = str(final_prefab)
+        final_meta = final_prefab.with_suffix('.prefab.meta')
         assets = next((p for p in prefab_root.parents if p.name.lower() == 'assets'), None)
         if assets is None:
             raise ValueError('Prefab output must be inside a Creator assets directory')
@@ -384,13 +454,14 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         if generate_prefab_meta:
             destinations.append(final_meta)
         publication = Publication(task, PROJECT_ROOT / 'state/publications', destinations)
-        publication.watch(final_prefab)
+        previous_prefab, moved_meta = _prepare_prefab_publication(
+            publication, ini, client, flat_prefab, grouped_prefab, manifest, generate_prefab_meta)
         # Creator may write its own sidecar as soon as an unpaired Prefab appears.
-        if generate_prefab_meta:
+        if generate_prefab_meta or moved_meta:
             publication.watch(final_meta)
         kwargs.update(imported_font_root=fonts, atlas_destination=atlas_output_root,
                       publication=publication, existing_prefab=final_prefab, work_root=task,
-                      atlas_asset_subdir=atlas_asset_subdir)
+                      previous_prefab=previous_prefab, atlas_asset_subdir=atlas_asset_subdir, manifest=manifest)
         result = _convert_package(ini, out_root=task / 'package', **kwargs)
         report.update({k: v for k, v in result.report.items() if k in
                        {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications', 'visualBindings', 'localizationTables',
@@ -404,7 +475,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         if visual['unknowns']:
             raise RuntimeError('Resource preparation has unresolved items; see temporary visual-assets.json')
         publication.add(result.prefab_path, final_prefab)
-        if generate_prefab_meta:
+        if generate_prefab_meta or moved_meta:
             publication.add(result.prefab_path.with_suffix('.prefab.meta'), final_meta)
         final_prefabs = [final_prefab]
         for widget in report.get('widgets', []):

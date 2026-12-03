@@ -41,7 +41,7 @@ def _widget_label(value):
     return re.sub(r'[^A-Za-z0-9_]', '_', value).strip('_') or 'Node'
 
 
-def _assign_widget_names(templates, ini, client, names, occupied):
+def assign_widget_names(templates, ini, client, names, occupied):
     used = {ini.stem.casefold(), *occupied, *(name.casefold() for name in names.values())}
     conflicts = []
     for row in sorted(templates, key=lambda r: (r['source_path'] != ini, r['ini'].casefold(), r['node'])):
@@ -68,27 +68,28 @@ def _assign_widget_names(templates, ini, client, names, occupied):
 
 
 def prepare_widget_bundle(publication, prefab, ini, client):
-    """Claim the source and names outside Creator assets, with the prefab transaction."""
+    """Use the grouped path as the stable ownership key for either output layout."""
     key = hashlib.sha256(str(prefab.resolve()).casefold().encode()).hexdigest()
     state = publication.journal_root / 'widget-bundles' / (key + '.json')
     legacy = prefab.with_suffix('.widgets.json')
     names = {}
+    previous = None
     if publication.watch(state):
         record = read_json(state)
         owned = Path(record['source']) == ini
         names = {(source, node): name for source, node, name in record['names']}
-    elif publication.watch(legacy):
+        previous = prefab if record.get('grouped', True) else prefab.parent.parent / prefab.name
+    elif client is not None and publication.watch(legacy):
         owned = read_json(legacy).get('sourceIni') == ini.relative_to(client).as_posix()
+        previous = prefab
     else:
         owned = True
     if not owned:
         raise ValueError('INI 同名输出目录已属于另一个源界面，请选择不同的 Prefab 输出目录')
-    occupied = {p.name.casefold().removesuffix('.meta').removesuffix('.prefab')
-                for p in prefab.parent.glob('*') if p.name.casefold().endswith(('.prefab', '.prefab.meta'))}
-    return state, names, occupied
+    return state, names, previous
 
 
-def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, names=None, occupied=()):
+def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, names=None, occupied=(), assign_names=True):
     path, ini, client = Path(path).resolve(), ini.resolve(), client.resolve()
     data = read_json(path)
     if data.get('schema_version') == 1 and 'records' in data:
@@ -208,7 +209,8 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, name
             raise ValueError(f'模板源文件缺少扫描快照：{source}')
         seen[identity] = dict(row, source_path=source)
         templates.append(seen[identity])
-    _assign_widget_names(templates, ini, client, {} if names is None else names, occupied)
+    if assign_names:
+        assign_widget_names(templates, ini, client, {} if names is None else names, occupied)
     return {'path': str(path), 'scanId': data['scan_id'], 'inputs': inputs, 'templates': templates,
             'pending': interface.get('pending', []), 'unresolvedLoads': unresolved_loads, 'legacyPending': legacy_pending,
             'excludedAi': 0 if include_ai else len(interface.get('ai_templates', [])),

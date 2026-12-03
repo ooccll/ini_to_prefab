@@ -139,10 +139,12 @@ def test_ai_templates_require_explicit_opt_in(interface):
 def test_package_emits_main_and_only_template_subtrees(interface, tmp_path):
     ini, client, manifest = interface
     package = tmp_path / 'package'
-    result = automatic_convert(ini, out_root=package, dependency_report=manifest)
+    messages = []
+    result = automatic_convert(ini, out_root=package, dependency_report=manifest, progress=messages.append)
     assert result.ok, result.report
     assert result.prefab_path.parent.name == 'Screen'
     assert len(result.report['widgets']) == 2
+    assert '正在生成 2 个动态模板 Widget 预制' in messages
     mapping_path = Path(result.report['artifacts']['widgets'])
     assert mapping_path == package / 'widgets.json'
     assert not list(result.prefab_path.parent.glob('*.widgets.json'))
@@ -162,6 +164,55 @@ def test_package_emits_main_and_only_template_subtrees(interface, tmp_path):
             assert len(call_json('prefab_tool', 'find', prefab, '--name', '^Image_Badge$')['matches']) == 1
             assert not call_json('prefab_tool', 'find', prefab, '--name', '^Sibling$')['matches']
         assert prefab.with_suffix('.prefab.meta').is_file()
+
+
+@pytest.mark.parametrize('publish', [True, False], ids=['publish', 'package'])
+def test_empty_manifest_writes_only_main_in_prefab_root(interface, tmp_path, publish):
+    ini, _, manifest = interface
+    ini.with_suffix('.lua').write_text('-- no dynamic templates\n', encoding='gbk')
+    report, _ = scan(ini)
+    save_report(report, manifest.parent)
+    if publish:
+        assets = tmp_path / 'project/assets'
+        output = dict(prefab_root=assets / 'Prefab', atlas_output_root=assets / 'UIAtlas')
+    else:
+        package = tmp_path / 'package'
+        assets = package / 'project/assets'
+        output = dict(out_root=package)
+    messages = []
+    result = automatic_convert(ini, dependency_report=manifest, progress=messages.append, **output)
+    assert result.ok, result.report
+    assert '检测清单中没有可导出的动态模板，跳过 Widget 生成' in messages
+    assert not any('动态模板 Widget 预制' in message for message in messages)
+    assert result.prefab_path == assets / 'Prefab/Screen.prefab'
+    assert list(result.prefab_path.parent.glob('*.prefab')) == [result.prefab_path]
+    assert not (assets / 'Prefab/Screen').exists()
+    assert result.report['widgets'] == []
+    mapping = json.loads((result.report_path.parent / 'widgets.json').read_text(encoding='utf-8'))
+    assert mapping['widgets'] == []
+
+
+@pytest.mark.parametrize('include_ai', [False, True], ids=['exclude-ai', 'include-ai'])
+def test_ai_only_templates_group_prefabs_only_when_adopted(interface, tmp_path, include_ai):
+    ini, client, manifest = interface
+    data = json.loads(manifest.read_text(encoding='utf-8'))
+    entry = data['interfaces'][ini.relative_to(client).as_posix()]
+    entry['ai_templates'] = [dict(entry['templates'][0], resolution='ai_suggestion')]
+    entry['templates'] = []
+    manifest.write_text(json.dumps(data), encoding='utf-8')
+    assets = tmp_path / 'project/assets'
+    result = automatic_convert(ini, prefab_root=assets / 'Prefab', atlas_output_root=assets / 'UIAtlas',
+                               dependency_report=manifest, include_ai_widgets=include_ai)
+    assert result.ok, result.report
+    assert result.report['widgetManifest']['excludedAi'] == (0 if include_ai else 1)
+    if include_ai:
+        widget, = result.report['widgets']
+        assert Path(widget['prefab']) == assets / 'Prefab/Screen/WidgetHandle_Cell.prefab'
+        assert result.prefab_path == assets / 'Prefab/Screen/Screen.prefab'
+    else:
+        assert result.report['widgets'] == []
+        assert result.prefab_path == assets / 'Prefab/Screen.prefab'
+        assert not (assets / 'Prefab/Screen').exists()
 
 
 def test_widget_failure_does_not_publish_main(interface, tmp_path):
@@ -198,9 +249,71 @@ def test_widget_final_publication_is_grouped_and_preserves_meta(interface, tmp_p
     other = ini.parent / 'other' / ini.name
     other.parent.mkdir()
     other.write_bytes(ini.read_bytes())
-    conflict = automatic_convert(other, **kwargs)
+    lua = ini.with_suffix('.lua').read_text(encoding='gbk')
+    other.with_suffix('.lua').write_text(lua.replace('Default/Screen.ini', 'Default/other/Screen.ini'), encoding='gbk')
+    other_report, _ = scan(other)
+    other_scan = tmp_path / 'other_scan'
+    save_report(other_report, other_scan)
+    other_manifest = other_scan / manifest.name
+    assert load_manifest(other_manifest, other, client)['templates']
+    conflict = automatic_convert(other, **(kwargs | {'dependency_report': other_manifest}))
     assert not conflict.ok
     assert 'INI 同名输出目录已属于另一个源界面' in conflict.report['error']
+
+
+def test_same_source_relocates_main_and_preserves_legacy_meta_when_layout_changes(interface, tmp_path, monkeypatch):
+    from ini_to_prefab import pipeline
+
+    ini, client, manifest = interface
+    assets = tmp_path / 'project/assets'
+    output = dict(prefab_root=assets / 'Prefab', atlas_output_root=assets / 'UIAtlas', dependency_report=manifest)
+    grouped = automatic_convert(ini, **output)
+    assert grouped.ok, grouped.report
+    assert grouped.prefab_path == assets / 'Prefab/Screen/Screen.prefab'
+    grouped_meta = grouped.prefab_path.with_suffix('.prefab.meta')
+    meta = grouped_meta.read_bytes()
+    widget_paths = {Path(row['prefab']) for row in grouped.report['widgets']}
+    assert widget_paths
+
+    targets = [Path(row['target']) for row in grouped.report['files']]
+    state, = (target for target in targets if target.parent.name == 'widget-bundles')
+    record = json.loads(state.read_text(encoding='utf-8'))
+    state.write_text(json.dumps({key: record[key] for key in ('source', 'names')}), encoding='utf-8')
+    original = manifest.read_bytes()
+    data = json.loads(original)
+    data['interfaces'][ini.relative_to(client).as_posix()]['templates'] = []
+    manifest.write_text(json.dumps(data), encoding='utf-8')
+    flat_path = assets / 'Prefab/Screen.prefab'
+    flat_meta = flat_path.with_suffix('.prefab.meta')
+
+    def reject_flat_output(tool, command, path, *args, **kwargs):
+        if tool == 'prefab_tool' and command == 'validate' and path == flat_path:
+            return {'errors': 1}
+        return call_json(tool, command, path, *args, **kwargs)
+
+    with monkeypatch.context() as context:
+        context.setattr(pipeline, 'call_json', reject_flat_output)
+        failed = automatic_convert(ini, generate_prefab_meta=False, **output)
+    assert not failed.ok and 'Final prefab validation failed' in failed.report['error']
+    assert grouped.prefab_path.is_file() and grouped_meta.read_bytes() == meta
+    assert not flat_path.exists() and not flat_meta.exists()
+
+    flat = automatic_convert(ini, generate_prefab_meta=False, **output)
+    assert flat.ok, flat.report
+    assert flat.prefab_path == flat_path
+    assert flat_meta.read_bytes() == meta
+    assert not grouped.prefab_path.exists()
+    assert not grouped_meta.exists()
+    assert all(path.is_file() for path in widget_paths)
+
+    manifest.write_bytes(original)
+    restored = automatic_convert(ini, **output)
+    assert restored.ok, restored.report
+    assert restored.prefab_path == grouped.prefab_path
+    assert grouped_meta.read_bytes() == meta
+    assert not flat.prefab_path.exists()
+    assert not flat_meta.exists()
+    assert {Path(row['prefab']) for row in restored.report['widgets']} == widget_paths
 
 
 def test_widget_final_validation_failure_rolls_back_entire_bundle(interface, tmp_path, monkeypatch):

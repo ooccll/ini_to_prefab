@@ -75,6 +75,98 @@ else:
     assert 'GUI_STARTUP_OK' in result.stdout
 
 
+@pytest.mark.parametrize(('widget_count', 'expected'), [
+    (0, '本次未生成动态 Widget。'),
+    (2, '本次已发布 2 个动态 Widget。'),
+], ids=['no-widgets', 'two-widgets'])
+def test_gui_reports_published_widget_count(widget_count, expected, tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    code = r"""
+import sys
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, ttk
+
+from ini_to_prefab import pipeline, reference_repair
+from ini_to_prefab.core import ConversionResult
+from ini_to_prefab.gui import App
+
+workspace, count, expected = sys.argv[1:]
+base = Path(workspace)
+widget_count = int(count)
+ini = base / 'LoginPassword.ini'
+manifest = base / 'conversion-manifest.json'
+flat = base / 'Prefab/LoginPassword.prefab'
+nested = base / 'Prefab/LoginPassword/LoginPassword.prefab'
+prefab = nested if widget_count else flat
+report = base / 'reports/result.json'
+
+def convert(source, **kwargs):
+    assert source == ini
+    assert kwargs['dependency_report'] == manifest
+    return ConversionResult(True, prefab, report, {
+        'input': str(source),
+        'widgets': [{'name': f'Widget{index}'} for index in range(widget_count)],
+        'widgetManifest': {'pending': ['pending-one'], 'excludedAi': 1},
+    })
+
+def repair(path, **kwargs):
+    assert path == prefab
+    return ConversionResult(True, path, report, {'changedReferences': 3})
+
+def unexpected_dialog(**kwargs):
+    raise AssertionError('The successful conversion identifies the prefab to repair')
+
+pipeline.automatic_convert = convert
+reference_repair.repair_references = repair
+filedialog.askopenfilename = unexpected_dialog
+try:
+    app = App(settings_file=base / 'settings.json')
+except tk.TclError as exc:
+    print(str(exc))
+    raise SystemExit(77)
+app.withdraw()
+try:
+    labels = [widget.cget('text') for widget in app.prefab_button.master.winfo_children()
+              if isinstance(widget, ttk.Label)]
+    assert '动态预制存入 INI 同名子目录。' not in labels
+    app.ini.set(str(ini))
+    app.output.set(str(base / 'Prefab'))
+    app.atlas.set(str(base / 'UIAtlas'))
+    app.dependency_report.set(str(manifest))
+    app._run()
+    deadline = time.monotonic() + 5
+    while app.running and time.monotonic() < deadline:
+        app.update()
+        time.sleep(0.01)
+    assert not app.running, 'GUI conversion worker did not finish'
+    text = app.log.get('1.0', 'end')
+    assert expected in text, text
+    assert '未解析入口：1 个' in text, text
+    assert '未采用 AI 建议：1 个' in text, text
+    assert app.prefab_dir == prefab.parent
+    assert app.result_dir == report.parent
+    nested.parent.mkdir(parents=True)
+    nested.touch()
+    flat.touch()
+    app._repair()
+    deadline = time.monotonic() + 5
+    while app.running and time.monotonic() < deadline:
+        app.update()
+        time.sleep(0.01)
+    assert not app.running, 'GUI repair worker did not finish'
+    assert '修复 3 处引用' in app.log.get('1.0', 'end')
+finally:
+    app.destroy()
+"""
+    result = subprocess.run([sys.executable, '-X', 'utf8', '-c', code, str(tmp_path), str(widget_count), expected],
+                            cwd=root, capture_output=True, text=True, encoding='utf-8', timeout=15)
+    if result.returncode == 77:
+        pytest.skip('Tk display unavailable')
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_gui_remembers_paths_and_options_across_restart(tmp_path):
     root=Path(__file__).resolve().parents[1]
     code=r"""
@@ -121,33 +213,65 @@ print('GUI_SETTINGS_OK')
     assert 'GUI_SETTINGS_OK' in result.stdout
 
 
-def test_gui_repair_button_uses_selected_prefab_and_reports_result(tmp_path):
-    root=Path(__file__).resolve().parents[1]
-    code=r"""
-import sys,time
+@pytest.mark.parametrize('layout', ['missing', 'flat', 'nested', 'choose'])
+def test_gui_repair_button_uses_selected_prefab_and_reports_result(tmp_path, layout):
+    root = Path(__file__).resolve().parents[1]
+    code = r"""
+import sys
+import time
 from pathlib import Path
+from tkinter import filedialog
+
 from ini_to_prefab.gui import App
 from ini_to_prefab.core import ConversionResult
 import ini_to_prefab.reference_repair as repair
-base=Path(sys.argv[1])
-expected=base/'Prefab/Selected.prefab'
-def fake(prefab,**kwargs):
-    assert prefab==expected
-    return ConversionResult(True,prefab,base/'report.json',{'changedReferences':3,'ok':True})
-repair.repair_references=fake
-app=App(settings_file=base/'settings.json');app.withdraw()
-app.ini.set(str(base/'Selected.ini'));app.output.set(str(base/'Prefab'))
+
+base = Path(sys.argv[1])
+layout = sys.argv[2]
+flat = base / 'Prefab/Selected.prefab'
+nested = base / 'Prefab/Selected/Selected.prefab'
+if layout in ('flat', 'choose'):
+    flat.parent.mkdir(parents=True)
+    flat.touch()
+if layout in ('nested', 'choose'):
+    nested.parent.mkdir(parents=True)
+    nested.touch()
+expected = nested if layout in ('nested', 'choose') else flat
+
+def choose_file(**kwargs):
+    assert layout == 'choose', 'Only an ambiguous output should open a file dialog'
+    return str(nested)
+
+def fake(prefab, **kwargs):
+    assert prefab == expected
+    if layout == 'missing':
+        raise FileNotFoundError(prefab)
+    return ConversionResult(True, prefab, base / 'report.json', {'changedReferences': 3})
+
+filedialog.askopenfilename = choose_file
+repair.repair_references = fake
+app = App(settings_file=base / 'settings.json')
+app.withdraw()
+app.ini.set(str(base / 'Selected.ini'))
+app.output.set(str(flat.parent))
+if layout != 'nested':
+    app.dependency_report.set(str(base / 'missing-manifest.json'))
 app._repair()
-assert str(app.run_button.cget('state'))=='disabled'
-assert str(app.repair_button.cget('state'))=='disabled'
-deadline=time.monotonic()+5
-while app.running and time.monotonic()<deadline:
-    app.update();time.sleep(.01)
-assert not app.running
-assert '修复 3 处引用' in app.log.get('1.0','end')
-assert str(app.repair_button.cget('state'))=='normal'
+assert str(app.run_button.cget('state')) == 'disabled'
+assert str(app.repair_button.cget('state')) == 'disabled'
+deadline = time.monotonic() + 5
+while app.running and time.monotonic() < deadline:
+    app.update()
+    time.sleep(0.01)
+assert not app.running, 'GUI repair worker did not finish'
+text = app.log.get('1.0', 'end')
+if layout == 'missing':
+    assert '资源引用检查' in text and str(expected) in text
+else:
+    assert '修复 3 处引用' in text
+assert str(app.repair_button.cget('state')) == 'normal'
 app.destroy()
 """
-    result=subprocess.run([sys.executable,'-X','utf8','-c',code,str(tmp_path)],cwd=root,
-                          capture_output=True,text=True,encoding='utf-8',timeout=15)
-    assert result.returncode==0,result.stdout+result.stderr
+    result = subprocess.run([sys.executable, '-X', 'utf8', '-c', code, str(tmp_path), layout],
+                            cwd=root, capture_output=True, text=True, encoding='utf-8', timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr

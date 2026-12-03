@@ -35,6 +35,7 @@ class App(tk.Tk):
         self.running = False
         self.result_dir = None
         self.prefab_dir = None
+        self.last_conversion: tuple[Path, Path] | None = None
         self._build()
         if warning: self.log.insert('end', warning + '\n')
         self.protocol('WM_DELETE_WINDOW', self._close)
@@ -72,7 +73,6 @@ class App(tk.Tk):
         self.open_button.grid(row=actions_row + 4, column=2)
         self.prefab_button = ttk.Button(root, text='打开 Prefab 目录', command=self._open_prefab, state='disabled')
         self.prefab_button.grid(row=actions_row + 4, column=1, sticky='e')
-        ttk.Label(root, text='动态预制存入 INI 同名子目录。').grid(row=actions_row + 4, column=0, sticky='w')
         self.repair_button = ttk.Button(root, text='检查/修复资源引用', command=self._repair)
         self.repair_button.grid(row=actions_row + 5, column=0, sticky='w', pady=8)
         ttk.Label(root, text='Cocos 完成导入后，可检查当前 INI 对应的 Prefab。').grid(row=actions_row + 5, column=1, columnspan=2, sticky='w')
@@ -134,8 +134,29 @@ class App(tk.Tk):
         if not self.ini.get().strip() or not self.output.get().strip():
             messagebox.showerror('缺少路径', '请选择源 INI 并填写 Prefab 输出目录。')
             return
-        stem = Path(self.ini.get().strip()).stem
-        prefab = Path(self.output.get().strip()) / (stem if self.dependency_report.get().strip() else '') / (stem + '.prefab')
+        ini = Path(self.ini.get().strip())
+        output = Path(self.output.get().strip())
+        prefab = output / (ini.stem + '.prefab')
+        nested = output / ini.stem / prefab.name
+        if nested.is_file():
+            if prefab.is_file():
+                candidates = {path.resolve(): path for path in (prefab, nested)}
+                source, previous = self.last_conversion or (None, None)
+                if source == ini.resolve() and previous in candidates:
+                    prefab = candidates[previous]
+                else:
+                    selected = filedialog.askopenfilename(parent=self, title='选择要检查的 Prefab',
+                                                          initialdir=str(output), initialfile=prefab.name,
+                                                          filetypes=[('Prefab', '*.prefab')])
+                    if not selected:
+                        return
+                    choice = candidates.get(Path(selected).resolve())
+                    if choice is None:
+                        messagebox.showerror('所选 Prefab 不匹配', f'请选择当前 INI 对应的文件。\n\n{prefab}\n{nested}')
+                        return
+                    prefab = choice
+            else:
+                prefab = nested
         self._save_settings()
         self.running = True
         self.run_button.configure(state='disabled')
@@ -191,6 +212,8 @@ class App(tk.Tk):
                         self.prefab_button.configure(state='normal' if payload.ok else 'disabled')
                         self.open_button.configure(state='normal')
                         if payload.ok:
+                            if source := payload.report.get('input'):
+                                self.last_conversion = (Path(source).resolve(), payload.prefab_path.resolve())
                             review = payload.report.get('reviewSummary', {})
                             self.log.insert('end', f"图集：{payload.report.get('atlasOutput', '')}\n报告：{payload.report_path}\n")
                             if payload.report.get('cleanup') == 'failed':
@@ -198,7 +221,10 @@ class App(tk.Tk):
                             self.log.insert('end', f"\nPrefab：{payload.prefab_path}\n自动简化操作：{review.get('selected', 0)}；保留项：{review.get('retained', 0)}\n静态转换已完成，转换告警和运行时待确认项见报告。\n")
                             if payload.report.get('widgetManifest'):
                                 info = payload.report['widgetManifest']
-                                self.log.insert('end', f"动态 Widget：{len(payload.report.get('widgets', []))} 个；未解析入口：{len(info['pending'])} 个；未采用 AI 建议：{info['excludedAi']} 个。\n")
+                                count = len(payload.report.get('widgets', []))
+                                summary = f'本次已发布 {count} 个动态 Widget。' if count else '本次未生成动态 Widget。'
+                                self.log.insert('end', f"{summary}\n未解析入口：{len(info['pending'])} 个。"
+                                                       f"未采用 AI 建议：{info['excludedAi']} 个。\n")
                         else:
                             self.log.insert('end', '转换失败：' + payload.report.get('error', '') + '\n现场：' + payload.report.get('workDirectory', '') + '\n')
                     if duration_text:
