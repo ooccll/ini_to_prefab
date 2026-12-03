@@ -1,4 +1,4 @@
-"""Match fixed, start-aligned KItemFlexHandle rows to a Creator 2.4 Grid."""
+"""Match fixed Flex layouts to the target's existing Creator Layout component."""
 import math
 
 
@@ -8,6 +8,7 @@ EDGES = ('Left', 'Top', 'Right', 'Bottom')
 SIZE_LIMITS = ('FlexMinWidth', 'FlexMinHeight', 'FlexMaxWidth', 'FlexMaxHeight')
 ITEM_FIELDS = ('FlexGrow', 'FlexShrink', 'FlexBasis', 'AspectRatio', *SIZE_LIMITS,
                *('FlexMargin' + edge for edge in EDGES))
+FLEX_TYPES = {'FlexHandle', 'WndFlexContainer'}
 
 
 def _row_padding(builder, name, cfg, children):
@@ -66,22 +67,100 @@ def _row_padding(builder, name, cfg, children):
     return padding
 
 
+def _arranged_flex(builder, name, cfg, children):
+    from .hd_layout_arrangement import prove_layout
+
+    for field in ('Direction', 'AlignItems', 'AlignContent', 'AutoLength'):
+        if float(cfg.get(field, ROW_DEFAULTS[field])) != ROW_DEFAULTS[field]:
+            raise ValueError(f'{field}={cfg[field]} 超出固定矩形、正向起点对齐的布局范围')
+    direction = float(cfg.get('FlexDirection', ROW_DEFAULTS['FlexDirection']))
+    if direction not in {0, 2}:
+        raise ValueError(f'FlexDirection={cfg["FlexDirection"]} 使用了反向排列')
+    wrap = float(cfg.get('Wrap', ROW_DEFAULTS['Wrap']))
+    if wrap not in {0, 1}:
+        raise ValueError(f'Wrap={cfg["Wrap"]} 使用了反向换行')
+    if builder._layout_resize(cfg) or any(float(cfg.get(key, 0)) for key in SIZE_LIMITS):
+        raise ValueError('需要没有 Flex 尺寸限制的固定容器')
+    parent = builder.sections.get(cfg.get('._Parent'), {})
+    while parent.get('._WndType') in FLEX_TYPES:
+        if float(parent.get('Direction', ROW_DEFAULTS['Direction'])) != ROW_DEFAULTS['Direction']:
+            raise ValueError('外层 Flex 容器使用了不同的阅读方向')
+        parent = builder.sections.get(parent.get('._Parent'), {})
+
+    padding = {'Padding' + edge: float(cfg.get('FlexPadding' + edge, 0)) for edge in EDGES}
+    if any(value < 0 or not math.isfinite(value) for value in padding.values()):
+        raise ValueError('Layout 需要有限的非负内边距')
+    facts = (builder.layout_facts or {}).get('nodes', {})
+    for child in children:
+        item = builder.sections[child]
+        if cfg.get('._WndType') == 'WndFlexContainer' and not item.get('._WndType', '').startswith('Wnd'):
+            raise ValueError(f'{child} 不是参与源窗口 Flex 排列的子窗口')
+        for field in ITEM_FIELDS:
+            if float(item.get(field, 0)) != 0:
+                raise ValueError(f'{child}.{field}={item[field]} 需要逐项尺寸或边距规则')
+        sources = facts.get(child, {}).get('sources', {})
+        if any(sources.get(axis, {}).get('known') and
+               (sources[axis].get('source') != 'flex-yoga' or sources[axis].get('target') != name)
+               for axis in ('x', 'y')):
+            raise ValueError(f'{child} 的源坐标由其它布局控制')
+
+    horizontal = direction == 2
+    centered = float(cfg['JustifyContent']) == 1
+    options = {
+        'layout_type': 3 if wrap else (1 if horizontal else 2),
+        'start_axis': 0 if horizontal else 1,
+        'horizontal_direction': 2 if centered and horizontal else 0,
+        'vertical_direction': 2 if centered and not horizontal else 1,
+        'spacing_mode_x': int(not centered and horizontal),
+        'spacing_mode_y': int(not centered and not horizontal),
+        'resize': 0,
+    }
+    max_delta = prove_layout(builder, name, options, padding=padding, pixel_rounding=True)
+    return {**padding, '_layoutOptions': options}, max_delta
+
+
+def _flex_source(cfg):
+    return {k: v for k, v in cfg.items() if k in ROW_DEFAULTS or k.startswith('Flex')
+            or k in {'Width', 'Height', 'AutoSize', 'AspectRatio'}}
+
+
 def flex_row_grids(builder):
     grids = {}
     scroll_layouts = {spec.get('content') for spec in builder.scroll_specs.values()
                       if spec.get('layout', 'none') != 'none'}
+    supports_arrangement = builder.visual_assets.get('hdCapabilities', {}).get('layoutArrangement')
     for name, cfg in builder.sections.items():
-        if cfg.get('._WndType') != 'FlexHandle':
+        typ = cfg.get('._WndType')
+        if typ not in FLEX_TYPES or (typ == 'WndFlexContainer' and name in builder.scroll_specs):
             continue
         children = builder.children.get(name, [])
         try:
+            justify = float(cfg.get('JustifyContent', ROW_DEFAULTS['JustifyContent']))
+            arranged = supports_arrangement and justify in {1, 4}
             if name in scroll_layouts:
                 raise ValueError('滚动内容使用显式指定的 Layout')
+            if arranged:
+                if name in builder.scroll_specs:
+                    raise ValueError('滚动组件使用独立的内容节点排列')
+                grid, max_delta = _arranged_flex(builder, name, cfg, children)
+                grids[name] = grid
+                binding = {'source': _flex_source(cfg), 'target': grid['_layoutOptions'],
+                           'maxInitialOffset': max_delta, 'runtimeVerified': False}
+                builder.visual_bindings.setdefault(name, {})['layoutArrangement'] = binding
+                if max_delta > 1e-5:
+                    builder.report['warnings'].append({
+                        'code': 'hd_flex_layout_rounding', 'node': name, 'maxPositionDelta': max_delta,
+                        'reason': 'DX Layout 的逻辑坐标与旧端 Yoga 取整后的坐标存在亚像素差异。',
+                    })
+                continue
+            if typ == 'WndFlexContainer' and not supports_arrangement:
+                raise ValueError('目标工程缺少可导出的 DX 布局居中和平均分布能力')
+            if typ == 'WndFlexContainer' or (supports_arrangement and justify != ROW_DEFAULTS['JustifyContent']):
+                raise ValueError(f'JustifyContent={justify:g} 超出 DX Layout 的居中和两侧平均分布范围')
             grids[name] = _row_padding(builder, name, cfg, children)
         except ValueError as exc:
             builder.report['warnings'].append({'code': 'container_mapping_requires_decision',
-                'node': name, 'type': 'FlexHandle', 'reason': str(exc),
-                'source': {k: v for k, v in cfg.items() if k in ROW_DEFAULTS or k.startswith('Flex')}})
+                'node': name, 'type': typ, 'reason': str(exc), 'source': _flex_source(cfg)})
             continue
         warning = {'code': 'flex_grid_limits', 'node': name,
                    'reason': 'Grid 随可见子项尺寸换行。单项超出可用宽度时，Creator 会跳过该项定位。'}

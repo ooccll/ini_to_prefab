@@ -64,3 +64,113 @@ def test_unsupported_flex_keeps_static_layout_and_reports_reason(options):
     assert 'cc.Layout' not in nodes['List']
     assert any(w['node'] == 'List' and w['code'] == 'container_mapping_requires_decision'
                and w['reason'] for w in report['warnings'] if 'node' in w)
+
+
+def arranged_flex(*, container_type, justify, wrap, bounds, vertical=False, capable=True,
+                  container_fields=None, child_fields=None, scroll_layout=None, source_axes=None):
+    sections = {
+        'Root': {'._WndType': 'WndFrame'},
+        'Options': {'._Parent': 'Root', '._WndType': container_type,
+                    'Width': str(bounds[0][2]), 'Height': str(bounds[0][3]),
+                    'JustifyContent': str(justify),
+                    **({'Wrap': str(wrap)} if wrap is not None else {}),
+                    'FlexDirection': '0' if vertical else '2', **(container_fields or {})},
+    }
+    item_type = 'WndButton' if container_type == 'WndFlexContainer' else 'Image'
+    rects = {name: dict(zip(('x', 'y', 'w', 'h'), box))
+             for name, box in zip(('Options', *(f'Item{i}' for i in range(1, len(bounds)))), bounds)}
+    for name, rect in rects.items():
+        if name != 'Options':
+            sections[name] = {'._Parent': 'Options', '._WndType': item_type,
+                              'Width': str(rect['w']), 'Height': str(rect['h']),
+                              **((child_fields or {}).get(name, {}))}
+    rects['Root'] = rects['Options']
+    scroll_specs = None
+    if scroll_layout:
+        sections['Viewport'] = {'._Parent': 'Root', '._WndType': 'WndScroll',
+                                'ScrollHandle': 'Options'}
+        sections['Options']['._Parent'] = 'Viewport'
+        rects['Viewport'] = rects['Options']
+        scroll_specs = {'Viewport': {'content': 'Options', 'layout': scroll_layout}}
+    facts = {name: {'status': 'final', 'rect': r, 'snapshot': 0,
+                    'parentRect': rects.get(sections[name].get('._Parent')),
+                    'sources': (source_axes or {}).get(name, {})} for name, r in rects.items()}
+    report = {'warnings': []}
+    builder = PrefabBuilder('Root', sections, report, None, scroll_specs=scroll_specs,
+                            layout_facts={'nodes': facts, 'snapshots': [{}], 'clipOwners': []},
+                            visual_assets={'hdCapabilities': {'layoutArrangement': capable}})
+    objects = builder.build()
+    option_node = objects[builder.node_ids['Options']]
+    layouts = [objects[ref['__id__']] for ref in option_node['_components']
+               if objects[ref['__id__']]['__type__'] == 'cc.Layout']
+    return layouts, report['warnings'], builder.visual_bindings.get('Options', {})
+
+
+@pytest.mark.parametrize(('container_type', 'justify', 'wrap', 'vertical', 'bounds', 'expected', 'delta'), [
+    ('WndFlexContainer', 4, None, False,
+     [(0, 0, 514, 48), (80, 0, 98, 32), (337, 0, 98, 32)], (3, 0, 0, 1, 1, 0), .5),
+    ('WndFlexContainer', 4, None, False,
+     [(0, 0, 300, 28), (6, 0, 88, 28), (106, 0, 88, 28), (206, 0, 88, 28),
+      (31, 28, 88, 28), (181, 28, 88, 28)], (3, 0, 0, 1, 1, 0), None),
+    ('FlexHandle', 1, 1, False,
+     [(0, 0, 300, 80), (18, 0, 88, 28), (106, 0, 88, 28), (194, 0, 88, 28),
+      (62, 28, 88, 28), (150, 28, 88, 28)], (3, 0, 2, 1, 0, 0), None),
+    ('FlexHandle', 4, 0, True,
+     [(0, 0, 48, 514), (0, 80, 32, 98), (0, 337, 32, 98)], (2, 1, 0, 1, 0, 1), .5),
+])
+def test_dx_flex_arrangement(container_type, justify, wrap, vertical, bounds, expected, delta):
+    layouts, warnings, bindings = arranged_flex(container_type=container_type, justify=justify, wrap=wrap,
+                                                vertical=vertical, bounds=bounds)
+    layout, = layouts
+    assert layout['_resize'] == 0
+    assert tuple(layout.get('_N$' + key, 0) for key in
+                 ('layoutType', 'startAxis', 'horizontalDirection', 'verticalDirection',
+                  'spacingModeX', 'spacingModeY')) == expected
+    assert bindings['layoutArrangement']['source']['JustifyContent'] == str(justify)
+    deltas = [warning['maxPositionDelta'] for warning in warnings if warning['code'] == 'hd_flex_layout_rounding']
+    assert deltas == ([] if delta is None else [delta])
+    assert not any(warning['code'] == 'container_mapping_requires_decision' and warning['node'] == 'Options'
+                   for warning in warnings)
+
+
+def test_dx_flex_arrangement_skips_initially_hidden_items():
+    layouts, _, bindings = arranged_flex(container_type='WndFlexContainer', justify=4, wrap=1,
+                                         bounds=[(0, 0, 514, 48), (208, 0, 98, 32), (0, 0, 98, 32)],
+                                         child_fields={'Item2': {'LockShowAndHide': '1'}})
+    layout, = layouts
+    assert layout['_N$spacingModeX'] == 1
+    assert bindings['layoutArrangement']['source']['JustifyContent'] == '4'
+
+
+@pytest.mark.parametrize('options', [
+    {'capable': False},
+    {'capable': False, 'container_type': 'WndFlexContainer'},
+    {'container_fields': {'AutoLength': '1'}},
+    {'container_fields': {'Direction': '2'}},
+    {'container_fields': {'AlignItems': '2'}},
+    {'container_fields': {'Wrap': '2'}},
+    {'child_fields': {'Item1': {'FlexMarginLeft': '5'}}},
+    {'child_fields': {'Item1': {'FlexShrink': '1'}}},
+    {'source_axes': {'Item1': {'x': {'known': True, 'source': 'anchor', 'target': 'Options'}}}},
+    {'container_type': 'WndFlexContainer', 'justify': 5},
+    {'bounds': [(0, 0, 514, 48), (82, 0, 98, 32), (337, 0, 98, 32)]},
+])
+def test_dx_flex_arrangement_preserves_ineligible_source(options):
+    defaults = {'container_type': 'FlexHandle', 'justify': 4, 'wrap': 1,
+                'bounds': [(0, 0, 514, 48), (80, 0, 98, 32), (337, 0, 98, 32)]}
+    layouts, warnings, bindings = arranged_flex(**(defaults | options))
+    assert layouts == []
+    assert 'layoutArrangement' not in bindings
+    report, = [warning for warning in warnings if warning['code'] == 'container_mapping_requires_decision']
+    assert report['source']['JustifyContent'] == str(options.get('justify', 4)) and report['reason']
+
+
+def test_explicit_scroll_layout_takes_precedence_over_dx_flex_arrangement():
+    layouts, warnings, bindings = arranged_flex(container_type='FlexHandle', justify=4, wrap=1,
+                                                bounds=[(0, 0, 514, 48), (80, 0, 98, 32), (337, 0, 98, 32)],
+                                                scroll_layout='horizontal')
+    layout, = layouts
+    assert layout['_N$layoutType'] == 1 and not layout.get('_N$spacingModeX')
+    assert 'layoutArrangement' not in bindings
+    report, = [warning for warning in warnings if warning['code'] == 'container_mapping_requires_decision']
+    assert report['source']['JustifyContent'] == '4' and '滚动' in report['reason']

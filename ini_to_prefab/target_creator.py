@@ -222,6 +222,18 @@ class HdCreator:
                 self.project / 'packages/localization-editor/rich-text.js': ('function convert(', 'const runs =', 'getSchemeStyle'),
                 schema: ('table RichText', 'textRef:LocalizedTextRef;'),
             }),
+            'layoutArrangement': self.supports({
+                components / 'CCLayout.js': ('CENTER: 2', 'SPACE_AROUND: 1', 'spacingModeX:', 'spacingModeY:',
+                                             'HorizontalDirection.CENTER', 'VerticalDirection.CENTER'),
+                parser / 'Layout.js': ('spacingModeX: component._N$spacingModeX',
+                                       'spacingModeY: component._N$spacingModeY',
+                                       'horizontalDirection: component._N$horizontalDirection',
+                                       'verticalDirection: component._N$verticalDirection',
+                                       'Object.assign(this._properties, Layout.arrangementProperties(lay_component))'),
+                parser / 'ScrollView.js': ('Layout.arrangementProperties(lay_component)',
+                                           'this._properties.innerContainerInfo = innerContainerInfo'),
+                schema: ('spacingModeX:int = 0;', 'spacingModeY:int = 0;'),
+            }),
             'crossWidgets': self.supports({
                 components / 'CCWidget.js': ('_descendantBaseline',),
                 self.engine / 'cocos2d/core/base-ui/CCWidgetManager.js': ('alignCross', 'captureDescendantBaseline'),

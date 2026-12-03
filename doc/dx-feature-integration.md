@@ -1,6 +1,6 @@
 # DX 新增 UI 功能接入 INI 转 Prefab
 
-目标为 DX（`CocosCreator/project_hd`，本次组件核验版本为 SVN r6503），对照为 VK（`CocosCreator/project`）。两者均使用 Creator 2.4.9。转换器按目标引擎、导出器和插件逐项选择已有组件及属性。以下说明适用于 GUI 一键转换和命令行自动转换。其它属性和本机工程位置见[现行属性映射](hd-native-mapping.md)与[源码入口](source-reference.md)。
+目标为 DX（`CocosCreator/project_hd`），对照为 VK（`CocosCreator/project`）。两者均使用 Creator 2.4.9。基础组件核验版本为 SVN r6503，后续功能的版本见各节。转换器按目标引擎、导出器和插件逐项选择已有组件及属性。以下说明适用于 GUI 一键转换和命令行自动转换。其它属性和本机工程位置见[现行属性映射](hd-native-mapping.md)与[源码入口](source-reference.md)。
 
 `result.json` 的 `hdCapabilities` 给出目标工程的探测结果，`visualBindings` 按源节点记录绑定和回退原因。`localizationTables` 按表列出最终预制中引用它的节点。隔离包的 `visual-assets.json` 另有输入文件摘要。自动验证使用本机 DX 导出器和 FlatBuffers 编译器，覆盖范围见[新增功能回归](../tests/test_dx_integration.py)。
 
@@ -96,6 +96,20 @@ DX r6763 和 r6770 的 RichText 面板沿用 `cc.RichText._N$maxWidth`，游戏�
 | 固定框裁剪、省略号、Tips 全显、`MlAutoAdj`，或父级布局、子节点和锚点依赖原文字框 | 保留原矩形。已核验的文案降为静态 Label，正宽高使用 `Clamp` 并保留多行换行开关。 |
 
 `visualBindings.<文字>.richTextSize` 记录尺寸模式和原始属性，`hd_rich_text_size_static` 给出静态回退原因。回退时原始词条路径、键和富文本内容保留在 `visualBindings.<文字>.localization`。普通 Label 和 VK 沿用各自的转换规则。见[富文本尺寸判定](../ini_to_prefab/hd_rich_text.py)与[DX 导出回归](../tests/test_dx_integration.py)。
+
+### 3.9 Layout 居中和平均分布
+
+DX r6800 为已有的 `cc.Layout` 加入横向、纵向 `CENTER` 和两轴 `SPACE_AROUND`。转换器检查目标引擎、普通 Layout 与 ScrollView 导出器和 FlatBuffers 字段，探测结果见 `hdCapabilities.layoutArrangement`。
+
+| 源布局 | 写入 Prefab |
+|---|---|
+| 固定尺寸的 `HandleType=3`，使用 `HAlign=1` 或 `ContentVAlign=1` | 使用固定尺寸 Grid，分别将横向方向设为 2（逐行居中）、纵向方向设为 2（整组行垂直居中）。 |
+| `WndContainer` 的整块居中 | 行优先时可映射纵向整块居中，列优先时可映射横向整块居中。保留原顺序，并核对所有参与窗口的坐标。 |
+| 固定尺寸的 `FlexHandle` 或 `WndFlexContainer` | `JustifyContent=1` 写主轴方向 2，`JustifyContent=4` 写主轴 `spacingMode=1`。按源换行开关选择横向、纵向或 Grid，保留已确认的内边距。 |
+
+引入布局前会按 DX 的换行和分布规则比对同一源快照的父子矩形。反向居中、隐藏占位、不同高度的行内对齐、特殊文字拆行及弹性伸缩等，继续保存原有布局结果和源字段，并报告回退原因。显式 Scroll 布局设置优先。成功映射、源属性和初始坐标差值可在 `visualBindings.<节点>.layoutArrangement` 查询。[居中映射](../ini_to_prefab/hd_layout_arrangement.py) · [Flex 映射](../ini_to_prefab/flex_layout.py)
+
+当前静态预览将由新版 Layout 控制的直属子项标记为需要 DX 引擎核对。可用 `MessageBox_SkipAnimation` 的按钮组验收 `spacingModeX=1`，再用普通 `MessageBox` 核对换行后每行独立均分。游戏内的动态显隐及换行应使用消费该字段的客户端验证。
 
 ## 4. 多语言扩展与现有映射回归
 

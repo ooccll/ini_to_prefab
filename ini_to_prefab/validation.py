@@ -25,6 +25,10 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
         state = call_json('prefab_render', 'state', mapped / prefab.relative_to(root))
     # A path plus occurrence disambiguates equal sibling names in source/internal nodes.
     actual = {(n['path'], n.get('pathOccurrence', 0)): n for n in state['nodes']}
+    arrangements = {c['node'] for c in graph['components'] if c['type'] == 'cc.Layout'
+                    and any(c['attrs'].get(key) == value for key, value in (
+                        ('_N$horizontalDirection', 2), ('_N$verticalDirection', 2),
+                        ('_N$spacingModeX', 1), ('_N$spacingModeY', 1)))}
     paths, occurrences = {}, {}
     checked, differences, skipped = 0, [], []
     for node in graph['nodes']:
@@ -38,6 +42,9 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
             continue
         if not target.get('activeInHierarchy', True):
             skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'inactive_branch'})
+            continue
+        if node['parent'] in arrangements:
+            skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'dx_layout_arrangement_requires_engine'})
             continue
         attrs = node['attrs']
         size = attrs.get('_contentSize', {})
@@ -59,7 +66,7 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
         if any(abs(d) > 1e-6 for d in delta):
             differences.append({'node': node['name'], 'key': node['key'], 'path': path,
                                 'beforeWHXY': expected, 'afterWHXY': after, 'deltaWHXY': delta})
-    return {'status': 'needs_review' if differences else ('static_only' if custom else 'matched'), 'checked': checked,
+    return {'status': 'needs_review' if differences else ('static_only' if custom or arrangements else 'matched'), 'checked': checked,
             'differences': differences, 'skipped': skipped, 'runtimeVerified': False,
             'customComponentsNotExecuted': custom,
             'basis': 'serialized_graph_vs_prefab_render_after_layout'}

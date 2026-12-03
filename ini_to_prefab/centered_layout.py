@@ -44,7 +44,7 @@ def centered_layouts(builder):
     def column(parent):
         cfg = sections.get(parent, {})
         if (cfg.get('._WndType') != 'Handle' or _int(cfg.get('HandleType')) not in {1, 2, 3, 4}
-                or builder._layout_resize(cfg) != 0 or parent in explicit):
+                or builder._layout_resize(cfg) != 0 or parent in explicit or parent in builder.layout_arrangements):
             raise ValueError('A fixed-size source flow parent without scroll overrides is required')
         if any(_num(cfg.get(k)) for k in ('HAlign', 'RowReverse', 'ContentVAlign', 'MinRowHeight', 'MaxRowHeight')):
             raise ValueError('Parent alignment or row-height rules are not representable by a column')
@@ -68,7 +68,8 @@ def centered_layouts(builder):
 
     for name, cfg in sections.items():
         if (cfg.get('._WndType') != 'Handle' or _int(cfg.get('HandleType')) not in {1, 2, 3, 4}
-                or _int(cfg.get('HAlign')) != 1 or builder._layout_resize(cfg) != 0):
+                or _int(cfg.get('HAlign')) != 1 or builder._layout_resize(cfg) != 0
+                or builder.layout_arrangements.get(name)):
             continue
         try:
             if _int(cfg.get('HandleType')) != 3 or name in explicit:

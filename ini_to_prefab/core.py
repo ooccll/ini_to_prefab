@@ -478,6 +478,8 @@ class PrefabBuilder:
         self.script_scrolls = script_scrolls or []
         self.font_uuid = font_uuid
         self.layout_facts = layout_facts
+        base_snapshot = ((layout_facts or {}).get('snapshots') or [{}])[0]
+        self.base_visibility = {node['name']: node.get('visibility', {}) for node in base_snapshot.get('nodes', [])}
         self.visual_facts = visual_facts
         self.visual_assets = visual_assets or {"fonts":{},"images":{}}
         self.position_sections = sections
@@ -516,6 +518,8 @@ class PrefabBuilder:
             parent = cfg.get("._Parent")
             if parent in sections:
                 self.children[parent].append(name)
+        from .hd_layout_arrangement import centered_arrangements
+        self.layout_arrangements = centered_arrangements(self)
         from .centered_layout import centered_layouts
         self.centered_layouts = centered_layouts(self)
         from .flex_layout import flex_row_grids
@@ -537,6 +541,11 @@ class PrefabBuilder:
 
     def _component(self, name: str, typ: str) -> int | None:
         return self.component_ids.get((name, typ))
+
+    def source_active(self, name: str) -> bool:
+        visibility = self.base_visibility.get(name, {})
+        blocked = visibility.get('blockingAncestor') == name and visibility.get('paintEligible') is False
+        return not (blocked or _bool(self.sections[name].get('LockShowAndHide')))
 
     def _node_size(self, name: str) -> tuple[float, float]:
         cfg = self.sections[name]
@@ -684,7 +693,7 @@ class PrefabBuilder:
             node["_children"].extend({"__id__": child_id} for child_id in edit_children)
         elif typ == "WndScroll" or (typ in {"WndList", "WndTreeList", "WndFlexContainer"} and name in self.scroll_specs):
             component_ids.extend(self._scroll(name, node_id, cfg))
-        elif typ in {"WndList", "WndTreeList", "WndFlexContainer"}:
+        elif typ in {"WndList", "WndTreeList"}:
             self.report["warnings"].append({"code": "container_mapping_requires_decision", "node": name, "type": typ})
         elif typ in {"WndSFX", "SFX"}:
             component_ids.append(self._sfx(name, node_id, cfg))
@@ -1395,6 +1404,7 @@ class PrefabBuilder:
                 layout_type: int | None = None, resize: int = 1, start_axis: int = 0,
                 vertical_direction: int = 1, horizontal_direction: int = 0,
                 spacing_x: float | None = None, spacing_y: float | None = None,
+                spacing_mode_x: int = 0, spacing_mode_y: int = 0,
                 cell_width: float | None = None, cell_height: float | None = None) -> int:
         if layout_type is None:
             horizontal = _bool(cfg.get("Horizontal"))
@@ -1407,15 +1417,19 @@ class PrefabBuilder:
             cell_width = _num(cfg.get("CellWidth"), 40)
         if cell_height is None:
             cell_height = _num(cfg.get("CellHeight"), 40)
-        return self.add({"__type__": "cc.Layout", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
-                         "_enabled": True, "_layoutSize": copy.deepcopy(self.objects[node_id]["_contentSize"]),
-                         "_resize": resize, "_N$layoutType": layout_type,
-                         "_N$cellSize": _size(cell_width, cell_height),
-                         "_N$startAxis": start_axis, "_N$paddingLeft": _num(cfg.get("PaddingLeft")),
-                         "_N$paddingRight": _num(cfg.get("PaddingRight")), "_N$paddingTop": _num(cfg.get("PaddingTop")),
-                         "_N$paddingBottom": _num(cfg.get("PaddingBottom")), "_N$spacingX": spacing_x,
-                         "_N$spacingY": spacing_y, "_N$verticalDirection": vertical_direction,
-                         "_N$horizontalDirection": horizontal_direction, "_N$affectedByScale": False, "_id": ""})
+        component = {
+            "__type__": "cc.Layout", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+            "_enabled": True, "_layoutSize": copy.deepcopy(self.objects[node_id]["_contentSize"]),
+            "_resize": resize, "_N$layoutType": layout_type, "_N$cellSize": _size(cell_width, cell_height),
+            "_N$startAxis": start_axis, "_N$paddingLeft": _num(cfg.get("PaddingLeft")),
+            "_N$paddingRight": _num(cfg.get("PaddingRight")), "_N$paddingTop": _num(cfg.get("PaddingTop")),
+            "_N$paddingBottom": _num(cfg.get("PaddingBottom")), "_N$spacingX": spacing_x, "_N$spacingY": spacing_y,
+            "_N$verticalDirection": vertical_direction, "_N$horizontalDirection": horizontal_direction,
+            "_N$affectedByScale": False, "_id": "",
+        }
+        if spacing_mode_x or spacing_mode_y:
+            component.update({"_N$spacingModeX": spacing_mode_x, "_N$spacingModeY": spacing_mode_y})
+        return self.add(component)
 
     def _layout_warning(self, name: str, typ: str, fields: list[str], reason: str) -> None:
         if fields:
@@ -1438,7 +1452,12 @@ class PrefabBuilder:
         """
         typ = cfg.get("._WndType", "")
         if name in self.flex_row_grids:
-            return self._layout(name, node_id, self.flex_row_grids[name], layout_type=3, resize=0)
+            flex = self.flex_row_grids[name]
+            options = flex.get('_layoutOptions', {'layout_type': 3, 'resize': 0})
+            return self._layout(name, node_id, flex, **options)
+        arrangement = self.layout_arrangements.get(name)
+        if arrangement:
+            return self._layout(name, node_id, cfg, **arrangement)
         if typ == "Handle":
             centered = self.centered_layouts.get(name, {})
             if centered.get('kind') == 'static':
@@ -1448,6 +1467,8 @@ class PrefabBuilder:
             if centered.get('kind') == 'column':
                 return self._layout(name, node_id, cfg, layout_type=2, resize=0,
                                     spacing_y=centered['spacingY'])
+            if name in self.layout_arrangements:
+                return None
             handle_type = _int(cfg.get("HandleType"))
             if handle_type == 0:
                 return None
@@ -1503,7 +1524,7 @@ class PrefabBuilder:
                                 start_axis=0, vertical_direction=0 if _int(cfg.get("RowReverse")) else 1,
                                 spacing_y=_num(cfg.get("RowSpacing")))
 
-        if typ != "WndContainer":
+        if typ != "WndContainer" or name in self.layout_arrangements:
             return None
         container_type = _int(cfg.get("ContainerType"))
         if container_type == 0:
@@ -1700,9 +1721,8 @@ class PrefabBuilder:
                 node["_components"].append({"__id__":self._mask(name,node_id,{})})
             # Source probes materialize hidden pages only to measure geometry. They must not
             # overwrite the original default visibility, and parent blocking must stay inherited.
-            base={n["name"]:n for n in self.layout_facts["snapshots"][0].get("nodes",[])}
             for name,node_id in self.node_ids.items():
-                visibility=base.get(name,{}).get("visibility",{})
+                visibility=self.base_visibility.get(name,{})
                 if visibility.get("blockingAncestor")==name and visibility.get("paintEligible") is False:
                     self.objects[node_id]["_active"]=False
                 elif visibility.get("paintEligible") is True:
