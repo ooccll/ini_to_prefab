@@ -3,36 +3,44 @@ from collections import OrderedDict
 import pytest
 
 from ini_to_prefab.core import PrefabBuilder, add_position_widgets
+from ini_to_prefab.hd_anchor_geometry import cross_widget_specs, frame_anchor_offsets
 from ini_to_prefab.hd_widget_graph import bind_cross_widgets
 from ini_to_prefab.planning import symbolic_plan
 from test_visual import Resolver
 
 
-def _cfg(parent=None, rect=(0, 0, 100, 100), **extra):
+def _cfg(parent=None, rect=(0, 0, 100, 100), *, kind='WndWindow', **extra):
     left, top, width, height = map(str, rect)
-    return {'._WndType': 'WndWindow', '._Parent': parent, 'Left': left, 'Top': top,
+    return {'._WndType': kind, '._Parent': parent, 'Left': left, 'Top': top,
             'Width': width, 'Height': height, **extra}
 
 
-def _graph(sections, *, finalize=True):
+def _graph(sections, *, finalize=True, measured=None, cross_widgets=True):
     sections = OrderedDict(Root={**_cfg(), '._WndType': 'WndFrame'}, **sections)
+    measured = measured or {}
     rectangles = {}
     for name, cfg in sections.items():
         parent = rectangles.get(cfg['._Parent'])
         left, top, width, height = (float(cfg[key]) for key in ('Left', 'Top', 'Width', 'Height'))
+        if name in measured:
+            (left, top, width, height), _ = measured[name]
         rect = {'x': left + (parent['x'] if parent else 0), 'y': top + (parent['y'] if parent else 0),
                 'w': width, 'h': height}
         rectangles[name] = rect
     layout = {'nodes': {name: {'status': 'final', 'rect': rect, 'parentRect': rectangles.get(sections[name]['._Parent'])}
                         for name, rect in rectangles.items()},
               'snapshots': [{'nodes': []}], 'clipOwners': []}
+    for name, (_, sources) in measured.items():
+        layout['nodes'][name]['sources'] = sources
     report = {'warnings': []}
     builder = PrefabBuilder('Root', sections, report, Resolver(), layout_facts=layout,
-                            visual_assets={'hdCapabilities': {'crossWidgets': True}})
+                            visual_assets={'hdCapabilities': {'crossWidgets': cross_widgets}})
     objects = builder.build()
     add_position_widgets(objects, sections, 'Root', report)
     if finalize:
-        bind_cross_widgets(objects, sections, layout, report)
+        specs = cross_widget_specs(objects, sections, layout, cross_widgets=cross_widgets,
+                                   frame_offsets=builder.frame_anchor_offsets)
+        bind_cross_widgets(objects, sections, layout, report, specs=specs, frame_offsets=builder.frame_anchor_offsets)
     return objects, sections, layout, report
 
 
@@ -47,6 +55,128 @@ def _widget(objects, name):
 
 def _target(objects, name):
     return objects[_widget(objects, name)['_target']['__id__']]['_name']
+
+
+def _frame_image(parent, target, args):
+    return _cfg(parent, (0, 0, 90, 26), kind='Image', AutoSize='1', AnchorDst=target, AnchorArgs=args)
+
+
+def _frame_sources(target):
+    return {'x': {'source': 'anchor', 'known': True, 'target': target},
+            'y': {'source': 'anchor', 'known': True, 'target': target},
+            'width': {'source': 'image-frame', 'known': True},
+            'height': {'source': 'image-frame', 'known': True}}
+
+
+@pytest.mark.parametrize('background_width', [556, 557], ids=['message-box', 'odd-width'])
+def test_frame_sized_ornaments_and_their_follower_use_the_corrected_first_frame(background_width):
+    target = '../Image_Bg'
+    sections = {
+        'Handle_Total': _cfg('Root', (0, 0, 400, 120), kind='Handle'),
+        'Image_Bg': _cfg('Handle_Total', (0, 0, background_width, 86), kind='Image'),
+        'Upper': _frame_image('Handle_Total', target, 'TOPCENTER,TOPCENTER,80,0'),
+        # The dependent is intentionally declared before its target.
+        'Follower': _cfg('Handle_Total', (237, 65, 10, 10), kind='Image',
+                         AnchorDst='../Lower', AnchorArgs='TOPLEFT,TOPLEFT,4,5'),
+        'Lower': _frame_image('Handle_Total', target, 'BOTTOMCENTER,BOTTOMCENTER,0,0'),
+    }
+    measured = {'Upper': ((313, 0, 104, 16), _frame_sources(target)),
+                'Lower': ((233, 60, 340, 28), _frame_sources(target))}
+    objects, sections, layout, report = _graph(sections, measured=measured)
+    half_pixel = (background_width % 2) / 2
+    offsets = {'Upper': (-7 + half_pixel, 0), 'Lower': (-125 + half_pixel, -2)}
+    assert frame_anchor_offsets(sections, layout) == offsets
+    positioning = {row['node']: row for row in report['positioning']['nodes']}
+    for name, flags, center, edge in [('Upper', 17, 80, '_top'), ('Lower', 20, 0, '_bottom')]:
+        widget = _widget(objects, name)
+        assert _target(objects, name) == 'Image_Bg'
+        assert (widget['_alignFlags'], widget['_horizontalCenter'], widget[edge]) == (flags, center, 0)
+        assert widget['alignMode'] == 2
+        assert positioning[name]['frameAnchorOffset'] == dict(zip(('x', 'y'), offsets[name]))
+    assert _node(objects, 'Upper')['_trs']['array'][:2] == [158 + half_pixel, 52]
+    assert _node(objects, 'Lower')['_trs']['array'][:2] == [78 + half_pixel, -12]
+    assert _target(objects, 'Follower') == 'Lower'
+    assert _node(objects, 'Follower')['_trs']['array'][:2] == [-83 + half_pixel, -8]
+    assert not any(w['code'] == 'hd_cross_widget_static' for w in report['warnings'])
+
+
+def test_frame_sized_ornament_can_align_to_its_direct_parent():
+    objects, _, _, _ = _graph({
+        'Bg': _cfg('Root', (0, 0, 556, 86), kind='Handle'),
+        'Lower': _frame_image('Bg', '../', 'BOTTOMCENTER,BOTTOMCENTER,0,0'),
+    }, measured={'Lower': ((233, 60, 340, 28), _frame_sources('../'))})
+    assert _target(objects, 'Lower') == 'Bg'
+    assert _widget(objects, 'Lower')['_alignFlags'] == 20
+    assert _node(objects, 'Lower')['_trs']['array'][:2] == [0, -29]
+
+
+@pytest.mark.parametrize('case', ['no-size-evidence', 'different-position-target', 'unexplained-position',
+                                  'integer-position', 'no-capability'])
+def test_frame_offsets_require_corresponding_evidence_and_a_capable_target(case):
+    target = '../Image_Bg'
+    sources = _frame_sources(target)
+    if case == 'no-size-evidence':
+        del sources['height']
+    elif case == 'different-position-target':
+        sources['x']['target'] = 'Handle_Total'
+    left = 234 if case == 'unexplained-position' else 233
+    lower = _frame_image('Handle_Total', target, 'BOTTOMCENTER,BOTTOMCENTER,0,0')
+    width = 556
+    if case == 'integer-position':
+        lower['IntPos'] = '1'
+        width = 557
+    objects, _, _, report = _graph({
+        'Handle_Total': _cfg('Root', (0, 0, 400, 120), kind='Handle'),
+        'Image_Bg': _cfg('Handle_Total', (0, 0, width, 86), kind='Image'),
+        'Lower': lower,
+    }, measured={'Lower': ((left, 60, 340, 28), sources)}, cross_widgets=case != 'no-capability')
+    assert _target(objects, 'Lower') == 'Handle_Total'
+    assert _widget(objects, 'Lower')['_alignFlags'] == 9
+    assert _widget(objects, 'Lower')['alignMode'] == 1
+    assert _node(objects, 'Lower')['_trs']['array'][:2] == [left - 30, -14]
+    assert any(w.get('node') == 'Lower' and w['code'] in ('hd_cross_widget_static', 'anchor_mapping_partial')
+               for w in report['warnings'])
+
+
+def _close_button_preview():
+    objects, sections, layout, report = _graph({
+        'Wnd_All': _cfg('Root', (10, 20, 80, 60)),
+        'Btn_Close': _cfg('Wnd_All', (57, -13, 30, 30), kind='WndButton',
+                          AnchorDst='root', AnchorArgs='TOPRIGHT,TOPRIGHT,-3,7'),
+    }, finalize=False)
+    layout['nodes']['Root']['status'] = 'runtime-unknown'
+    layout['nodes']['Btn_Close']['sources'] = {
+        axis: {'source': 'anchor', 'known': True, 'target': 'root'} for axis in ('x', 'y')}
+    return objects, sections, layout, report
+
+
+def test_close_button_tracks_measured_prefab_root_across_a_shifted_wrapper():
+    objects, sections, layout, report = _close_button_preview()
+    # Root size is available at design time. A runtime-controlled intermediate
+    # window can still be serialized at a different position than in the probe.
+    _node(objects, 'Wnd_All')['_trs']['array'][:2] = [6, -17]
+    bind_cross_widgets(objects, sections, layout, report)
+    widget = _widget(objects, 'Btn_Close')
+    assert _target(objects, 'Btn_Close') == 'Root'
+    assert (widget['_alignFlags'], widget['_right'], widget['_top']) == (33, 3, 7)
+    assert widget['alignMode'] == 2
+    assert _node(objects, 'Btn_Close')['_trs']['array'][:2] == [26, 45]
+    assert not any(w['code'] == 'hd_cross_widget_static' for w in report['warnings'])
+
+
+@pytest.mark.parametrize('case', ['missing-anchor-source', 'inconsistent-rectangle'])
+def test_unknown_root_requires_evidence_for_the_close_button_position(case):
+    objects, sections, layout, report = _close_button_preview()
+    close = layout['nodes']['Btn_Close']
+    if case == 'missing-anchor-source':
+        del close['sources']['y']
+    else:
+        close['rect']['x'] += 1
+    bind_cross_widgets(objects, sections, layout, report)
+    assert _target(objects, 'Btn_Close') == 'Wnd_All'
+    assert _widget(objects, 'Btn_Close')['_alignFlags'] == 9
+    assert _node(objects, 'Btn_Close')['_trs']['array'][:2] == [32, 28]
+    assert any(w['code'] == 'hd_cross_widget_static' and w['node'] == 'Btn_Close' for w in report['warnings'])
 
 
 def test_sibling_widget_preserves_design_geometry_and_keeps_single_axis():

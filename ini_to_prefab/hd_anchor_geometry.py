@@ -120,7 +120,7 @@ def resolve_anchor_target(name, path, sections):
     raise ValueError('Anchor path does not resolve in the source frame')
 
 
-def _final_rects(name, target, layout):
+def _snapshot_facts(name, target, layout):
     nodes = (layout or {}).get('nodes', {})
     source = nodes.get(name, {})
     dest = nodes.get(target, {})
@@ -131,10 +131,40 @@ def _final_rects(name, target, layout):
             raise ValueError('Anchor endpoints have no common layout snapshot')
         raw = next((n for n in snapshots[sid].get('nodes', []) if n['name'] == target), {})
         dest = {'status': raw.get('layoutStatus'), 'rect': raw.get('stableRect')}
+    return source, dest
+
+
+def _anchor_controls(sources, axis, path):
+    fact = sources.get(axis, {})
+    return fact.get('known') and fact.get('source') == 'anchor' and fact.get('target') == path
+
+
+def measured_runtime_root(name, target, sections, layout):
+    """A script-driven root still has a usable design frame for a proven incoming anchor."""
+    cfg = sections[name]
+    if (target not in sections or sections[target].get('._Parent') in sections or
+            name == target or is_client_position(cfg)):
+        return False
+    source, dest = _snapshot_facts(name, target, layout)
+    if source.get('status') != 'final' or dest.get('status') != 'runtime-unknown':
+        return False
+    sides = SIDES.get(cfg.get('AnchorArgs', '').split(',')[0].strip().upper())
+    path = cfg.get('AnchorDst', '').strip()
+    facts = source.get('sources', {})
+    if not sides or not path:
+        return False
+    return all(_anchor_controls(facts, axis, path) for axis, side in zip(('x', 'y'), sides) if side is not None)
+
+
+def _final_rects(name, target, sections, layout):
+    source, dest = _snapshot_facts(name, target, layout)
+    target_statuses = ('final',)
+    if dest.get('status') == 'runtime-unknown' and measured_runtime_root(name, target, sections, layout):
+        target_statuses += ('runtime-unknown',)
     rects = []
-    for fact in (source, dest):
+    for fact, statuses in ((source, ('final',)), (dest, target_statuses)):
         rect = fact.get('rect') or {}
-        if (fact.get('status') != 'final' or
+        if (fact.get('status') not in statuses or
             not all(isinstance(rect.get(k), (int, float)) and math.isfinite(rect[k]) for k in ('x', 'y', 'w', 'h')) or
             rect['w'] < 0 or rect['h'] < 0):
             raise ValueError('Both anchor endpoints require final geometry in the same snapshot')
@@ -170,6 +200,54 @@ def _number(text):
     return value
 
 
+def frame_anchor_offsets(sections, layout):
+    """Recover the source-space displacement when the probe anchored a frame at its declared size."""
+    offsets = {}
+    for name, cfg in sections.items():
+        path = cfg.get('AnchorDst', '').strip()
+        if (cfg.get('._WndType') not in {'Image', 'Animate'} or cfg.get('AutoSize') != '1'
+                or not path or path == 'client' or cfg.get('ImageWidth') or cfg.get('ImageHeight')):
+            continue
+        try:
+            # With a missing extent the probe already uses the frame for both axes.
+            # KGUI IntPos floors absolute positions even after the target moves.
+            if min(int(cfg['Width']), int(cfg['Height'])) <= 0 or int(cfg.get('IntPos') or 0):
+                continue
+            target = resolve_anchor_target(name, path, sections)
+            source, dest = _final_rects(name, target, sections, layout)
+            sources = layout['nodes'][name].get('sources', {})
+            s, r, dx, dy = _args(cfg.get('AnchorArgs', ''))
+            sides, relative = SIDES[s.upper()], SIDES[r.upper()]
+            displacement = [0, 0]
+            for i, offset in enumerate((dx, dy)):
+                side, rel = sides[i], relative[i]
+                if side is None or rel is None:
+                    continue
+                coord, extent, key, _ = AXES[i]
+                if not _anchor_controls(sources, coord, path):
+                    break
+                size = source[extent]
+                origin = dest[coord] + _number(offset)
+                delta = origin + rel * dest[extent] - side * size - source[coord]
+                if abs(delta) <= 1e-6:
+                    continue
+                dim = sources.get(key.lower(), {})
+                declared = int(cfg[key])
+                # ini_render uses integer midpoints of the declared box for
+                # placement, then reports the actual frame extent for drawing.
+                measured = origin + math.floor(rel * dest[extent]) - math.floor(side * declared)
+                if (not dim.get('known') or dim.get('source') != 'image-frame'
+                        or abs(source[coord] - measured) > 1e-6):
+                    break
+                displacement[i] = delta
+            else:
+                if any(displacement):
+                    offsets[name] = tuple(displacement)
+        except (ValueError, KeyError, OverflowError):
+            continue  # The ordinary Widget checks report unresolved geometry.
+    return offsets
+
+
 def _map_axis(attrs, cfg, source, dest, i, side, relative, offset, stretch, size_follows, *, check_position):
     coord, extent, key, fields = AXES[i]
     if (side is None) != (relative is None):
@@ -201,8 +279,11 @@ def _map_axis(attrs, cfg, source, dest, i, side, relative, offset, stretch, size
         attrs['_alignFlags'] |= flag
 
 
-def cross_widget_specs(objects, sections, layout, *, cross_widgets=True, size_anchors=None):
-    names = [name for name in sections if has_cross_anchor(name, sections, cross_widgets=cross_widgets)]
+def cross_widget_specs(objects, sections, layout, *, cross_widgets=True, size_anchors=None, frame_offsets=None):
+    if frame_offsets is None:
+        frame_offsets = frame_anchor_offsets(sections, layout) if cross_widgets else {}
+    names = [name for name in sections
+             if name in frame_offsets or has_cross_anchor(name, sections, cross_widgets=cross_widgets)]
     sizes = {}
     if any(is_client_position(sections[name]) for name in names):
         for obj in objects:
@@ -212,11 +293,11 @@ def cross_widget_specs(objects, sections, layout, *, cross_widgets=True, size_an
                 sizes[origin['section']] = {'w': size['width'], 'h': size['height']}
     size_anchors = size_anchors or {}
     return {name: cross_widget_spec(name, sections, layout, design_sizes=sizes,
-                                    size_anchor=size_anchors.get(name)) for name in names}
+                                    size_anchor=size_anchors.get(name), frame_offset=frame_offsets.get(name)) for name in names}
 
 
-def cross_widget_spec(name, sections, layout, *, size_anchor=None, design_sizes=None):
-    if not has_cross_anchor(name, sections):
+def cross_widget_spec(name, sections, layout, *, size_anchor=None, design_sizes=None, frame_offset=None):
+    if not frame_offset and not has_cross_anchor(name, sections):
         return None, None, None
     cfg = sections[name]
     parent_cfg = sections.get(cfg.get('._Parent'))
@@ -257,7 +338,9 @@ def cross_widget_spec(name, sections, layout, *, size_anchor=None, design_sizes=
                 raise ValueError('Client anchor requires the generated source and root sizes')
             source, dest = design_sizes[name], design_sizes[target]
         else:
-            source, dest = _final_rects(name, target, layout)
+            source, dest = _final_rects(name, target, sections, layout)
+            if frame_offset:
+                source = dict(source, x=source['x'] + frame_offset[0], y=source['y'] + frame_offset[1])
         attrs = {'_alignFlags': 0, '_originalWidth': source['w'], '_originalHeight': source['h']}
         for field, _, _ in (*H_FIELDS, *V_FIELDS):
             attrs[field] = 0

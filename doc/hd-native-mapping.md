@@ -65,6 +65,10 @@ DX r6191 的五态字体字段写在 `cc.Toggle`，仅支持旧字段的 DX 写�
 
 转换器按旧 INI 的路径查找位置目标 `AnchorDst`，使用同一个布局快照核对两个节点的位置，再在精简后的 Prefab 中设置 `cc.Widget._target`。支持明确的兄弟节点、跨分支目标和父挂子孙。对单边锚点只设置相应轴。父挂子孙时，位置 Widget 保存源节点自身的局部设计坐标和尺寸作为 `_descendantBaseline`。
 
+对于 `AutoSize=1` 的图片，旧客户端按实际图帧尺寸挂靠。若预览按 INI 声明宽高算出了锚点位置，转换器会核对位置来源、帧尺寸及声明宽高能否复现该位置，再用实际帧尺寸计算初始坐标。报告中的 `frameAnchorOffset` 记录相对源预览的位移，向右、向下为正。例如 `MessageBox.ini` 的上下装饰都挂靠同级 `Image_Bg`。上装饰相对背景上边居中右移 80，下装饰相对背景下边居中。Creator 中这类位置 Widget 使用 `ALWAYS`，背景在两次窗口缩放之间移动或改变尺寸时，装饰也会更新。
+
+若脚本可调整根窗口，预览可能把根标为 `runtime-unknown`。当同一快照给出了根的设计矩形、子节点的最终矩形，且定位来源和坐标均符合声明时，转换器也能绑定实际的 Prefab 根。例如 `MessageBox/Wnd_All/Btn_Close` 相对 `MessageBox` 保留右边距 3、上边距 7。
+
 `positioning.nodes` 中的 `widget_cross_node` 表示已经写入动态关系。未唯一导出、存在环、由其它布局控制、几何不一致或缺少足够证据的关系，在 `hd_cross_widget_static` 中附有源字段和原因。真实验收可用 `MacroSettingPanel.ini` 的 `Image_Bg_770x510_Ornament`，改变兄弟背景的尺寸后，装饰图应保持右下对齐。
 
 当子节点声明 `AnchorDst=client` 时，转换器暂用 Prefab 根节点代替游戏客户区，按 `AnchorArgs` 设置 Widget 并计算初始位置。多层子节点也直接挂根，单边锚点仅调整对应轴。例如 `LoginPassword/WndLogo` 的 `BOTTOMLEFT,BOTTOMLEFT,30,-20` 对应 Left=30、Bottom=20。根节点与客户区大小或位置不同时，控件跟随根节点。报告中的 `widget_client_as_root` 和发布告警 `client_anchor_as_root` 记录原始声明与实际目标，供后续接入客户区挂靠时核对。根节点自身的位置由实例控制，尺寸关联继续按下节处理。

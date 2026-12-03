@@ -6,6 +6,7 @@ from .node_identity import source_node_ids
 
 HORIZONTAL = 56
 VERTICAL = 7
+WIDGET_ALIGN_ALWAYS = 2
 SYNTHETIC = {'widget_left_top', 'widget_text_alignment'}
 
 
@@ -56,7 +57,7 @@ def _geometry(node):
     return x, y, w, h, ax, ay
 
 
-def _design_translation(objects, source, target, source_path, target_path, attrs, *, client=False):
+def _design_translation(objects, source, target, source_path, target_path, attrs):
     """Local displacement needed to satisfy the Widget in the current design geometry."""
     x, y, w, h, ax, ay = _geometry(objects[source])
     tx, ty, tw, th, tax, tay = _geometry(objects[target])
@@ -81,9 +82,7 @@ def _design_translation(objects, source, target, source_path, target_path, attrs
                   if attrs['_alignFlags'] & bit]
         if not all(math.isfinite(d) and abs(d) < 3.4e38 for d in deltas):
             raise ValueError('挂靠位移超出导出范围')
-        if not client and any(abs(d) > 1e-5 for d in deltas):
-            raise ValueError('精简后的节点几何与源挂靠边距不一致')
-        if client and len(deltas) > 1 and max(deltas) - min(deltas) > 1e-5:
+        if len(deltas) > 1 and max(deltas) - min(deltas) > 1e-5:
             raise ValueError('精简后的节点尺寸与源挂靠边距不一致')
         return deltas[0] if deltas else 0
 
@@ -160,7 +159,7 @@ def _declared_cycles(edges):
     return blocked
 
 
-def _cyclic_widgets(objects, links):
+def _widget_order(objects, links):
     """Match the WidgetManager's widget dependencies for untransformed nodes."""
     deps = defaultdict(set)
     for owner, (target, flags) in links.items():
@@ -182,14 +181,16 @@ def _cyclic_widgets(objects, links):
         for dependency in waits:
             followers[dependency].add(owner)
     ready = deque(node for node, waits in deps.items() if not waits)
+    order = []
     while ready:
         finished = ready.popleft()
+        order.append(finished)
         deps.pop(finished)
         for follower in followers[finished]:
             deps[follower].discard(finished)
             if not deps[follower]:
                 ready.append(follower)
-    return set(deps)
+    return order, set(deps)
 
 
 def _remove_components(objects, removed):
@@ -218,12 +219,14 @@ def _remove_components(objects, removed):
         rewrite(obj)
 
 
-def bind_cross_widgets(objects, sections, layout, report, *, specs=None):
-    from .hd_anchor_geometry import cross_widget_specs, is_client_position
+def bind_cross_widgets(objects, sections, layout, report, *, specs=None, frame_offsets=None):
+    from .hd_anchor_geometry import cross_widget_specs, frame_anchor_offsets, is_client_position, measured_runtime_root
     from .planning import _walk_refs
 
+    if frame_offsets is None:
+        frame_offsets = frame_anchor_offsets(sections, layout)
     if specs is None:
-        specs = cross_widget_specs(objects, sections, layout)
+        specs = cross_widget_specs(objects, sections, layout, frame_offsets=frame_offsets)
     if not specs:
         return
     root = objects[0]['data']['__id__']
@@ -247,7 +250,7 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None):
     explicit_cycles = _declared_cycles(declared)
 
     candidates = {}
-    client_paths = {}
+    order = []
     failed = {}
     for name, (target, attrs, error) in specs.items():
         try:
@@ -284,10 +287,17 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None):
                     raise ValueError('挂靠路径包含缩放、旋转或斜切')
             if projected.get(target_id) != projected.get(owner_id):
                 raise ValueError('坐标关系跨越滚动内容或轨道的运行时投影')
-            client = is_client_position(sections[name])
-            _design_translation(objects, owner_id, target_id, source_path, target_path, attrs, client=client)
-            if client:
-                client_paths[owner_id] = source_path
+            dx, dy = _design_translation(objects, owner_id, target_id, source_path, target_path, attrs)
+            if measured_runtime_root(name, target, sections, layout):
+                # The checked root snapshot may precede a Lua resize. Anchor
+                # against the exported root even if a wrapper's origin changed.
+                size = objects[owner_id]['_contentSize']
+                if size['width'] != attrs['_originalWidth'] or size['height'] != attrs['_originalHeight']:
+                    raise ValueError('精简后的节点尺寸与根挂靠的测量尺寸不一致')
+            elif not is_client_position(sections[name]):
+                sx, sy = frame_offsets.get(name, (0, 0))
+                if abs(dx - sx) > 1e-5 or abs(dy + sy) > 1e-5:
+                    raise ValueError('精简后的节点几何与源挂靠边距不一致')
             remove = []
             if owner_id in target_path:
                 # The direct child positioning Widget points back to the
@@ -310,34 +320,35 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None):
         ignored = {node for _, _, _, _, remove, _ in candidates.values() for node in remove if node not in candidates}
         links = {node: spec for node, spec in existing.items() if node not in ignored}
         links.update({node: (target, attrs['_alignFlags']) for node, (_, _, target, attrs, _, _) in candidates.items()})
-        blocked = _cyclic_widgets(objects, links) & candidates.keys()
+        order, blocked = _widget_order(objects, links)
+        blocked &= candidates.keys()
         if not blocked:
             break
         for owner in blocked:
             name, *_ = candidates.pop(owner)
             failed[name] = 'Widget 的位置或尺寸依赖形成循环'
 
-    # Move accepted client anchors parent first. A nested client's local position
-    # must be computed after its ancestor has moved into the root coordinate frame.
-    for owner in sorted(client_paths.keys() & candidates.keys(), key=lambda n: len(client_paths[n])):
-        attrs = candidates[owner][3]
-        dx, dy = _design_translation(objects, owner, root, client_paths[owner], [], attrs, client=True)
-        position = objects[owner]['_trs']['array']
-        position[0] += dx
-        position[1] += dy
-
     removed = set()
-    for owner, (name, target, target_id, attrs, remove, descendant) in candidates.items():
+    for owner in order:
+        if owner not in candidates:
+            continue
+        name, target, target_id, attrs, remove, descendant = candidates[owner]
         widget = objects[widget_refs[owner]]
         widget.update(attrs, _enabled=True, _target={'__id__': target_id})
         record = records[name]
         record.update(mode='widget_cross_node', alignFlags=attrs['_alignFlags'], target=target)
-        if owner in client_paths:
+        if is_client_position(sections[name]):
             source = {key: sections[name][key] for key in ('AnchorDst', 'AnchorArgs', 'AnchorDefault')
                       if key in sections[name]}
             record.update(mode='widget_client_as_root', source=source)
             report['warnings'].append({'code': 'client_anchor_as_root', 'node': name, 'target': target,
                                        'source': source, 'reason': '客户区位置锚点暂时相对 Prefab 根节点对齐'})
+        else:
+            # A source anchor follows its target even between window resizes.
+            widget['alignMode'] = record['alignMode'] = WIDGET_ALIGN_ALWAYS
+            if name in frame_offsets:
+                dx, dy = frame_offsets[name]
+                record['frameAnchorOffset'] = {'x': dx, 'y': dy}
         for field in ('left', 'top', 'reason'):
             record.pop(field, None)
         if descendant:
@@ -345,6 +356,12 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None):
             baseline = {'x': x, 'y': y, 'width': width, 'height': height}
             widget['_descendantBaseline'] = baseline
             record['descendantBaseline'] = dict(baseline)
+        # Write the same first-frame position the Widget will compute. A target
+        # or an ancestor may already have moved to its corrected anchor.
+        dx, dy = _design_translation(objects, owner, target_id, *_path(objects, owner, target_id), attrs)
+        position = objects[owner]['_trs']['array']
+        position[0] += dx
+        position[1] += dy
         for node in remove:
             if node in candidates:
                 continue

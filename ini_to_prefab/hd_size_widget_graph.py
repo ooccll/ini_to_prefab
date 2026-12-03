@@ -6,14 +6,13 @@ from typing import NamedTuple
 
 from .hd_size_anchor import MAX_FLOAT32, warn_size_anchor
 from .node_identity import source_node_ids
-from .hd_widget_graph import _axis_mask, _children, _export_nodes, _parent, _path, _source_components, _stretch_mask
+from .hd_widget_graph import WIDGET_ALIGN_ALWAYS, _axis_mask, _children, _export_nodes, _parent, _path, _source_components, _stretch_mask
 
 
 X, Y, WIDTH, HEIGHT = 1, 2, 4, 8
 POSITION, SIZE = X | Y, WIDTH | HEIGHT
 LAYOUT = 0
 AXES = ((WIDTH, 'width'), (HEIGHT, 'height'))
-WIDGET_ALIGN_ALWAYS = 2
 
 
 class _LayoutFields(NamedTuple):

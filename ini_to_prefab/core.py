@@ -487,6 +487,9 @@ class PrefabBuilder:
         if self.visual_assets.get('hdCapabilities', {}).get('widgetSizeAnchor'):
             from .hd_size_anchor import separate_size_anchors
             self.position_sections, self.size_anchors = separate_size_anchors(sections, report)
+        from .hd_anchor_geometry import frame_anchor_offsets
+        self.frame_anchor_offsets = (frame_anchor_offsets(sections, layout_facts)
+                                     if layout_facts and self.visual_assets.get('hdCapabilities', {}).get('crossWidgets') else {})
         self.image_records = {image_key(r['rawPath']): r for r in self.visual_assets.get('images', {}).values()
                               if r.get('rawPath')}
         self.control_groups = {}
@@ -1594,7 +1597,7 @@ class PrefabBuilder:
         if name in self.size_anchors and not (cfg.get('AnchorDst') or cfg.get('AnchorArgs')):
             return None  # Size-only relations are bound once the export tree is final.
         from .hd_anchor_geometry import has_cross_anchor
-        if has_cross_anchor(name, self.position_sections,
+        if name in self.frame_anchor_offsets or has_cross_anchor(name, self.position_sections,
                             cross_widgets=self.visual_assets.get('hdCapabilities', {}).get('crossWidgets', False)):
             # Targets are resolved against the final export tree after simplification.
             return None
@@ -2324,6 +2327,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         report["warnings"].extend(options.visual_assets["unknowns"])
     from .hd_anchor_geometry import cross_widget_specs, is_client_position
     specs = cross_widget_specs(objects, builder.position_sections, layout, size_anchors=builder.size_anchors,
+                               frame_offsets=builder.frame_anchor_offsets,
                                cross_widgets=visual_assets.get('hdCapabilities', {}).get('crossWidgets', False))
     # Resolved targets (including unnamed ancestors reached via "..") must
     # survive automatic Handle folding and button background merging.
@@ -2350,7 +2354,8 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     positioning = add_position_widgets(objects, sections, root, report)
     if specs:
         from .hd_widget_graph import bind_cross_widgets
-        bind_cross_widgets(objects, builder.position_sections, layout, report, specs=specs)
+        bind_cross_widgets(objects, builder.position_sections, layout, report, specs=specs,
+                           frame_offsets=builder.frame_anchor_offsets)
     if builder.size_anchors:
         from .hd_size_widget_graph import bind_size_widgets
         bind_size_widgets(objects, sections, report, builder.size_anchors)
