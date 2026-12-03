@@ -184,7 +184,7 @@ def test_missing_icon_picture_uses_real_atlas_path_and_index(tmp_path, monkeypat
     client = tmp_path / 'client'
     raw = 'ui/Image/AbsentIcon.UITex'
     audit = {'sections': {
-        'MissingAtlas': {'._WndType': 'Box', 'IconID': '23'},
+        'MissingAtlas': {'._WndType': 'Image', 'Image': 'fromiconid', 'Frame': '23'},
         'MissingIcon': {'._WndType': 'Image', 'Image': 'fromiconid', 'Frame': '24'},
         'EmptyBox': {'._WndType': 'Box', 'IconID': '0'},
     }, 'visual': {'nodes': {'MissingAtlas': {'resource': {

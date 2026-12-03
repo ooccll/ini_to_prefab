@@ -73,7 +73,7 @@ def test_hd_toggle_preserves_available_references_without_enabling_incomplete_tr
     assert any(w.get('frame') == 7 and w['code'] == 'missing_image_reference' for w in builder.report['warnings'])
 
 
-def test_icon_alias_and_box_use_probed_missing_image_path(tmp_path):
+def test_icon_alias_uses_probed_missing_image_path_and_box_skips_icon(tmp_path):
     from ini_to_prefab.visual import path_key
 
     icon = tmp_path / 'ui/Image/Icon/Removed.UITex'
@@ -87,11 +87,12 @@ def test_icon_alias_and_box_use_probed_missing_image_path(tmp_path):
     assets = {'fonts': {}, 'images': {path_key(icon): {'rawPath': raw, 'missingSource': True}}}
     builder, objects, report = build(children, visual_assets=assets,
                                      visual_facts={'nodes': {'Alias': fact, 'Box': fact}})
-    assert set(builder.sprite_targets) == set(children)
+    assert set(builder.sprite_targets) == {'Alias', 'Unknown'}
     assert all(o['_spriteFrame'] is None for o in objects if o['__type__'] == 'cc.Sprite')
     warnings = {w['node']: w for w in report['warnings'] if w['code'] == 'missing_image_reference'}
-    assert warnings['Box']['image'] == warnings['Alias']['image'] == raw
-    assert warnings['Box']['frame'] == warnings['Alias']['frame'] == 3
+    assert set(warnings) == {'Alias', 'Unknown'}
+    assert warnings['Alias']['image'] == raw
+    assert warnings['Alias']['frame'] == 3
     assert warnings['Unknown']['image'] == 'fromiconid'
     assert warnings['Unknown']['iconId'] == 6513
 

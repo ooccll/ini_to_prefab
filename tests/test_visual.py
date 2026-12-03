@@ -304,19 +304,40 @@ def test_fallback_requires_valid_existing_fzht(tmp_path, monkeypatch, broken):
         prepare_visual_assets([audit],client,tmp_path/'old',tmp_path/'candidate/project/assets',imported)
 
 
-def test_explicit_box_icon_uses_source_resolved_icon_without_guessing(tmp_path):
-    from ini_to_prefab.visual import path_key
-    icon=tmp_path/'ui/Image/icon/example.UITex'
-    s=OrderedDict({'Root':{'._WndType':'WndFrame'},'Box':{'._WndType':'Box','._Parent':'Root','Width':'46','Height':'44','IconID':'6512'}})
-    visual={'nodes':{'Box':{'resource':{'kind':'icon','status':'resolved','resolvedPath':str(icon),
-        'selectedFrame':0,'frameKnown':True,'imageType':0}}}}
-    assets={'fonts':{},'images':{path_key(icon):{'rawPath':'ui/Image/icon/example.UITex','groups':{}}}}
-    report={'warnings':[],'errors':[]}
-    objects=PrefabBuilder('Root',s,report,Resolver(),visual_facts=visual,visual_assets=assets).build()
-    node=next(o for o in objects if o.get('_name')=='Box')
-    sprite=next(objects[r['__id__']] for r in node['_components'] if objects[r['__id__']]['__type__']=='cc.Sprite')
-    assert sprite['_spriteFrame']['__uuid__']=='frame-0-slice-0'
-    assert node['_contentSize']['width']==46
+def test_box_icon_is_runtime_only_even_with_a_resolved_icon(tmp_path, monkeypatch):
+    from PIL import Image
+    from test_empty_frames import uitex
+
+    monkeypatch.setattr('ini_to_prefab.toolkit.read_ini', lambda _: {})
+    client = tmp_path / 'client'
+    raw = 'ui/Image/icon/example.UITex'
+    icon = uitex(client / raw, [(8, 8)])
+    target = tmp_path / 'live'
+    png = target / 'Texture/icon/example.png'
+    png.parent.mkdir(parents=True)
+    Image.new('RGBA', (8, 8)).save(png)
+    sections = {
+        'Root': {'._WndType': 'WndFrame'},
+        'Box': {'._WndType': 'Box', '._Parent': 'Root', 'Width': '46', 'Height': '44', 'IconID': '0'},
+    }
+    fact = {'resource': {'kind': 'icon', 'status': 'resolved', 'resolvedPath': str(icon),
+                         'selectedFrame': 0, 'frameKnown': True, 'imageType': 0}}
+    visual = {'nodes': {'Box': fact}}
+    manifest = prepare_visual_assets([{'sections': sections, 'visual': visual}], client, target / 'UIAtlas',
+                                     tmp_path / 'stage/assets', tmp_path / 'Fonts',
+                                     atlas_destination=target / 'UIAtlas', reuse_target_assets=True)
+    assert not manifest['images'] and not manifest['warnings']
+
+    sections['Picture'] = {'._WndType': 'Image', '._Parent': 'Root', 'Image': 'FromIconID', 'Frame': '0'}
+    visual['nodes']['Picture'] = fact
+    assets = {'fonts': {}, 'images': {path_key(icon): {'rawPath': raw, 'groups': {}}}}
+    report = {'warnings': [], 'errors': []}
+    objects = PrefabBuilder('Root', sections, report, Resolver(), visual_facts=visual, visual_assets=assets).build()
+    box = next(obj for obj in objects if obj.get('_name') == 'Box')
+    assert box['_contentSize']['width'] == 46 and box['_contentSize']['height'] == 44
+    assert not box['_components']
+    sprite, = [obj for obj in objects if obj['__type__'] == 'cc.Sprite']
+    assert sprite['_spriteFrame']['__uuid__'] == 'frame-0-slice-0'
 
 
 def test_atlas_sprite_samples_packed_position_not_original_trim(tmp_path):

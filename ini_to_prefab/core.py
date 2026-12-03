@@ -375,10 +375,11 @@ def prepare_atlases(options: ConversionOptions, sections: OrderedDict[str, dict[
     from .official_resources import convert_atlas, report_warnings
     from .single_image import prepare as prepare_image, validate as validate_image
     from .resource_slices import prepare_bundle_slices, slice_requirements
-    images = sorted({cfg['Image'] for cfg in sections.values()
-                     if cfg.get('Image') and cfg['Image'].casefold() != 'fromiconid'})
+    image_sections = {name: cfg for name, cfg in sections.items() if cfg.get('._WndType') != 'Box'
+                      and cfg.get('Image') and cfg['Image'].casefold() != 'fromiconid'}
+    images = sorted({cfg['Image'] for cfg in image_sections.values()})
     for image in images:
-        uses = [(name, cfg, {}) for name, cfg in sections.items() if cfg.get('Image') == image]
+        uses = [(name, cfg, {}) for name, cfg in image_sections.items() if cfg['Image'] == image]
         source = _source_uitex(options.client_root, image)
         if inspect_image_source(source, merge_tga=options.merge_tga).get('missingReason'):
             report['resources'].append({'image': image, 'source': str(source), 'status': 'missing'})
@@ -632,7 +633,7 @@ class PrefabBuilder:
         cfg = self.sections[name]
         typ = cfg.get("._WndType", "")
         width, height = self._node_size(name)
-        if (typ != 'WndButton' and (width <= 0 or height <= 0) and
+        if (typ not in {'Box', 'WndButton'} and (width <= 0 or height <= 0) and
                 not (self.layout_facts and measured_size(self.layout_facts['nodes'][name]) is not None)):
             image, frame = cfg.get("Image", ""), _int(cfg.get("Frame"), -1)
             if image and image.casefold() != 'fromiconid' and frame >= 0 and not self._missing_image_reason(image, frame):
@@ -681,9 +682,8 @@ class PrefabBuilder:
         node_id = self.add(node)
         self.node_ids[name] = node_id
         component_ids: list[int] = []
-        sprite_cfg = self._icon_sprite_cfg(name, cfg)
-        if typ in {"Image", "Animate", "WndButton", "WndCheckBox"} or (typ=="Box" and sprite_cfg is not cfg):
-            component_ids.extend(self._sprite(name, node_id, sprite_cfg))
+        if typ in {"Image", "Animate", "WndButton", "WndCheckBox"}:
+            component_ids.extend(self._sprite(name, node_id, self._icon_sprite_cfg(name, cfg)))
         if typ == "WndButton":
             component_ids.append(self._button(node_id, cfg))
         elif typ in {"WndCheckBox", "WndPage"}:
@@ -751,8 +751,7 @@ class PrefabBuilder:
                 raw = resolved.relative_to(options.client_root.resolve()).as_posix()
                 return dict(cfg, Image=raw, Frame=str(frame))
         if icon_id > 0 and not resolved_path:
-            alias = cfg.get('Image') or 'IconID'
-            self._warn_missing_image(name, alias, None, 'icon_unresolved', icon_id=icon_id)
+            self._warn_missing_image(name, cfg['Image'], None, 'icon_unresolved', icon_id=icon_id)
         return cfg
 
     def _is_empty_frame(self, image: str, frame: int) -> bool:
@@ -2338,6 +2337,9 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     for name,cfg in sections.items():
         for key in sorted(runtime_keys & set(cfg)):
             report["warnings"].append({"code": "runtime_field_partial", "section": name, "field": key})
+        if cfg.get('._WndType') == 'Box' and 'IconID' in cfg:
+            report['warnings'].append({'code': 'runtime_field_partial', 'section': name, 'field': 'IconID',
+                                       'sourceValue': cfg['IconID'], 'reason': 'Box icon is set at runtime'})
         if cfg.get("._WndType") not in supported:
             report["warnings"].append({"code": "runtime_semantics_partial", "section": name, "type": cfg.get("._WndType")})
     if options.visual_assets:

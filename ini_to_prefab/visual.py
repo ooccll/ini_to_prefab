@@ -64,14 +64,10 @@ def image_key(raw: str) -> str:
 
 
 def icon_reference(cfg: dict, fact: dict) -> tuple[str | None, int, int] | None:
-    if cfg.get('._WndType') == 'WndButton':
-        return None
-    raw = cfg.get('Image', '')
-    alias = raw.casefold() == 'fromiconid'
-    if not alias and (raw or cfg.get('._WndType') != 'Box'):
+    if cfg.get('._WndType') in {'Box', 'WndButton'} or cfg.get('Image', '').casefold() != 'fromiconid':
         return None
     try:
-        icon_id = int(cfg.get('Frame' if alias else 'IconID', '0'))
+        icon_id = int(cfg.get('Frame', '0'))
     except (ValueError, TypeError):
         icon_id = 0
     resource = fact.get('resource', {})
@@ -319,6 +315,8 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                     scheme=schemes.get(cfg.get(key,'0'),{})
                     raw_font=definitions.get(scheme.get('FontID','0'),{}).get('File')
                     if raw_font: font_paths.add(source_asset(client,raw_font))
+            if cfg.get('._WndType') == 'Box':
+                continue
             raw=cfg.get('Image')
             effective=cfg
             if (icon := icon_reference(cfg, fact)) is not None:
@@ -332,7 +330,7 @@ def prepare_visual_assets(audits: list[dict], client: Path, atlas_root: Path, as
                     effective = dict(cfg, Image=raw, Frame=str(frame))
                 elif icon_id > 0:
                     manifest['warnings'].append({'code': 'missing_image_reference', 'node': name,
-                        'image': cfg.get('Image') or 'IconID', 'reason': 'icon_unresolved', 'iconId': icon_id})
+                        'image': cfg['Image'], 'reason': 'icon_unresolved', 'iconId': icon_id})
             if raw:
                 images.setdefault(image_key(raw),[]).append((name,effective,fact))
     from .fonts import ExistingFonts
