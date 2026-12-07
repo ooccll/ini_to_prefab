@@ -90,6 +90,7 @@ class HdCreator:
 
     def capabilities(self):
         components = self.engine / 'cocos2d/core/components'
+        widget_manager = self.engine / 'cocos2d/core/base-ui/CCWidgetManager.js'
         exporter = self.project / 'packages/creator-luacpp-support'
         parser = exporter / 'core/parser'
         schema = exporter / 'CreatorReader.fbs'
@@ -265,13 +266,14 @@ class HdCreator:
             }),
             'crossWidgets': self.supports({
                 components / 'CCWidget.js': ('_descendantBaseline',),
-                self.engine / 'cocos2d/core/base-ui/CCWidgetManager.js': ('alignCross', 'captureDescendantBaseline'),
+                widget_manager: ('captureDescendantBaseline',),
                 parser / 'Node.js': ('resolve_widget_references', 'targetNodeId', 'widget.descendantBaseline'),
-            }),
+            }) and (self.supports({widget_manager: ('alignCross',)}) or
+                    self.supports({widget_manager: ('usesCrossTarget(widget)', 'alignProjected(node, widget, flags)')})),
             'widgetSizeAnchor': self.supports({
                 components / 'CCWidget.js': ('sizeAnchorTarget:', 'sizeAnchorWidth:', 'sizeAnchorHeight:',
                                              'sizeAnchorWidthOffset:', 'sizeAnchorHeightOffset:'),
-                self.engine / 'cocos2d/core/base-ui/CCWidgetManager.js': ('alignSizeAnchor', 'getSizeAnchorTarget'),
+                widget_manager: ('alignSizeAnchor', 'getSizeAnchorTarget'),
                 parser / 'Node.js': ('data.sizeAnchorTarget', 'data.sizeAnchorWidthOffset',
                                      'data.sizeAnchorHeightOffset', 'widget.sizeAnchor.targetNodeId'),
                 exporter / 'CreatorReader.fbs': ('sizeAnchor:WidgetSizeAnchor;',),
