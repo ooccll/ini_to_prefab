@@ -828,13 +828,14 @@ class PrefabBuilder:
         image = cfg.get('Image', '')
         frame = -1 if is_button else _int(cfg.get('Frame'), -1)
         capabilities = self.visual_assets.get('hdCapabilities', {})
-        hd_toggle = (kind == 'WndCheckBox' and
-                     any(capabilities.get(k) for k in ('toggleImages', 'toggleFonts', 'toggleSfx', 'hoverTips',
-                                                       'toggleHoverFrameAnim')))
-        # The Button owns the hit rectangle. Its target owns the paint rectangle.
-        # Child type dispatch prefers Sprite over Toggle in the HD exporter.
-        separate_control_sprite = is_button or hd_toggle
-        if hd_toggle and not image:
+        # The control owns interaction even when the Handle uses the original
+        # hit bounds. A Sprite on that owner takes precedence over Toggle on export.
+        separate_toggle_sprite = kind == 'WndCheckBox' and (
+            any(capabilities.get(k) for k in ('toggleImages', 'toggleFonts', 'toggleSfx', 'hoverTips',
+                                              'toggleHoverFrameAnim'))
+            or any(self.sections[child].get('._WndType') == 'Handle' for child in self.children.get(name, ())))
+        separate_control_sprite = is_button or separate_toggle_sprite
+        if separate_toggle_sprite and not image:
             return []
         fact=self.visual_facts["nodes"].get(name,{}) if self.visual_facts else {}
         resource=fact.get("resource",{})

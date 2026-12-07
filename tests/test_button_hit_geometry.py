@@ -16,10 +16,10 @@ class Resolver:
         return None
 
 
-def source():
+def source(kind='WndButton'):
     return OrderedDict({
         'Root': {'._WndType': 'WndFrame', 'Width': '400', 'Height': '180'},
-        'Btn': {'._WndType': 'WndButton', '._Parent': 'Root', 'Left': '100', 'Top': '30',
+        'Btn': {'._WndType': kind, '._Parent': 'Root', 'Left': '100', 'Top': '30',
                 'Width': '80', 'Height': '40', 'DummyWnd': '1'},
         'Handle': {'._WndType': 'Handle', '._Parent': 'Btn', 'Left': '-12', 'Top': '4',
                    'Width': '120', 'Height': '64', 'EventID': '768'},
@@ -53,8 +53,9 @@ def widget(builder, name):
                 if builder.objects[ref['__id__']]['__type__'] == 'cc.Widget')
 
 
-def test_offset_hit_area_preserves_final_layout_and_visual_subtree(tmp_path):
-    sections = source()
+@pytest.mark.parametrize('kind', ['WndButton', 'WndCheckBox'])
+def test_offset_hit_area_preserves_final_layout_and_visual_subtree(tmp_path, kind):
+    sections = source(kind)
     root, button, handle = (0, 0, 400, 180), (100, 30, 80, 40), (88, 34, 120, 64)
     layout = {'clipOwners': [], 'snapshots': [{'coordinateSpace': {'root': 'Root'}}],
               'nodes': {'Root': fact(root), 'Btn': fact(button, root), 'Handle': fact(handle, button),
@@ -97,8 +98,9 @@ def test_offset_hit_area_preserves_final_layout_and_visual_subtree(tmp_path):
 
 
 @pytest.mark.parametrize('dummy,events', [('0', '512'), ('1', '0'), ('1', '256'), ('1', '2048')])
-def test_other_event_flags_do_not_replace_button_bounds(dummy, events):
-    sections = source()
+@pytest.mark.parametrize('kind', ['WndButton', 'WndCheckBox'])
+def test_other_event_flags_do_not_replace_button_bounds(kind, dummy, events):
+    sections = source(kind)
     sections['Btn']['DummyWnd'] = dummy
     sections['Handle']['EventID'] = events
     builder, objects = build(sections)
@@ -145,8 +147,9 @@ def test_axis_aligned_handle_transform_uses_transformed_hit_bounds(transform, hi
     ({'PivotRotate': '0.5'}, '独立变换'), ({'Width': '0'}, '有效尺寸'),
     ({'LockShowAndHide': '1'}, '直属 Handle 隐藏'),
 ])
-def test_unrepresentable_handle_keeps_static_geometry_and_source_facts(changes, expected):
-    sections = source()
+@pytest.mark.parametrize('kind', ['WndButton', 'WndCheckBox'])
+def test_unrepresentable_handle_keeps_static_geometry_and_source_facts(kind, changes, expected):
+    sections = source(kind)
     sections['Handle'].update(changes)
     builder, objects = build(sections)
 
@@ -175,8 +178,40 @@ def test_dummy_button_uses_handle_even_when_window_area_file_is_declared():
     assert binding['hitArea']['source'] == 'mask.bin' and not binding['hitArea']['mapped']
 
 
-def test_layout_controlled_button_keeps_original_footprint():
-    sections = source()
+def test_checkbox_with_multiple_event_areas_keeps_source_masks_and_original_size():
+    sections = source('WndCheckBox')
+    sections['Second'] = dict(sections['Handle'], EventID='512')
+    builder, objects = build(sections)
+    assert bind_handle_hit_areas(objects, builder) == {}
+    binding = builder.visual_bindings['Btn']['handleHitArea']
+    assert not binding['mapped'] and binding['sourceHandles'] == {'Handle': 768, 'Second': 512}
+    assert node(builder, 'Btn')['_contentSize']['width'] == 80
+    for name, mask in binding['sourceHandles'].items():
+        assert builder.visual_bindings[name]['itemEvents']['unsupportedMask'] == mask
+
+
+@pytest.mark.parametrize('event', ['256', '512'])
+def test_checkbox_handle_keeps_sprite_on_its_original_rectangle_without_hd_extensions(event):
+    sections = source('WndCheckBox')
+    sections['Btn'].update(Image='button.png', Frame='0', ImageRelX='3', ImageWidth='17')
+    sections['Handle']['EventID'] = event
+    builder, objects = build(sections)
+    toggle = next(o for o in objects if o['__type__'] == 'cc.Toggle')
+    image = objects[toggle['_N$target']['__id__']]
+    assert image['_parent'] == toggle['node']
+    size, position = image['_contentSize'].copy(), image['_trs']['array'].copy()
+    assert size['width'] == 17
+    effective = bind_handle_hit_areas(objects, builder)
+    if event == '512':
+        assert effective['Btn'][:2] == [120, 64]
+    else:
+        assert effective == {}
+    assert image['_contentSize'] == size and image['_trs']['array'] == position
+
+
+@pytest.mark.parametrize('kind', ['WndButton', 'WndCheckBox'])
+def test_layout_controlled_button_keeps_original_footprint(kind):
+    sections = source(kind)
     sections['Root'].update({'._WndType': 'WndContainer', 'ContainerType': '1'})
     builder, objects = build(sections)
 

@@ -23,26 +23,30 @@ def test_non_mouse_events_do_not_make_buttons(event):
     assert not any(o.get('__type__') == 'cc.Button' for o in objects)
 
 
-@pytest.mark.parametrize('event', [None, '0', '16', '256', '512', '0x311'])
+@pytest.mark.parametrize('event', [None, '0', '16', '256', '512', '768', '0x311', '4096'])
 @pytest.mark.parametrize('dummy', ['0', '1'])
-def test_button_handle_does_not_get_an_independent_button(event, dummy):
+@pytest.mark.parametrize('kind,component', [('WndButton', 'cc.Button'), ('WndCheckBox', 'cc.Toggle')])
+def test_button_handle_does_not_get_an_independent_button(kind, component, event, dummy):
     handle = {'._WndType': 'Handle', '._Parent': 'Button', 'Width': '60', 'Height': '40'}
     if event is not None:
         handle['EventID'] = event
-    b, objects, _ = build({
-        'Button': {'._WndType': 'WndButton', '._Parent': 'Root', 'DummyWnd': dummy,
+    b, objects, report = build({
+        'Button': {'._WndType': kind, '._Parent': 'Root', 'DummyWnd': dummy,
                    'Width': '30', 'Height': '20'},
         'ButtonHandle': handle,
-        'Item': {'._WndType': 'Handle', '._Parent': 'Root', 'EventID': '16'},
+        'Item': {'._WndType': 'Handle', '._Parent': 'ButtonHandle', 'EventID': '16'},
     })
 
-    assert {o['node']['__id__'] for o in objects if o.get('__type__') == 'cc.Button'} == {
-        b.node_ids['Button'], b.node_ids['Item'],
-    }
-    if event_mask(event):
+    assert [(o['node']['__id__'], o['__type__']) for o in objects
+            if o['__type__'] in {'cc.Toggle', 'cc.Button'}] == [
+        (b.node_ids['Button'], component), (b.node_ids['Item'], 'cc.Button')]
+    if event_mask(event) & MOUSE_EVENTS:
         binding = b.visual_bindings['ButtonHandle']['itemEvents']
         assert binding['sourceEventID'] == event_mask(event)
-        assert not binding['buttonAdded'] and binding['nativeEvents'] == []
+        assert not binding['buttonAdded'] and not binding['businessCallbacksMigrated'] and binding['nativeEvents'] == []
+        assert binding['unsupportedMask'] == (event_mask(event) & ~512 if dummy == '1' else event_mask(event))
+        assert bool(binding['unsupportedMask']) == any(
+            w['node'] == 'ButtonHandle' and w['code'] == 'item_events_partial' for w in report['warnings'])
 
 
 @pytest.mark.parametrize('kind', ['WndButton', 'WndCheckBox', 'WndPage'])

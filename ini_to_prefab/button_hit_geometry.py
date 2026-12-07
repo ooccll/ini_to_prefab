@@ -5,7 +5,7 @@ from collections import defaultdict
 from typing import NamedTuple
 
 from .hd_size_anchor import MAX_FLOAT32
-from .item_events import MOUSE_EVENT_AREA, event_mask
+from .item_events import HANDLE_EVENT_OWNERS, MOUSE_EVENT_AREA, event_mask
 from .node_identity import source_node_ids, source_section
 from .transforms import multiply
 
@@ -32,7 +32,7 @@ def handle_hit_areas(sections):
     for name, cfg in sections.items():
         parent = cfg.get('._Parent')
         owner = sections.get(parent, {})
-        if (cfg.get('._WndType') == 'Handle' and owner.get('._WndType') == 'WndButton'
+        if (cfg.get('._WndType') == 'Handle' and owner.get('._WndType') in HANDLE_EVENT_OWNERS
                 and _bool(owner.get('DummyWnd')) and event_mask(cfg.get('EventID')) & MOUSE_EVENT_AREA):
             areas[parent].append(name)
     return areas
@@ -219,9 +219,10 @@ def bind_handle_hit_areas(objects, builder):
         try:
             if len(handles) != 1:
                 raise ValueError('哑窗口有多个直属鼠标事件区域，无法唯一映射')
-            if (not _enabled(components, button, 'cc.Button') or counts[button] != 1
+            control_type = HANDLE_EVENT_OWNERS[builder.sections[name]['._WndType']]
+            if (not _enabled(components, button, control_type) or counts[button] != 1
                     or projected.get(button) == button):
-                raise ValueError('按钮在目标布局中未唯一导出')
+                raise ValueError(f'控件在目标布局中未唯一导出为 {control_type}')
             handle = handles[0]
             node = objects[button]
             original = _rect(node)

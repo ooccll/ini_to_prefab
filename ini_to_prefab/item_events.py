@@ -6,6 +6,7 @@ import copy
 MOUSE_EVENTS = 0x00FFCFFF
 MOUSE_EVENT_AREA = 0x00000200  # ITEM_EVENT_MOUSEAREA
 NATIVE_BUTTON_EVENTS = 0x00000115  # left down/up/click, mouse enter/leave
+HANDLE_EVENT_OWNERS = {'WndButton': 'cc.Button', 'WndCheckBox': 'cc.Toggle'}
 
 
 def event_mask(value):
@@ -22,7 +23,7 @@ def add_item_button(builder, name, node_id, component_ids):
     if not mask & MOUSE_EVENTS:
         return
     parent = builder.sections.get(cfg.get('._Parent'), {})
-    if cfg.get('._WndType') == 'Handle' and parent.get('._WndType') == 'WndButton':
+    if cfg.get('._WndType') == 'Handle' and parent.get('._WndType') in HANDLE_EVENT_OWNERS:
         from .core import _bool
         # The window button owns interaction. Its geometry pass handles the
         # dummy window's event area separately from the Handle's callbacks.
@@ -32,7 +33,7 @@ def add_item_button(builder, name, node_id, component_ids):
         builder.visual_bindings.setdefault(name, {})['itemEvents'] = binding
         if unsupported:
             builder.report['warnings'].append({'code': 'item_events_partial', 'node': name, **binding,
-                'reason': '按钮直属 Handle 保留源事件设置，独立 Item 事件和 Lua 回调未映射。'})
+                'reason': '控件直属 Handle 保留源事件设置，独立 Item 事件和 Lua 回调未映射。'})
         return
     existing = {'cc.Button', 'cc.Toggle', 'cc.EditBox', 'cc.ScrollView', 'cc.Slider', 'cc.Scrollbar'}
     types = {builder.objects[c]['__type__'] for c in component_ids}

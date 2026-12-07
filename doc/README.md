@@ -114,7 +114,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 图片模式 1–4 映射为原生 Sprite Filled，按源 ImagePercent/AnimatePercent 设置裁切方向和比例。7/8/9 的翻转及 6 的弧度旋转只作用于内部 Sprite 渲染节点，源子节点与点击区域不跟随图片变换。按钮的绘制区域使用未裁切尺寸，避免对已裁切/变换的 paintRect 再处理一次。图片模式 16–19 可使用 HD 实时背景模糊，17–19 分别保留九宫、左中右三宫和上中下三宫切片。径向计时、共享帧边距冲突和过小切片目标仍报告差异。窗口拖动热区和图片毛玻璃的转换条件见 [HD 工程属性映射](hd-native-mapping.md)。
 
-普通按钮的状态图片由直属子节点 `Image_Btn` 显示，Button 的 Target 指向该节点。按钮的直属 Handle 仅承载内容。哑窗口可通过其「鼠标事件区域」设置扩大按钮热区。详见[普通按钮](hd-native-mapping.md#普通按钮)。
+普通按钮的状态图片由直属子节点 `Image_Btn` 显示，Button 的 Target 指向该节点。普通按钮和勾选框的直属 Handle 仅承载内容。控件启用「哑窗口」且直属 Handle 勾选「鼠标事件区域」时，父 Button 或 Toggle 使用 Handle 的矩形作为点击范围。详见[普通按钮](hd-native-mapping.md#普通按钮)和[勾选框](hd-native-mapping.md#勾选框)。
 
 其他 Item 的 `EventID` 按 KGUI 位定义识别鼠标交互，包括悬停、移入移出、移动、区域检测及滚轮。这些节点生成原生 `cc.Button`，关闭默认视觉过渡。缺省、零值和仅键盘事件不加按钮，已有 Button、Toggle 等交互组件不重复添加。交互文字的 Label 与描边、阴影保留在内部显示子节点，原节点保留名称、交互矩形和源子节点，避免目标导出器将它识别为 Button 后丢失文字。`visualBindings.itemEvents` 保存原掩码、映射和未实现位。Button 只提供基础交互，未严格复刻源事件过滤，也不自动迁移右键、双击、拖拽、滚轮或旧 Lua 回调。
 

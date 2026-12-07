@@ -1,4 +1,4 @@
-"""Opt-in pointer and sprite-state check in the installed Creator 2.4.9."""
+"""Verify button and checkbox hit areas in Creator 2.4.9 and the HD exporter."""
 import importlib.util
 import json
 import os
@@ -69,11 +69,11 @@ async function run(request) {
     event._eventCode = code;
     events.dispatchEvent(event);
   };
-  const tap = (x, y, pressedFrame) => {
+  const tap = (x, y, afterBegin) => {
     const point = logicalPoint(x, y);
     const id = new cc.Touch(point.x, point.y, 0);
     touch(id, cc.Event.EventTouch.BEGAN);
-    measure(pressedFrame);
+    if (afterBegin) afterBegin();
     touch(id, cc.Event.EventTouch.ENDED);
   };
   const cases = [];
@@ -87,9 +87,19 @@ async function run(request) {
   };
   const dispatcherEnabled = events.isEnabled();
   let clicks = 0;
+  const checkbox = root.getChildByName('Check');
+  const toggle = checkbox.getComponent(cc.Toggle);
+  const checkImage = toggle.target;
+  const checkSprite = checkImage.getComponent(cc.Sprite);
+  const checkHandle = checkbox.getChildByName('CheckHandle');
+  const checkTitle = checkHandle.getChildByName('CheckTitle');
+  const changes = [];
   // In the editor scene, CCButton skips event registration. Register the same
   // engine handlers as play mode, then send pointer events through dispatch.
   button._registerNodeEvent();
+  toggle._registerNodeEvent();
+  toggle._registerToggleEvent();
+  checkbox.on('toggle', () => changes.push(toggle.isChecked));
   events.setEnabled(true);
   owner.on('click', () => ++clicks);
   try {
@@ -101,20 +111,48 @@ async function run(request) {
     measure('Normal');
     mouse(20, 30);
     measure('Hover');
-    tap(20, 30, 'Pressed');
+    tap(20, 30, () => measure('Pressed'));
     measure('Hover');
     equal(clicks, 1, 'Click outside the image but inside Handle');
     mouse(36, 30);
-    tap(36, 30, 'Normal');
-    tap(20, 43, 'Normal');
+    tap(36, 30, () => measure('Normal'));
+    tap(20, 43, () => measure('Normal'));
     equal(clicks, 1, 'Clicks outside Handle');
     button.interactable = false;
-    tap(20, 30, 'Disabled');
+    tap(20, 30, () => measure('Disabled'));
     equal(clicks, 1, 'Click while disabled');
-    return {engine:cc.ENGINE_VERSION, hitSize:[owner.width, owner.height], clicks, cases};
+    equal(sizeAt(checkbox), [100, 20, -35, -30], 'Toggle size and origin');
+    equal(sizeAt(checkHandle), [100, 20, 10, -30], 'Checkbox Handle');
+    check(!checkHandle.getComponent(cc.Button), 'Unexpected Button on checkbox Handle');
+    const checkVisual = frame => {
+      equal(checkSprite.spriteFrame.name, frame, 'Toggle sprite state');
+      equal(sizeAt(checkImage), [20, 20, -35, -30], 'Toggle image rectangle');
+      equal(sizeAt(checkTitle).slice(2), [0, -30], 'Toggle title position');
+    };
+    checkVisual('Normal');
+    mouse(50, -30);
+    checkVisual('Hover');
+    tap(50, -30, () => checkVisual('Pressed'));
+    checkVisual('CheckedHover');
+    equal(changes, [true], 'One check inside the extended Handle');
+    mouse(61, -30);
+    tap(61, -30);
+    checkVisual('CheckedNormal');
+    equal(changes, [true], 'No toggle outside Handle');
+    mouse(50, -30);
+    tap(50, -30, () => checkVisual('CheckedPressed'));
+    equal(changes, [true, false], 'One uncheck inside Handle');
+    toggle.interactable = false;
+    tap(50, -30);
+    checkVisual('Disabled');
+    equal(changes, [true, false], 'No toggle while disabled');
+    return {engine:cc.ENGINE_VERSION, hitSize:[owner.width, owner.height], clicks, cases,
+      toggleHitSize:[checkbox.width, checkbox.height], changes};
   } finally {
     events.setEnabled(dispatcherEnabled);
     button._unregisterNodeEvent();
+    toggle._unregisterToggleEvent();
+    toggle._unregisterNodeEvent();
     clearInterval(repaint);
     root.destroy();
   }
@@ -128,8 +166,12 @@ module.exports = {'render-atlases'(event, requests) {
 
 def create_prefab(project):
     frames = []
-    for name, rgb in [('Normal', 'red'), ('Hover', 'green'), ('Pressed', 'blue'), ('Disabled', 'yellow')]:
-        base = project / 'assets' / name
+    textures = project / 'assets/Texture'
+    textures.mkdir(exist_ok=True)
+    for name, rgb in [('Normal', 'red'), ('Hover', 'green'), ('Pressed', 'blue'), ('Disabled', 'yellow'),
+                      ('CheckedNormal', 'cyan'), ('CheckedHover', 'magenta'),
+                      ('CheckedPressed', 'orange'), ('CheckedDisabled', 'gray')]:
+        base = textures / name
         Image.new('RGBA', (20, 20), rgb).save(base.with_suffix('.png'))
         write_json(base.with_suffix('.png.meta'), image_meta(base, 20, 20, {}))
         frames.append(resolve(base, 0))
@@ -148,15 +190,41 @@ def create_prefab(project):
                    'Left': '-35', 'Top': '-2', 'Width': '110', 'Height': '24'},
         'Title': {'._WndType': 'Text', '._Parent': 'Handle', 'OrgText': '1', '$Text': 'Title',
                   'Left': '10', 'Top': '6', 'Width': '40', 'Height': '12'},
+        'Check': {'._WndType': 'WndCheckBox', '._Parent': 'Root', 'DummyWnd': '1', 'Image': image,
+                  'Left': '105', 'Top': '100', 'Width': '20', 'Height': '20',
+                  'UnCheckAndEnable': '0', 'UnCheckedAndEnableWhenMouseOver': '1', 'Checking': '2',
+                  'UnCheckAndDisable': '3', 'CheckAndEnable': '4', 'CheckedAndEnableWhenMouseOver': '5',
+                  'UnChecking': '6', 'CheckAndDisable': '7'},
+        'CheckHandle': {'._WndType': 'Handle', '._Parent': 'Check', 'Left': '5',
+                        'Width': '100', 'Height': '20', 'EventID': '768'},
+        'CheckTitle': {'._WndType': 'Text', '._Parent': 'CheckHandle', 'OrgText': '1', '$Text': 'Check',
+                       'Left': '20', 'Top': '4', 'Width': '40', 'Height': '12'},
     }
     groups = {str(index): [{'frame_index': index, 'interval_ms': 100}] for index in range(len(frames))}
     builder = PrefabBuilder('Root', sections, {'warnings': []}, Resolver(), visual_facts={'nodes': {}},
-                            visual_assets={'images': {image: {'rawPath': image, 'groups': groups}}})
+                            visual_assets={'hdCapabilities': {'toggleImages': True},
+                                           'images': {image: {'rawPath': image, 'groups': groups}}})
     objects = builder.build()
     bind_handle_hit_areas(objects, builder)
     prefab = project / 'assets/Button.prefab'
-    call_json('prefab_tool', 'create', prefab, '--force', '--plan', '-', request=symbolic_plan(objects, 'button-hit-area'))
+    call_json('prefab_tool', 'create', prefab, '--force', '--allow-unknown', '--plan', '-',
+              request=symbolic_plan(objects, 'button-hit-area'))
     return read_json(prefab.with_suffix('.prefab.meta'))['uuid']
+
+
+def verify_exported_checkbox(project):
+    result = subprocess.run(['node', Path(__file__).with_name('verify_hd_export.js'), project / 'assets/Button.prefab',
+                             DEFAULT_ASSETS_ROOT.parent, project / 'assets'], check=True, stdout=subprocess.PIPE,
+                            encoding='utf-8')
+    root = json.loads(result.stdout)['root']
+    toggle, = [child for child in root['children'] if child['object_type'] == 'Toggle']
+    props = toggle['object']
+    assert props['node']['name'] == 'Check' and props['node']['contentSize'] == {'w': 100, 'h': 20}
+    assert props['node']['anchorPoint'] == {'x': 0.05, 'y': 0.5}
+    assert props['enableCheckedSprites'] and props['backgroundNodeName'] == 'Image_Bg'
+    image, handle = toggle['children']
+    assert image['object_type'] == 'Sprite' and image['object']['node']['contentSize'] == {'w': 20, 'h': 20}
+    assert handle['object_type'] == 'Node' and handle['object']['name'] == 'CheckHandle'
 
 
 def main():
@@ -168,6 +236,7 @@ def main():
     oracle.create_project(project)
     configure_hd_project(project, DEFAULT_ASSETS_ROOT.parent)
     write_json(project / 'render-requests.json', [{'prefab': create_prefab(project)}])
+    verify_exported_checkbox(project)
     package = project / 'packages/meta-parity'
     config = read_json(package / 'package.json')
     config['scene-script'] = 'scene-script.js'
