@@ -83,7 +83,9 @@ INI 的图片选项「通用透明度」对应 `Image.CommonAlpha`，默认关�
 
 竖排从 `Vertical` 或源字体定义判断，`VertLtoR` 控制列方向，`FontSpacing` 和 `RowSpacing` 分别控制列内字距和列距。字段写入已有的 `cc.Label`，制作面板由 `cc.LabelExt` 提供。固定框裁剪用 `Clamp`，`MultiLine` 控制是否换列。显式 `AutoSize` 的竖排或多行全显文字使用 `None`，按原有显式换行测量尺寸。
 
-固定边长的 `ShowAll=1`、`MultiLine=1` 文字保留源换行限制。横排固定宽度、自动增高，竖排固定高度、自动扩宽。生成保留原初始矩形。父级 Layout、锚点或子节点依赖原文字框时，横排沿用先前的转换结果，竖排用 `Clamp` 保留原框和换列。竖排裁剪使用 DX 的字形度量和标点规则，负间距使用 DX 支持的零值。边界条件与无法等价的源设置写入 `visualBindings.<文字>.labelWritingMode` 和 `hd_label_writing_mode_partial`。
+固定边长的 `ShowAll=1`、`MultiLine=1` 文字保留源换行限制。横排固定宽度、自动增高，竖排固定高度、自动扩宽。在保留静态位置的居中 Handle 中，如果横排文字独占一行、文字居中且声明宽度等于整行宽度，转换器保留该宽度和行中心，生成 `ResizeHeight` 并开启自动换行。例如 `Text_SkipAnimation_Comment` 的初始文案占 224 像素，换行宽度为 514 像素。父级仍按源快照放置各行。
+
+父级 Layout、同排子项、锚点或子节点依赖原文字框时，横排沿用先前的转换结果，竖排用 `Clamp` 保留原框和换列。竖排裁剪使用 DX 的字形度量和标点规则，负间距使用 DX 支持的零值。边界条件与无法等价的源设置写入 `visualBindings.<文字>.labelWritingMode` 和 `hd_label_writing_mode_partial`。
 
 ### 3.8 RichText 尺寸模式
 

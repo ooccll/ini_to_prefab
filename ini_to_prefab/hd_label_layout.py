@@ -119,7 +119,7 @@ def text_anchor_targets(builder):
     return targets
 
 
-def text_resize_conflict(builder, name, cfg, label, axes):
+def text_resize_conflict(builder, name, cfg, label, axes, *, independent_row=False):
     owner_id = label['node']['__id__']
     # An interaction Text already has a separate display child. Its alignment
     # Widget positions it within the source interaction rectangle without resizing it.
@@ -143,9 +143,38 @@ def text_resize_conflict(builder, name, cfg, label, axes):
     if any(component['__type__'] == 'cc.Layout' and component.get('_enabled', True) and
            (component.get('_N$layoutType', 0) or component.get('_resize', 0)) for component in components):
         return '父级 Layout 使用原文字框的排版尺寸'
-    if builder.centered_layouts.get(cfg.get('._Parent'), {}).get('kind') == 'static':
+    if not independent_row and builder.centered_layouts.get(cfg.get('._Parent'), {}).get('kind') == 'static':
         return '父级保留源居中布局的静态矩形'
     return None
+
+
+def _independent_centered_row(builder, name, cfg, width):
+    parent = cfg.get('._Parent')
+    if builder.centered_layouts.get(parent, {}).get('kind') != 'static' or _int(cfg.get('HAlign')) != 1:
+        return False
+    handle = builder.sections[parent]
+    if _int(handle.get('HandleType')) != 3 or any(_num(handle.get(k)) for k in ('PaddingLeft', 'PaddingRight')):
+        return False
+    facts = (builder.layout_facts or {}).get('nodes', {})
+    fact = facts.get(name, {})
+    rect, bounds = fact.get('rect'), fact.get('parentRect')
+    if fact.get('status') != 'final' or not rect or not bounds or bounds['w'] != width:
+        return False
+    # The Handle can report the width of the current glyphs. Widening their
+    # centered Label preserves its position only when the row belongs to it.
+    if abs(rect['x'] + rect['w'] / 2 - (bounds['x'] + width / 2)) > 0.5:
+        return False
+    for sibling in builder.children[parent]:
+        if sibling == name:
+            continue
+        other = facts.get(sibling, {})
+        box = other.get('rect')
+        if (other.get('status') != 'final' or other.get('snapshot') != fact.get('snapshot')
+                or not box or other.get('parentRect') != bounds):
+            return False
+        if box['y'] < rect['y'] + rect['h'] and rect['y'] < box['y'] + box['h']:
+            return False
+    return True
 
 
 def _full_text_mode(builder, name, cfg, label, vertical, multiline):
@@ -161,13 +190,21 @@ def _full_text_mode(builder, name, cfg, label, vertical, multiline):
     axis = 0 if vertical else 1
     key = 'Height' if vertical else 'Width'
     bound = _num(cfg.get(key))
-    size = builder.objects[label['node']['__id__']]['_contentSize'][key.lower()]
+    node_size = builder.objects[label['node']['__id__']]['_contentSize']
+    independent_row = (not vertical and label['node']['__id__'] == builder.node_ids[name]
+                       and _independent_centered_row(builder, name, cfg, bound))
+    size = bound if independent_row else node_size[key.lower()]
     if not (math.isfinite(bound) and bound >= 1 and math.isfinite(size) and size > 0):
         return None, '缺少按行或列换行所需的固定边长'
     if _literal_text_flag(cfg.get('MlAutoAdj')):
         return None, '旧端按内容额外调整换行边长'
-    conflict = text_resize_conflict(builder, name, cfg, label, (axis,))
-    return (None, conflict) if conflict else (RESIZE_WIDTH if vertical else RESIZE_HEIGHT, None)
+    axes = (0, 1) if independent_row else (axis,)
+    conflict = text_resize_conflict(builder, name, cfg, label, axes, independent_row=independent_row)
+    if conflict:
+        return None, conflict
+    if independent_row:
+        node_size['width'] = bound
+    return (RESIZE_WIDTH if vertical else RESIZE_HEIGHT), None
 
 
 def bind_label_writing_modes(builder):

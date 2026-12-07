@@ -95,6 +95,37 @@ def test_multiline_show_all_keeps_conservative_overflow_under_parent_flow(vertic
                for w in report['warnings'])
 
 
+@pytest.mark.parametrize(('sibling_y', 'text', 'measured_width', 'width', 'overflow'), [
+    (0, '补充说明' * 4, 224, 514, 3),
+    (0, '', 0, 514, 3),
+    (72, '补充说明' * 4, 224, 224, 0),
+])
+def test_centered_handle_uses_declared_wrap_width_only_for_a_separate_row(sibling_y, text, measured_width,
+                                                                         width, overflow):
+    sections = {
+        'Flow': {'._WndType': 'Handle', '._Parent': 'Root', 'HandleType': '3',
+                 'Width': '514', 'Height': '100', 'HAlign': '1', 'ContentVAlign': '1'},
+        'Other': {'._WndType': 'Handle', '._Parent': 'Flow', 'Width': '80', 'Height': '20'},
+        'Caption': text_section(**{'._Parent': 'Flow', '$Text': text, 'Width': '514', 'Height': '20',
+                                   'HAlign': '1', 'VAlign': '1', 'MultiLine': '1'}),
+    }
+    rects = {'Root': (0, 0, 100, 100), 'Flow': (0, 0, 514, 100),
+             'Other': (0, sibling_y, 80, 20), 'Caption': ((514 - measured_width) / 2, 73, measured_width, 16)}
+    rects = {name: dict(zip(('x', 'y', 'w', 'h'), box)) for name, box in rects.items()}
+    facts = {'clipOwners': [], 'nodes': {
+        name: {'status': 'final', 'rect': box, 'parentRect': rects.get(sections.get(name, {}).get('._Parent'))}
+        for name, box in rects.items()}}
+    builder, objects, _ = build(sections, layout_facts=facts, font_uuid=FONT_UUID,
+                                visual_assets={'hdCapabilities': CAPABILITIES})
+
+    label = labels_in(objects)['Caption']
+    assert box_for(label, objects) == (width, 16)
+    assert label['_N$overflow'] == overflow
+    assert label['_enableWrapText'] is (overflow == 3)
+    assert objects[builder.node_ids['Caption']]['_trs']['array'][:2] == [0, -31]
+    assert builder.centered_layouts['Flow']['kind'] == 'static'
+
+
 @pytest.mark.parametrize(('vertical', 'anchor_args', 'overflow'), [
     ('0', 'true,0,false,0', 3),
     ('0', 'false,0,true,0', 0),
