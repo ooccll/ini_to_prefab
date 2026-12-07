@@ -25,17 +25,11 @@ def _row_padding(builder, name, cfg, children):
     if any(value < 0 or not math.isfinite(value) for value in padding.values()):
         raise ValueError('Grid 需要有限的非负内边距')
 
-    facts = (builder.layout_facts or {}).get('nodes', {})
-    owner = facts.get(name, {})
-    rect = owner.get('rect')
-    if (not children or owner.get('status') != 'final' or not rect or builder._layout_resize(cfg)
-            or rect['w'] <= 0 or rect['h'] <= 0):
-        raise ValueError('需要固定尺寸的容器、直接子项及最终布局矩形')
+    if builder._layout_resize(cfg):
+        raise ValueError('需要固定尺寸的容器')
     if any(float(cfg.get(key, 0)) for key in SIZE_LIMITS):
         raise ValueError('容器自身带 Flex 尺寸限制')
-    available = rect['w'] - padding['PaddingLeft'] - padding['PaddingRight']
-    left, top = rect['x'] + padding['PaddingLeft'], rect['y'] + padding['PaddingTop']
-    used = row_height = 0
+    active_children = []
     for child in children:
         item = builder.sections[child]
         for field in ITEM_FIELDS:
@@ -49,6 +43,19 @@ def _row_padding(builder, name, cfg, children):
         if any(float(item.get(key, default)) != default for key, default in (
                 ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0))):
             raise ValueError(f'{child} 带有 Grid 无法保持的布局轴心或变换')
+        if builder.source_active(child):
+            active_children.append(child)
+    if not active_children:
+        return padding
+    facts = (builder.layout_facts or {}).get('nodes', {})
+    owner = facts.get(name, {})
+    rect = owner.get('rect')
+    if owner.get('status') != 'final' or not rect or rect['w'] <= 0 or rect['h'] <= 0:
+        raise ValueError('需要容器的最终布局矩形')
+    available = rect['w'] - padding['PaddingLeft'] - padding['PaddingRight']
+    left, top = rect['x'] + padding['PaddingLeft'], rect['y'] + padding['PaddingTop']
+    used = row_height = 0
+    for child in active_children:
         fact = facts.get(child, {})
         r = fact.get('rect')
         if (fact.get('status') != 'final' or not r or fact.get('parentRect') != rect
@@ -68,7 +75,7 @@ def _row_padding(builder, name, cfg, children):
 
 
 def _arranged_flex(builder, name, cfg, children):
-    from .hd_layout_arrangement import prove_layout
+    from .hd_layout_arrangement import measure_layout_offset
 
     for field in ('Direction', 'AlignItems', 'AlignContent', 'AutoLength'):
         if float(cfg.get(field, ROW_DEFAULTS[field])) != ROW_DEFAULTS[field]:
@@ -115,7 +122,7 @@ def _arranged_flex(builder, name, cfg, children):
         'spacing_mode_y': int(not centered and not horizontal),
         'resize': 0,
     }
-    max_delta = prove_layout(builder, name, options, padding=padding, pixel_rounding=True)
+    max_delta = measure_layout_offset(builder, name, options, padding=padding)
     return {**padding, '_layoutOptions': options}, max_delta
 
 
@@ -125,6 +132,8 @@ def _flex_source(cfg):
 
 
 def flex_row_grids(builder):
+    from .hd_layout_arrangement import PIXEL_ROUNDING_TOLERANCE, record_arrangement
+
     grids = {}
     scroll_layouts = {spec.get('content') for spec in builder.scroll_specs.values()
                       if spec.get('layout', 'none') != 'none'}
@@ -144,10 +153,8 @@ def flex_row_grids(builder):
                     raise ValueError('滚动组件使用独立的内容节点排列')
                 grid, max_delta = _arranged_flex(builder, name, cfg, children)
                 grids[name] = grid
-                binding = {'source': _flex_source(cfg), 'target': grid['_layoutOptions'],
-                           'maxInitialOffset': max_delta, 'runtimeVerified': False}
-                builder.visual_bindings.setdefault(name, {})['layoutArrangement'] = binding
-                if max_delta > 1e-5:
+                record_arrangement(builder, name, _flex_source(cfg), grid['_layoutOptions'], max_delta)
+                if max_delta is not None and 1e-5 < max_delta <= PIXEL_ROUNDING_TOLERANCE:
                     builder.report['warnings'].append({
                         'code': 'hd_flex_layout_rounding', 'node': name, 'maxPositionDelta': max_delta,
                         'reason': 'DX Layout 的逻辑坐标与旧端 Yoga 取整后的坐标存在亚像素差异。',
@@ -167,7 +174,7 @@ def flex_row_grids(builder):
         if any(builder.sections[child].get('._WndType') == 'Text' and builder._layout_resize(builder.sections[child])
                for child in children):
             warning['reason'] += ' 自适应 Label 清空文字后可能保留原宽度，需隐藏节点来释放占位。'
-        margin = float(builder.sections[children[-1]].get('FlexMarginBottom', 0))
+        margin = float(builder.sections[children[-1]].get('FlexMarginBottom', 0)) if children else 0
         if margin:
             warning.update(lastItem=children[-1], lastItemBottomMargin=margin)
             warning['reason'] += ' 固定高度下末项底边距不影响当前排列，在它后面追加子项时需要重新核对。'

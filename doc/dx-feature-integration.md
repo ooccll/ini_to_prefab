@@ -107,7 +107,9 @@ DX r6800 为已有的 `cc.Layout` 加入横向、纵向 `CENTER` 和两轴 `SPAC
 | `WndContainer` 的整块居中 | 行优先时可映射纵向整块居中，列优先时可映射横向整块居中。保留原顺序，并核对所有参与窗口的坐标。 |
 | 固定尺寸的 `FlexHandle` 或 `WndFlexContainer` | `JustifyContent=1` 写主轴方向 2，`JustifyContent=4` 写主轴 `spacingMode=1`。按源换行开关选择横向、纵向或 Grid，保留已确认的内边距。 |
 
-引入布局前会按 DX 的换行和分布规则比对同一源快照的父子矩形。反向居中、隐藏占位、不同高度的行内对齐、特殊文字拆行及弹性伸缩等，继续保存原有布局结果和源字段，并报告回退原因。显式 Scroll 布局设置优先。成功映射、源属性和初始坐标差值可在 `visualBindings.<节点>.layoutArrangement` 查询。[居中映射](../ini_to_prefab/hd_layout_arrangement.py) · [Flex 映射](../ini_to_prefab/flex_layout.py)
+可映射的自动排版按 INI 声明生成并启用 `cc.Layout`。以 `MessageBox_Prop.ini` 的 `Handle_Message` 为例，容器初始为空，仍使用横向逐行居中的 Grid 和源行距，供运行时追加消息项。初始没有活动子项时，`visualBindings.<节点>.layoutArrangement.maxInitialOffset` 为 `null`。有活动子项时，转换器按 DX 的换行和分布规则核对源快照中的位置；差值超过半像素时保留源初始坐标和 Layout，并在 `hd_layout_initial_offset` 告警中记录首次重排的最大偏移。
+
+反向居中、影响可见子项的隐藏占位、不同高度的行内对齐、特殊文字拆行及弹性伸缩等仍按目标组件能力处理，无法表达时保留静态结果及源字段，并记录原因。显式 Scroll 布局设置优先。[居中映射](../ini_to_prefab/hd_layout_arrangement.py) · [Flex 映射](../ini_to_prefab/flex_layout.py)
 
 当前静态预览将由新版 Layout 控制的直属子项标记为需要 DX 引擎核对。可用 `MessageBox_SkipAnimation` 的按钮组验收 `spacingModeX=1`，再用普通 `MessageBox` 核对换行后每行独立均分。游戏内的动态显隐及换行应使用消费该字段的客户端验证。
 

@@ -5,6 +5,7 @@ from .core import _bool, _int, _num
 
 
 EDGES = ('Left', 'Top', 'Right', 'Bottom')
+PIXEL_ROUNDING_TOLERANCE = 0.50001
 ARRANGEMENT_FIELDS = ('HandleType', 'HAlign', 'VAlign', 'ContentVAlign', 'ContainerType', 'Column',
                       'RowReverse', 'IgnoreInvisibleChild', 'FirstItemPosType', 'MinRowHeight',
                       'MaxRowHeight', 'AutoSize', 'Width', 'Height', 'RowSpacing', 'SpacingX',
@@ -20,11 +21,10 @@ def _rect(fact):
     return rect
 
 
-def prove_layout(builder, name, options, *, padding, pixel_rounding=False):
-    """Check the initial rectangles with the same wrap and offset rules as CCLayout."""
+def measure_layout_offset(builder, name, options, *, padding):
+    """Measure comparable initial positions. An empty flow has no measured offset."""
     facts = (builder.layout_facts or {}).get('nodes', {})
     owner = facts.get(name, {})
-    bounds = _rect(owner)
     grid = options['layout_type'] == 3
     horizontal = options['start_axis'] == 0 if grid else options['layout_type'] == 1
     axes = ('X', 'Y') if horizontal else ('Y', 'X')
@@ -37,14 +37,10 @@ def prove_layout(builder, name, options, *, padding, pixel_rounding=False):
     gaps = [options.get('spacing_' + axis.lower(), 0) for axis in axes]
     leading = [padding.get('Padding' + edge, 0) for edge in leading_edges]
     trailing = [padding.get('Padding' + edge, 0) for edge in trailing_edges]
-    available = [bounds[dimension] - lo - hi for dimension, lo, hi in zip(dimensions, leading, trailing)]
-    if (any(not math.isfinite(value) or value < 0 for value in gaps + leading + trailing)
-            or min(available) <= 0):
+    if any(not math.isfinite(value) or value < 0 for value in gaps + leading + trailing):
         raise ValueError('需要有效的固定布局空间、内边距和间距')
 
-    lines = []
-    members = []
-    length = thickness = 0.0
+    active_children = []
     for child in builder.children.get(name, []):
         cfg = builder.sections[child]
         if (any(cfg.get(key) for key in ('AnchorArgs', 'StretchAnchorArgs'))
@@ -52,8 +48,19 @@ def prove_layout(builder, name, options, *, padding, pixel_rounding=False):
                     ('PivotX', .5), ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0)))
                 or cfg.get('._WndType') in {'WndPage', 'TreeLeaf'}):
             raise ValueError(f'{child} 使用独立的锚点、变换或激活规则')
-        if not builder.source_active(child):
-            continue
+        if builder.source_active(child):
+            active_children.append(child)
+    if not active_children:
+        return None
+
+    bounds = _rect(owner)
+    available = [bounds[dimension] - lo - hi for dimension, lo, hi in zip(dimensions, leading, trailing)]
+    if min(available) <= 0:
+        raise ValueError('需要有效的固定布局空间、内边距和间距')
+    lines = []
+    members = []
+    length = thickness = 0.0
+    for child in active_children:
         fact = facts.get(child, {})
         rect = _rect(fact)
         if fact.get('parentRect') != bounds or fact.get('snapshot') != owner.get('snapshot'):
@@ -68,11 +75,7 @@ def prove_layout(builder, name, options, *, padding, pixel_rounding=False):
         length += (gaps[0] if members else 0) + main
         thickness = max(thickness, cross)
         members.append((child, rect))
-    if not members:
-        raise ValueError('没有可核对的活动子项')
     lines.append((members, length, thickness))
-
-    tolerance = 0.50001 if pixel_rounding else 1e-5
 
     def distribute(index, occupied, count):
         free = available[index] - occupied
@@ -99,12 +102,20 @@ def prove_layout(builder, name, options, *, padding, pixel_rounding=False):
             for index, distance in enumerate((offset, cross_offset) if grid else (offset,)):
                 expected = position(index, distance, rect[dimensions[index]])
                 delta = abs(rect[coordinates[index]] - expected)
-                if delta > tolerance:
-                    raise ValueError(f'{child} 的源位置与 DX Layout 排列不同')
                 max_delta = max(max_delta, delta)
             offset += rect[dimensions[0]] + gap
         cross_offset += thickness + cross_gap
     return max_delta
+
+
+def record_arrangement(builder, name, source, options, max_delta):
+    binding = {'source': source, 'target': options, 'maxInitialOffset': max_delta, 'runtimeVerified': False}
+    builder.visual_bindings.setdefault(name, {})['layoutArrangement'] = binding
+    if max_delta is not None and max_delta > PIXEL_ROUNDING_TOLERANCE:
+        builder.report['warnings'].append({
+            'code': 'hd_layout_initial_offset', 'node': name, 'source': source, 'maxPositionDelta': max_delta,
+            'reason': '已按源配置生成 Layout；首次排版后，子项位置与源快照有差异。',
+        })
 
 
 def centered_arrangements(builder):
@@ -137,19 +148,18 @@ def centered_arrangements(builder):
                 _check_handle(builder, cfg, children)
             else:
                 _wnd_cross_axis(builder, cfg, children, options)
-            max_delta = prove_layout(builder, name, options, padding=padding, pixel_rounding=True)
+            max_delta = measure_layout_offset(builder, name, options, padding=padding)
         except ValueError as exc:
             result[name] = None
             builder.report['warnings'].append({'code': 'hd_layout_arrangement_static', 'node': name,
                                                'source': source, 'reason': str(exc)})
             continue
         result[name] = options
-        binding = {'source': source, 'target': options, 'maxInitialOffset': max_delta, 'runtimeVerified': False}
-        builder.visual_bindings.setdefault(name, {})['layoutArrangement'] = binding
+        record_arrangement(builder, name, source, options, max_delta)
         if handle and not _bool(cfg.get('IgnoreInvisibleChild')):
             builder.report['warnings'].append({
                 'code': 'hd_layout_hidden_space_partial', 'node': name, 'source': source,
-                'reason': 'DX Layout 重排时跳过隐藏子项。此 Handle 当前没有隐藏占位，动态隐藏时可能与旧端不同。',
+                'reason': 'DX Layout 重排时跳过隐藏子项，旧端可能为隐藏子项保留占位。',
             })
     return result
 
@@ -158,11 +168,9 @@ def _check_handle(builder, cfg, children):
     if (_int(cfg.get('HandleType')) != 3 or _int(cfg.get('FirstItemPosType'), 2) not in {0, 2}
             or any(_num(cfg.get(key)) for key in ('RowReverse', 'MinRowHeight', 'MaxRowHeight'))):
         raise ValueError('需要正向排列并按最高子项确定行高的普通 Handle')
-    hidden = any(not builder.source_active(child) for child in children)
-    if hidden and not _bool(cfg.get('IgnoreInvisibleChild')):
-        raise ValueError('旧端保留隐藏子项的占位')
     facts = (builder.layout_facts or {}).get('nodes', {})
     heights = set()
+    hidden = False
     for child in children:
         item = builder.sections[child]
         if item.get('._WndType') == 'Text':
@@ -173,6 +181,10 @@ def _check_handle(builder, cfg, children):
                 raise ValueError(f'{child} 的文字排版需要独立的行内规则')
         if builder.source_active(child):
             heights.add(_rect(facts.get(child, {}))['h'])
+        else:
+            hidden = True
+    if hidden and heights and not _bool(cfg.get('IgnoreInvisibleChild')):
+        raise ValueError('旧端保留隐藏子项的占位')
     if _int(cfg.get('VAlign')) and len(heights) > 1:
         raise ValueError('子项高度不一致，旧端需要行内垂直对齐')
 

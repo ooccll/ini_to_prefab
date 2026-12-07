@@ -142,6 +142,34 @@ def test_dx_flex_arrangement_skips_initially_hidden_items():
     assert bindings['layoutArrangement']['source']['JustifyContent'] == '4'
 
 
+@pytest.mark.parametrize(('container_type', 'justify', 'wrap', 'expected_type'), [
+    ('WndFlexContainer', 4, 0, 1), ('FlexHandle', 1, 1, 3), ('FlexHandle', 0, 1, 3),
+])
+def test_empty_flex_preserves_declared_layout(container_type, justify, wrap, expected_type):
+    layouts, warnings, _ = arranged_flex(container_type=container_type, justify=justify, wrap=wrap,
+                                         bounds=[(0, 0, 300, 80)])
+    layout, = layouts
+    assert layout['_enabled'] and layout['_N$layoutType'] == expected_type
+    assert not any(w['code'] == 'container_mapping_requires_decision' for w in warnings)
+
+
+def test_plain_flex_with_only_hidden_items_waits_for_them_to_be_shown():
+    layouts, _, _ = arranged_flex(container_type='FlexHandle', justify=0, wrap=1,
+        bounds=[(0, 0, 300, 80), (75, 50, 40, 20)], child_fields={'Item1': {'LockShowAndHide': '1'}})
+    layout, = layouts
+    assert layout['_enabled'] and layout['_N$layoutType'] == 3
+
+
+def test_dx_flex_reports_initial_offset_separately_from_rounding():
+    layouts, warnings, bindings = arranged_flex(container_type='FlexHandle', justify=4, wrap=1,
+        bounds=[(0, 0, 514, 48), (82, 0, 98, 32), (337, 0, 98, 32)])
+    layout, = layouts
+    assert layout['_enabled'] and layout['_N$spacingModeX'] == 1
+    assert bindings['layoutArrangement']['maxInitialOffset'] == 2.5
+    assert any(w['code'] == 'hd_layout_initial_offset' for w in warnings)
+    assert not any(w['code'] == 'hd_flex_layout_rounding' for w in warnings)
+
+
 @pytest.mark.parametrize('options', [
     {'capable': False},
     {'capable': False, 'container_type': 'WndFlexContainer'},
@@ -153,7 +181,6 @@ def test_dx_flex_arrangement_skips_initially_hidden_items():
     {'child_fields': {'Item1': {'FlexShrink': '1'}}},
     {'source_axes': {'Item1': {'x': {'known': True, 'source': 'anchor', 'target': 'Options'}}}},
     {'container_type': 'WndFlexContainer', 'justify': 5},
-    {'bounds': [(0, 0, 514, 48), (82, 0, 98, 32), (337, 0, 98, 32)]},
 ])
 def test_dx_flex_arrangement_preserves_ineligible_source(options):
     defaults = {'container_type': 'FlexHandle', 'justify': 4, 'wrap': 1,

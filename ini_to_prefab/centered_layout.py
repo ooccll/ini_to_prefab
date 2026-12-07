@@ -69,7 +69,8 @@ def centered_layouts(builder):
     for name, cfg in sections.items():
         if (cfg.get('._WndType') != 'Handle' or _int(cfg.get('HandleType')) not in {1, 2, 3, 4}
                 or _int(cfg.get('HAlign')) != 1 or builder._layout_resize(cfg) != 0
-                or builder.layout_arrangements.get(name)):
+                or builder.layout_arrangements.get(name)
+                or not any(builder.source_active(child) for child in children.get(name, ()))):
             continue
         try:
             if _int(cfg.get('HandleType')) != 3 or name in explicit:
@@ -81,8 +82,6 @@ def centered_layouts(builder):
             col = column(parent)
             r = rect(name)
             items = children.get(name, [])
-            if not items:
-                raise ValueError('No source text row to measure')
             rs = []
             for child in items:
                 plain(child)

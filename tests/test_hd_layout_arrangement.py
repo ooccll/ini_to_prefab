@@ -6,7 +6,7 @@ from ini_to_prefab.validation import inspect_layout_refresh
 
 
 def centered_handle(*, enabled=True, updates=None, child_updates=None, displaced=False, scroll=None,
-                    window_container=False, initially_hidden=False):
+                    window_container=False, initially_hidden=False, empty=False, all_hidden=False):
     sections = {
         'Root': {'._WndType': 'WndFrame'},
         'Flow': {'._WndType': 'Handle', '._Parent': 'Root', 'HandleType': '3',
@@ -25,6 +25,11 @@ def centered_handle(*, enabled=True, updates=None, child_updates=None, displaced
         for name in ('A', 'B', 'C'):
             sections[name]['._WndType'] = 'WndButton'
         bounds.update({'A': (10, 30, 30, 20), 'B': (40, 30, 35, 20), 'C': (10, 55, 75, 20)})
+    for name in ('A', 'B', 'C'):
+        if empty:
+            del sections[name], bounds[name]
+        elif all_hidden:
+            sections[name]['LockShowAndHide'] = '1'
     rects = {name: dict(zip(('x', 'y', 'w', 'h'), rect)) for name, rect in bounds.items()}
     nodes = {name: {'status': 'final', 'snapshot': 0, 'rect': rect,
                     'parentRect': rects.get(sections[name].get('._Parent'))} for name, rect in rects.items()}
@@ -52,7 +57,6 @@ def test_dx_centered_handle_can_wrap_with_the_original_fixed_box():
 
 
 @pytest.mark.parametrize('options', [
-    {'displaced': True},
     {'updates': {'RowReverse': '1'}},
     {'updates': {'IgnoreInvisibleChild': '0'}, 'child_updates': {'LockShowAndHide': '1'}},
     {'updates': {'IgnoreInvisibleChild': '0'}, 'initially_hidden': True},
@@ -67,6 +71,40 @@ def test_ineligible_centered_handle_keeps_static_positions(options):
     assert warning['reason']
 
 
+@pytest.mark.parametrize('all_hidden', [False, True])
+def test_message_handle_keeps_declared_layout_until_items_are_added_or_shown(all_hidden):
+    graph, bindings, warnings = centered_handle(
+        empty=not all_hidden, all_hidden=all_hidden,
+        updates={'ContentVAlign': '0', 'IgnoreInvisibleChild': '0', 'RowSpacing': '1'})
+    layout, = [c['attrs'] for c in graph['components'] if c['type'] == 'cc.Layout' and c['node'] == 'n/source/Flow']
+    assert layout['_enabled'] and layout['_resize'] == 0
+    assert (layout['_N$layoutType'], layout['_N$startAxis'], layout['_N$spacingY']) == (3, 0, 1)
+    assert (layout['_N$horizontalDirection'], layout['_N$verticalDirection']) == (2, 1)
+    assert bindings['Flow']['layoutArrangement']['maxInitialOffset'] is None
+    assert not any(w['code'] in {'hd_layout_arrangement_static', 'handle_centering_static'} for w in warnings)
+
+
+def test_declared_grid_reports_initial_position_difference():
+    graph, bindings, warnings = centered_handle(displaced=True)
+    layout, = [c for c in graph['components'] if c['type'] == 'cc.Layout']
+    assert layout['attrs']['_enabled']
+    assert bindings['Flow']['layoutArrangement']['maxInitialOffset'] == 4
+    assert any(w['code'] == 'hd_layout_initial_offset' and w['maxPositionDelta'] == 4 for w in warnings)
+
+
+def test_empty_handle_on_older_target_uses_native_grid_with_alignment_warning():
+    graph, _, warnings = centered_handle(enabled=False, empty=True)
+    layout, = [c['attrs'] for c in graph['components'] if c['type'] == 'cc.Layout']
+    assert layout['_enabled'] and layout['_N$layoutType'] == 3
+    assert layout['_N$horizontalDirection'] == 0
+    assert any(w['code'] == 'layout_component_partial' and 'HAlign' in w['fields'] for w in warnings)
+
+
+def test_empty_handle_with_manual_layout_stays_manual():
+    graph, _, _ = centered_handle(empty=True, updates={'HandleType': '0'})
+    assert not any(c['type'] == 'cc.Layout' for c in graph['components'])
+
+
 def test_older_target_uses_its_existing_centered_handle_fallback():
     graph, bindings, warnings = centered_handle(enabled=False)
     assert not bindings
@@ -74,8 +112,9 @@ def test_older_target_uses_its_existing_centered_handle_fallback():
     assert any(w['code'] == 'handle_centering_static' for w in warnings)
 
 
-def test_wndcontainer_centers_the_block_on_the_grid_cross_axis():
-    graph, bindings, _ = centered_handle(window_container=True)
+@pytest.mark.parametrize('empty', [False, True])
+def test_wndcontainer_centers_the_block_on_the_grid_cross_axis(empty):
+    graph, bindings, _ = centered_handle(window_container=True, empty=empty)
     layout, = [c for c in graph['components'] if c['type'] == 'cc.Layout']
     assert layout['attrs']['_N$verticalDirection'] == 2
     assert layout['attrs']['_N$horizontalDirection'] == 0
