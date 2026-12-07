@@ -54,7 +54,7 @@ def test_button_extension_is_added_only_to_the_native_button(button_touch):
     assert (hit_area['_contentSize']['width'], hit_area['_contentSize']['height']) == (40, 40)
     assert owner_components.keys().isdisjoint({'cc.Sprite', 'cc.SpriteExt'})
     background = builder.objects[owner_components['cc.Button']['_N$target']['__id__']]
-    assert background['_name'] == 'Image_Btn' and background['_parent'] == {'__id__': owner_id}
+    assert background['_name'] == 'Image_Bg' and background['_parent'] == {'__id__': owner_id}
     assert builder.objects[background['_components'][0]['__id__']]['_spriteFrame']['__uuid__'] == 'frame-0-slice-0'
     assert builder.visual_bindings['HitArea']['itemEvents']['sourceEventID'] == 784
     if button_touch:
@@ -73,7 +73,7 @@ def test_root_button_keeps_button_dispatch_when_only_touch_extension_is_supporte
     components = [objects[ref['__id__']] for ref in root['_components']]
     assert [component['__type__'] for component in components] == ['cc.Button', 'cc.ButtonExt']
     background = objects[components[0]['_N$target']['__id__']]
-    assert background['_name'] == 'Image_Btn'
+    assert background['_name'] == 'Image_Bg'
     assert background['_parent'] == {'__id__': builder.node_ids['Root']}
     assert objects[background['_components'][0]['__id__']]['_spriteFrame']['__uuid__'] == 'frame-0-slice-0'
 

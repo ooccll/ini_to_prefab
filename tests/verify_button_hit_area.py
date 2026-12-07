@@ -39,7 +39,7 @@ async function run(request) {
   scene.addChild(root);
   const repaint = setInterval(() => cc.engine.repaintInEditMode(), 16);
   const owner = root.getChildByName('Button');
-  const image = owner.getChildByName('Image_Btn');
+  const image = owner.getChildByName('Image_Bg');
   const handle = owner.getChildByName('Handle');
   const title = handle.getChildByName('Title');
   const button = owner.getComponent(cc.Button);
@@ -81,6 +81,8 @@ async function run(request) {
   const measure = frame => {
     const value = {frame: sprite.spriteFrame.name, image: sizeAt(image), title: sizeAt(title)};
     equal(value.frame, frame, 'Sprite state');
+    equal([owner.opacity, image.opacity, title.opacity], [255, 0, 255], 'Button image opacity');
+    check(title.activeInHierarchy, 'Button title visibility');
     equal(value.image, [20, 20, -30, 30], 'Image rectangle in prefab root');
     equal(value.title, titleBaseline, 'Handle child rectangle in prefab root');
     cases.push(value);
@@ -126,6 +128,8 @@ async function run(request) {
     check(!checkHandle.getComponent(cc.Button), 'Unexpected Button on checkbox Handle');
     const checkVisual = frame => {
       equal(checkSprite.spriteFrame.name, frame, 'Toggle sprite state');
+      equal([checkbox.opacity, checkImage.opacity, checkTitle.opacity], [255, 128, 255], 'Toggle image opacity');
+      check(checkTitle.activeInHierarchy, 'Toggle title visibility');
       equal(sizeAt(checkImage), [20, 20, -35, -30], 'Toggle image rectangle');
       equal(sizeAt(checkTitle).slice(2), [0, -30], 'Toggle title position');
     };
@@ -183,14 +187,14 @@ def create_prefab(project):
     image = 'ui/Image/Button.UITex'
     sections = {
         'Root': {'._WndType': 'WndFrame', 'Width': '300', 'Height': '160'},
-        'Button': {'._WndType': 'WndButton', '._Parent': 'Root', 'DummyWnd': '1', 'Image': image,
+        'Button': {'._WndType': 'WndButton', '._Parent': 'Root', 'DummyWnd': '1', 'Image': image, 'Alpha': '0',
                    'Left': '110', 'Top': '40', 'Width': '20', 'Height': '20',
                    'NormalGroup': '0', 'MouseOverGroup': '1', 'MouseDownGroup': '2', 'DisableGroup': '3'},
         'Handle': {'._WndType': 'Handle', '._Parent': 'Button', 'EventID': '512',
                    'Left': '-35', 'Top': '-2', 'Width': '110', 'Height': '24'},
         'Title': {'._WndType': 'Text', '._Parent': 'Handle', 'OrgText': '1', '$Text': 'Title',
                   'Left': '10', 'Top': '6', 'Width': '40', 'Height': '12'},
-        'Check': {'._WndType': 'WndCheckBox', '._Parent': 'Root', 'DummyWnd': '1', 'Image': image,
+        'Check': {'._WndType': 'WndCheckBox', '._Parent': 'Root', 'DummyWnd': '1', 'Image': image, 'Alpha': '128',
                   'Left': '105', 'Top': '100', 'Width': '20', 'Height': '20',
                   'UnCheckAndEnable': '0', 'UnCheckedAndEnableWhenMouseOver': '1', 'Checking': '2',
                   'UnCheckAndDisable': '3', 'CheckAndEnable': '4', 'CheckedAndEnableWhenMouseOver': '5',
@@ -212,16 +216,25 @@ def create_prefab(project):
     return read_json(prefab.with_suffix('.prefab.meta'))['uuid']
 
 
-def verify_exported_checkbox(project):
+def verify_exported_controls(project):
     result = subprocess.run(['node', Path(__file__).with_name('verify_hd_export.js'), project / 'assets/Button.prefab',
                              DEFAULT_ASSETS_ROOT.parent, project / 'assets'], check=True, stdout=subprocess.PIPE,
                             encoding='utf-8')
     root = json.loads(result.stdout)['root']
+    for control_type, alpha in [('Button', 0), ('Toggle', 128)]:
+        control, = [child for child in root['children'] if child['object_type'] == control_type]
+        assert control['object']['node'].get('opacity', 255) == 255
+        assert control['object']['backgroundNodeName'] == 'Image_Bg'
+        background, content = control['children']
+        assert background['object']['node']['opacity'] == alpha
+        title, = content['children']
+        assert content['object'].get('opacity', 255) == title['object']['node'].get('opacity', 255) == 255
+
     toggle, = [child for child in root['children'] if child['object_type'] == 'Toggle']
     props = toggle['object']
     assert props['node']['name'] == 'Check' and props['node']['contentSize'] == {'w': 100, 'h': 20}
     assert props['node']['anchorPoint'] == {'x': 0.05, 'y': 0.5}
-    assert props['enableCheckedSprites'] and props['backgroundNodeName'] == 'Image_Bg'
+    assert props['enableCheckedSprites']
     image, handle = toggle['children']
     assert image['object_type'] == 'Sprite' and image['object']['node']['contentSize'] == {'w': 20, 'h': 20}
     assert handle['object_type'] == 'Node' and handle['object']['name'] == 'CheckHandle'
@@ -236,7 +249,7 @@ def main():
     oracle.create_project(project)
     configure_hd_project(project, DEFAULT_ASSETS_ROOT.parent)
     write_json(project / 'render-requests.json', [{'prefab': create_prefab(project)}])
-    verify_exported_checkbox(project)
+    verify_exported_controls(project)
     package = project / 'packages/meta-parity'
     config = read_json(package / 'package.json')
     config['scene-script'] = 'scene-script.js'

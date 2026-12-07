@@ -151,7 +151,7 @@ def test_button_background_lua_rule_and_warning(direct_background_reference):
         assert warnings[0]['code'] == 'lua_indirect_access_unverified'
         button, = [o for o in result if o['__type__'] == 'cc.Button']
         target = result[button['_N$target']['__id__']]
-        assert target['_name'] == 'Image_Btn'
+        assert target['_name'] == 'Image_Bg'
         host = result[button['node']['__id__']]
         assert [result[r['__id__']]['__type__'] for r in host['_components']] == ['cc.Button']
         assert [result[r['__id__']]['__type__'] for r in target['_components']] == ['cc.Sprite']

@@ -54,7 +54,7 @@ def test_fold_handle_preserves_world_positions_and_sibling_order():
     assert position(objects, 'Bg') == position(folded, 'Bg')
     assert position(objects, 'Label') == position(folded, 'Label')
     btn = next(o for o in folded if o.get('_name') == 'Btn')
-    assert [folded[r['__id__']]['_name'] for r in btn['_children']] == ['Image_Btn', 'Bg', 'Label']
+    assert [folded[r['__id__']]['_name'] for r in btn['_children']] == ['Image_Bg', 'Bg', 'Label']
     assert len(symbolic_plan(folded, 'test')['nodes']) == 5
     assert bindings['Handle']['runtimeAlias'] is False
 
@@ -72,15 +72,15 @@ def test_merge_button_background_and_label_property_generate_valid_native_prefab
     tree = call_json('prefab_tool', 'tree', str(output))['root']
     assert len(tree['children']) == 1
     btn = tree['children'][0]
-    assert [n['name'] for n in btn['children']] == ['Image_Btn', 'Label']
+    assert [n['name'] for n in btn['children']] == ['Image_Bg', 'Label']
     assert {c['type'] for c in btn['components']} == {'cc.Button'}
     assert {c['type'] for c in btn['children'][0]['components']} == {'cc.Sprite'}
     btn_node = next(o for o in folded if o.get('_name') == 'Btn')
     button = folded[btn_node['_components'][0]['__id__']]
     target = folded[button['_N$target']['__id__']]
-    assert target['_name'] == 'Image_Btn'
-    assert position(folded, 'Image_Btn') == position(objects, 'Bg')
-    assert bindings['Bg']['renderNode'] == 'Image_Btn'
+    assert target['_name'] == 'Image_Bg'
+    assert position(folded, 'Image_Bg') == position(objects, 'Bg')
+    assert bindings['Bg']['renderNode'] == 'Image_Bg'
     assert bindings['Label']['renderNodeRequired'] is True
     assert output.with_suffix('.prefab.meta').exists()
 
@@ -227,10 +227,10 @@ def test_initial_visibility_survives_prefab_serialization(tmp_path, declared, ex
               request=symbolic_plan(objects, 'visibility-fixture'))
     assert call_json('prefab_tool', 'validate', path)['errors'] == 0
     matches = call_json('prefab_tool', 'find', path, '--name', '.*')['matches']
-    assert {n['name'] for n in matches} == set(sections) | {'Image_Btn'}
+    assert {n['name'] for n in matches} == set(sections) | {'Image_Bg'}
     for match in matches:
         node = call_json('prefab_tool', 'info', path, '--id', match['id'])['object']
-        assert node['_active'] is (True if match['name'] == 'Image_Btn' else expected), match['name']
+        assert node['_active'] is (True if match['name'] == 'Image_Bg' else expected), match['name']
 
 
 def test_render_validation_requires_explicit_coordinate_origins(tmp_path):

@@ -10,7 +10,9 @@
 
 ## 普通按钮
 
-源 `WndButton` 节点持有 `cc.Button`，目标工程支持时还持有 `cc.ButtonExt`。Button 的 Target 指向直属子节点 `Image_Btn`，状态贴图由该节点上的 `cc.Sprite` 和适用的 `cc.SpriteExt` 显示。无可用状态图时仍保留空的 Target。源子节点已占用 `Image_Btn` 时，工具给生成的节点名追加下划线。
+源 `WndButton` 节点持有 `cc.Button`，目标工程支持时还持有 `cc.ButtonExt`。Button 的 Target 指向直属子节点 `Image_Bg`，状态贴图由该节点上的 `cc.Sprite` 和适用的 `cc.SpriteExt` 显示。无可用状态图时仍保留空的 Target。若源子节点已占用 `Image_Bg`，工具给生成的节点名追加下划线，Target 引用生成的节点。
+
+普通按钮和勾选框的 INI `Alpha` 写入 Target 节点的 `Opacity`，缺省为 255。控件主节点的 `Opacity` 为 255，文字和其他内容按各自节点的透明度显示。例如 `Alpha=0` 时，所有状态的底图都完全透明，已启用的控件仍可点击。
 
 若按钮已有可映射的尺寸跟随，铺满按钮的背景通过原生 Widget 随相应轴调整。源 INI 显式指定的图片尺寸和偏移按原绘图框保留。
 
@@ -55,7 +57,7 @@ HD 转换器为以下四种 `ImageType` 启用 `cc.SpriteExt` 的「实时背景
 
 转换报告在 `visualBindings.<勾选框名>.handleHitArea` 中记录映射结果。多个直属 Handle 同时声明热区、矩形尺寸无效或布局冲突时，保留原点击范围并记录原因。直属 Handle 的 `itemEvents` 记录源鼠标事件掩码及未实现位，旧 Lua 业务回调需在目标工程中绑定。
 
-`WndCheckBox` 使用 `cc.Toggle` 保存未勾选、已勾选两套常态、悬停、按下和禁用贴图。底图由单独的 Sprite 子节点承载，使导出器能把控件识别为 Toggle，点击矩形由 Toggle 节点确定。只有八个状态均有可解析的 SpriteFrame 时才启用八态切换。INI 中省略的组使用 UITex 的第 0 组。多帧组使用首帧并报告；独立的禁用悬停图与禁用图不同时也会报告。勾选框初始显示帧单独根据勾选及禁用状态选择。
+`WndCheckBox` 使用 `cc.Toggle` 保存未勾选、已勾选两套常态、悬停、按下和禁用贴图。Toggle 的 Target 指向直属子节点 `Image_Bg`，该节点承载 Sprite 和 INI `Alpha`。点击矩形由 Toggle 节点确定。只有八个状态均有可解析的 SpriteFrame 时才启用八态切换。INI 中省略的组使用 UITex 的第 0 组。多帧组使用首帧并报告；独立的禁用悬停图与禁用图不同时也会报告。勾选框初始显示帧单独根据勾选及禁用状态选择。
 
 页签的越界禁用组可用已有透明 SpriteFrame 表示，前提是源图已验证会绘制成透明结果。转换器优先在已暂存的图集中核对透明帧，该图集尚未暂存时从目标工程读取。
 

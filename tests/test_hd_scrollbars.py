@@ -78,7 +78,7 @@ def test_auto_sized_thumb_image_follows_the_button_in_creator(vertical, custom_i
     assert not scrollbar['fixedHandleLength']
     button = objects[scrollbar['handleButton']['__id__']]
     image = objects[button['_N$target']['__id__']]
-    assert image['_name'] == 'Image_Btn'
+    assert image['_name'] == 'Image_Bg'
     widgets = [objects[r['__id__']] for r in image['_components']
                if objects[r['__id__']]['__type__'] == 'cc.Widget']
     if custom_image:

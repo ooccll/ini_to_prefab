@@ -66,7 +66,7 @@ def test_background_paint_rect_does_not_change_button_hit_rect():
     builder=PrefabBuilder('Root',s,report,Resolver(),layout_facts=layout,visual_facts=visual,visual_assets=assets)
     objects=builder.build();btn=objects[builder.node_ids['Btn']]
     assert btn['_contentSize']['width']==90
-    bg=next(o for o in objects if o.get('_name')=='Image_Btn')
+    bg=next(o for o in objects if o.get('_name')=='Image_Bg')
     assert bg['_contentSize']['width']==88 and bg['_trs']['array'][:2]==[-1,3]
     assert objects[bg['_components'][0]['__id__']]['_spriteFrame']=={'__uuid__':'frame-100-slice-10'}
     button=next(o for o in objects if o.get('__type__')=='cc.Button')
@@ -95,27 +95,56 @@ def test_button_hover_group_ignores_standard_frame_paint_rect():
     button, = (obj for obj in objects if obj['__type__'] == 'cc.Button')
     assert sprite['node'] == button['_N$target'] == {'__id__': builder.sprite_targets['Button']}
     target = objects[sprite['node']['__id__']]
-    assert target['_name'] == 'Image_Btn' and target['_parent'] == button['node']
+    assert target['_name'] == 'Image_Bg' and target['_parent'] == button['node']
     assert (target['_contentSize']['width'], target['_contentSize']['height']) == (90, 24)
     assert sprite['_spriteFrame'] is None
     assert button['_N$normalSprite'] is None
     assert button['_N$hoverSprite'] == {'__uuid__': 'frame-101-slice-0'}
 
 
-def test_button_render_target_avoids_existing_child_name():
+@pytest.mark.parametrize('kind,component', [('WndButton', 'cc.Button'), ('WndCheckBox', 'cc.Toggle')])
+def test_control_render_target_avoids_existing_child_name(kind, component):
     sections = {
-        'Button': {'._WndType': 'WndButton', 'Image': 'ui/Image/Test.png'},
-        'Image_Btn': {'._WndType': 'Handle', '._Parent': 'Button'},
+        'Control': {'._WndType': kind, 'Image': 'ui/Image/Test.png', 'Alpha': '128'},
+        'Image_Bg': {'._WndType': 'Handle', '._Parent': 'Control'},
     }
-    builder = PrefabBuilder('Button', sections, {'warnings': []}, Resolver())
+    builder = PrefabBuilder('Control', sections, {'warnings': []}, Resolver())
 
     objects = builder.build()
-    button, = (obj for obj in objects if obj['__type__'] == 'cc.Button')
-    target = objects[button['_N$target']['__id__']]
-    assert objects[builder.node_ids['Image_Btn']]['_name'] == 'Image_Btn'
-    assert target['_name'] != 'Image_Btn'
+    control, = (obj for obj in objects if obj['__type__'] == component)
+    target = objects[control['_N$target']['__id__']]
+    source_handle = objects[builder.node_ids['Image_Bg']]
+    assert source_handle['_name'] == 'Image_Bg' and source_handle['_opacity'] == 255
+    assert target['_name'] == 'Image_Bg_' and target['_opacity'] == 128
     sprite, = (obj for obj in objects if obj['__type__'] == 'cc.Sprite')
-    assert sprite['node'] == button['_N$target']
+    assert sprite['node'] == control['_N$target']
+
+
+@pytest.mark.parametrize('kind,component', [('WndButton', 'cc.Button'), ('WndCheckBox', 'cc.Toggle')])
+@pytest.mark.parametrize('alpha', [None, 0, 128, 255])
+@pytest.mark.parametrize('image', [None, 'ui/Image/Test.png'], ids=['no-image', 'with-image'])
+def test_control_alpha_applies_only_to_its_image_target(kind, component, alpha, image):
+    cfg = {'._WndType': kind, '._Parent': 'Root', 'Width': '90', 'Height': '24'}
+    if alpha is not None:
+        cfg['Alpha'] = str(alpha)
+    if image:
+        cfg['Image'] = image
+    sections = {'Root': {'._WndType': 'WndFrame', 'Alpha': '200'}, 'Control': cfg,
+                'Title': {'._WndType': 'Text', '._Parent': 'Control', 'Alpha': '175'}}
+    builder = PrefabBuilder('Root', sections, {'warnings': []}, Resolver())
+    objects = builder.build()
+    control, = (obj for obj in objects if obj['__type__'] == component)
+    owner = objects[control['node']['__id__']]
+    target = objects[control['_N$target']['__id__']]
+    title = objects[builder.node_ids['Title']]
+    root = objects[builder.node_ids['Root']]
+    assert target['_name'] == 'Image_Bg' and target['_parent'] == title['_parent'] == control['node']
+    assert target['_opacity'] == target['_color']['a'] == (255 if alpha is None else alpha)
+    assert owner['_opacity'] == owner['_color']['a'] == 255
+    assert title['_opacity'] == title['_color']['a'] == 175
+    assert root['_opacity'] == root['_color']['a'] == 200
+    assert owner['_active'] and control['_N$interactable']
+    assert (owner['_contentSize']['width'], owner['_contentSize']['height']) == (90, 24)
 
 
 def test_text_uses_resolved_source_table_font_and_effects(tmp_path):

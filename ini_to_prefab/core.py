@@ -659,6 +659,9 @@ class PrefabBuilder:
                                                 'sourceAlpha': cfg.get('Alpha'), 'fallback': 255})
                 alpha = 1
             opacity = int(max(0, min(1, alpha)) * 255)
+        elif typ in {'WndButton', 'WndCheckBox'}:
+            # Control Alpha applies only to the state image created by _sprite.
+            opacity = 255
         else:
             opacity = _int(cfg.get('Alpha'), 255)
         autosize_single_row = self._autosize_single_row_handle(name, cfg)
@@ -828,15 +831,7 @@ class PrefabBuilder:
         image = cfg.get('Image', '')
         frame = -1 if is_button else _int(cfg.get('Frame'), -1)
         capabilities = self.visual_assets.get('hdCapabilities', {})
-        # The control owns interaction even when the Handle uses the original
-        # hit bounds. A Sprite on that owner takes precedence over Toggle on export.
-        separate_toggle_sprite = kind == 'WndCheckBox' and (
-            any(capabilities.get(k) for k in ('toggleImages', 'toggleFonts', 'toggleSfx', 'hoverTips',
-                                              'toggleHoverFrameAnim'))
-            or any(self.sections[child].get('._WndType') == 'Handle' for child in self.children.get(name, ())))
-        separate_control_sprite = is_button or separate_toggle_sprite
-        if separate_toggle_sprite and not image:
-            return []
+        separate_control_sprite = kind in {'WndButton', 'WndCheckBox'}
         fact=self.visual_facts["nodes"].get(name,{}) if self.visual_facts else {}
         resource=fact.get("resource",{})
         image_type=_int(str(resource.get("imageType",cfg.get("ImageType","0"))))
@@ -892,21 +887,22 @@ class PrefabBuilder:
             w,h = self.objects[node_id]['_contentSize']['width'], self.objects[node_id]['_contentSize']['height']
             base = fact_rect or {'x':0, 'y':0, 'w':w, 'h':h}
             paint = dict(base)
-            if kind in {'WndButton', 'WndCheckBox'}:
+            if separate_control_sprite:
                 paint.update(x=base['x']+_num(cfg.get('ImageRelX')), y=base['y']+_num(cfg.get('ImageRelY')),
                     w=_num(cfg.get('ImageWidth')) if _num(cfg.get('ImageWidth'))>0 else w,
                     h=_num(cfg.get('ImageHeight')) if _num(cfg.get('ImageHeight'))>0 else h)
             fact_rect = base
-        if (separate_control_sprite or separate_blur_sprite or separate_alpha_sprite or image_only_transform or
-                (paint and fact_rect and paint != fact_rect and kind in {'WndButton', 'WndCheckBox'})):
+        if separate_control_sprite or separate_blur_sprite or separate_alpha_sprite or image_only_transform:
             child=copy.deepcopy(self.objects[node_id])
-            child["_name"] = self.internal_child_name(node_id, "Image_Btn" if is_button else "Image_Bg")
+            child["_name"] = self.internal_child_name(node_id, "Image_Bg")
             child["_parent"]={"__id__":node_id};child["_children"]=[];child["_components"]=[]
             child["_migrationOrigin"]={"kind":"internal","owner":name,"role":"background"}
             child["_contentSize"]=_size(paint["w"],paint["h"])
             child["_trs"]=_trs(paint["x"]+paint["w"]/2-fact_rect["x"]-fact_rect["w"]/2,
                                 fact_rect["y"]+fact_rect["h"]/2-paint["y"]-paint["h"]/2)
-            child["_active"]=True;child["_opacity"]=255;child["_color"]=_color(255,255,255)
+            child["_active"] = True
+            child["_opacity"] = _int(cfg.get("Alpha"), 255) if separate_control_sprite else 255
+            child["_color"] = _color(255, 255, 255, child["_opacity"])
             if image_only_transform:
                 if image_type in {8,9}: child['_trs']['array'][7] = -1
                 if image_type in {7,9}: child['_trs']['array'][8] = -1

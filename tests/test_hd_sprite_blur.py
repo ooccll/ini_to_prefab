@@ -292,7 +292,7 @@ def test_plan_pairs_sprites_after_button_background_merge(tmp_path, supports_spr
 
     graph = plan['graphPlan']
     sprites = {c['node']: c for c in graph['components'] if c['type'] == 'cc.Sprite'}
-    assert {n['name'] for n in graph['nodes'] if n['key'] in sprites} == {'Image_Btn', 'Picture', 'BACKGROUND_SPRITE'}
+    assert {n['name'] for n in graph['nodes'] if n['key'] in sprites} == {'Image_Bg', 'Picture', 'BACKGROUND_SPRITE'}
     assert all(sprite['attrs']['_spriteFrame'] is None for sprite in sprites.values())
     extensions = [c for c in graph['components'] if c['type'] == 'cc.SpriteExt']
     if supports_sprite_ext:

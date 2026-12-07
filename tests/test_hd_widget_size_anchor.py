@@ -75,7 +75,7 @@ def test_button_image_follows_only_mapped_visual_size_constraints(tmp_path, stre
     control = next(objects[r['__id__']] for r in host['_components']
                    if objects[r['__id__']]['__type__'] == 'cc.Button')
     image = objects[control['_N$target']['__id__']]
-    assert image['_name'] == 'Image_Btn'
+    assert image['_name'] == 'Image_Bg'
     widgets = [objects[r['__id__']] for r in image['_components']
                if objects[r['__id__']]['__type__'] == 'cc.Widget']
     if not stretch or custom_image or handle_area:
@@ -100,7 +100,7 @@ def test_button_image_follows_layout_only_on_the_child_resize_axis():
     parent_layout = next(obj for obj in objects if obj['__type__'] == 'cc.Layout')
     parent_layout.update({'_resize': 2, '_N$layoutType': 2})  # Vertical CHILDREN resize.
     bind_button_image_sizes(objects, builder)
-    image, widget = node_and_widget(objects, 'Image_Btn')
+    image, widget = node_and_widget(objects, 'Image_Bg')
     assert widget['alignMode'] == 2 and widget['_alignFlags'] == 5
     assert widget['_target'] == image['_parent'] == {'__id__': builder.node_ids['Button']}
 
