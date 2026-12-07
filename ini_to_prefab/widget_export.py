@@ -267,7 +267,7 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
     options = ConversionOptions(Path(audit['input']), prefab_dir, client, atlas_root=atlas_root, visual_assets=visual,
                                 identity_namespace=namespace + '/widget/' + row['node'])
     plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=True,
-                                 animation_target_prefab=existing or prefab)
+                                 animation_target_prefab=existing or prefab, existing_prefab=existing)
     for node in plan['graphPlan']['nodes']:
         if node['parent'] is None:
             node['name'] = row['prefab_name']
@@ -298,6 +298,7 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
     if visual.get('fallbackFont', {}).get('uuid'):
         external.add(visual['fallbackFont']['uuid'])
     external.update(c['uuid'] for c in plan['existingAnimationClips'].values())
+    external.update(plan.get('luaBindMerge', {}).get('assets', {}))
     frame = visual.get('transparentPageFrame', {})
     external.update(v for k, v in frame.items() if k in ('uuid', 'atlasUuid'))
     missing = [r for r in refs.get('refs', []) if r.get('asset') == '(未找到)' and r.get('uuid') not in external | {SPRITE_MATERIAL_UUID}]
@@ -307,6 +308,7 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
     if not clip_dependencies(prefab, refs.get('refs', []))['ok']:
         raise RuntimeError('Widget 动画包含无法解析的图片引用')
     return {'sourceIni': audit['input'], 'sourceNode': row['node'], 'name': row['prefab_name'], 'prefab': str(prefab),
+            **({'luaBindMerge': plan['luaBindMerge']} if 'luaBindMerge' in plan else {}),
             'nodeCount': plan['targetNodeCount'], 'origins': row['origins'], 'resolution': row['resolution'],
             'warnings': result['warnings'], 'visualBindings': result.get('visualBindings', {}),
             'runtimeValidation': 'not_computed'}

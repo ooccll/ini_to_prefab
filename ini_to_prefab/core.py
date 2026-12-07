@@ -2234,7 +2234,8 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
 
 
 def create_migration_plan(options: ConversionOptions, audit: dict, decisions: dict | None = None, *,
-                          automatic=False, preserve_hierarchy=False, animation_target_prefab: Path | None = None) -> dict:
+                          automatic=False, preserve_hierarchy=False, animation_target_prefab: Path | None = None,
+                          existing_prefab: Path | None = None) -> dict:
     from .planning import check_snapshot, simplify, symbolic_plan, logical_identity
     from .automatic import lua_simplification_warnings
     from .animations import find_existing_clips
@@ -2356,6 +2357,11 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     protected.update(anchor.target for anchor in builder.size_anchors.values())
     if protected:
         audit = dict(audit, hdWidgetTargets=protected)
+    from .lua_bind import read_lua_bindings
+    source_identity = logical_identity(options.identity_namespace, options.ini_path, options.client_root)
+    lua_bind = read_lua_bindings(existing_prefab, objects, source_identity, inputs)
+    if lua_bind:
+        audit = dict(audit, luaBindTargets=lua_bind.protected)
     if automatic:
         selected, auto_review = automatic_decisions(objects, audit, preserve_hierarchy=preserve_hierarchy)
         decisions.update(selected)
@@ -2402,8 +2408,9 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
                 components.append({'__id__': len(objects)})
                 objects.append(_sprite_extension(node_id))
     report['warnings'].extend(lua_simplification_warnings(audit, changes))
-    source_identity=logical_identity(options.identity_namespace,options.ini_path,options.client_root)
     graph_plan = symbolic_plan(objects, source_identity)
+    if lua_bind:
+        lua_bind.apply(graph_plan, report['warnings'])
     from .planning import validate_localization_tables
     localization_tables = validate_localization_tables(graph_plan)
     resources.extend({"path": path, **({"absent": True} if digest is None else {"sha256": digest})}
@@ -2419,6 +2426,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
                "bindings": bindings, "unknowns": audit["lua"]["unknowns"],
                "targetRuntimeVerified": False}
     return {"kind": "ini-migration-plan", "inputs": inputs, "resources": resources,
+            **({'luaBindMerge': lua_bind.summary()} if lua_bind else {}),
             "toolHashes": {r["path"]:r["actual"] for r in tools["files"]}, "decisions": decisions, "automaticReview": auto_review,
             "graphPlan": graph_plan, "simplifications": changes, "bindings": bindings, "controlProperties": control_properties,
             "positioning": positioning, "localizationTables": localization_tables,

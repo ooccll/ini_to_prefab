@@ -44,6 +44,8 @@ def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[di
             raise ValueError(f'{name}: retained by the script-driven scroll binding')
         if name in audit.get('hdWidgetTargets', ()):
             raise ValueError(f'{name}: required by an HD Widget target')
+        if name in audit.get('luaBindTargets', ()):
+            raise ValueError(f'{name}: 已有 LuaBind 引用了此节点')
         if not operation.get('reason'):
             raise ValueError(f'{name}: explicit reason and luaReviewed=true are required')
         if operation.get('luaReviewed') is not True:
@@ -277,6 +279,9 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
                       if c.get('type') not in EXISTING_COMPONENT_TYPES})
     if unknown:
         raise ValueError('Only existing target components are allowed; regenerate plan: ' + ', '.join(unknown))
+    from .lua_bind import LUA_VALUE_TYPES
+    if any(v.get('type') not in LUA_VALUE_TYPES for v in plan['graphPlan'].get('objects', [])):
+        raise ValueError('Only native LuaBind value objects are allowed; regenerate plan')
     check_snapshot(plan['inputs'])
     check_snapshot(plan.get('resources', []))
     validate_localization_tables(plan['graphPlan'])

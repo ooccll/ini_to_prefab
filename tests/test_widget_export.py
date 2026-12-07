@@ -241,8 +241,16 @@ def test_widget_final_publication_is_grouped_and_preserves_meta(interface, tmp_p
     assert mapping.is_file()
     assert json.loads(mapping.read_text(encoding='utf-8'))['sourceIni'] == ini.relative_to(client).as_posix()
     assert not list(result.prefab_path.parent.glob('*.widgets.json'))
+    widget = next(iter(metas))
+    call_json('prefab_tool', 'add-component', widget, '--node', widget.stem, '--type', 'cc.LuaBind',
+              '--allow-unknown', '--force', '--set', 'scriptPath=Lua/UI/ExistingWidget.lua')
     again = automatic_convert(ini, **kwargs)
     assert again.ok, again.report
+    merged, = [w for w in again.report['widgets'] if 'luaBindMerge' in w]
+    assert Path(merged['prefab']) == widget and merged['luaBindMerge']['components'] == 1
+    binding, = call_json('prefab_tool', 'find', widget, '--comp', 'cc.LuaBind')['matches']
+    component = call_json('prefab_tool', 'info', widget, '--id', binding['componentId'])['object']
+    assert component['scriptPath'] == 'Lua/UI/ExistingWidget.lua'
     assert all(path.with_suffix('.prefab.meta').read_bytes() == value for path, value in metas.items())
     assert Path(again.report['artifacts']['widgets']).is_file()
 
@@ -272,6 +280,8 @@ def test_same_source_relocates_main_and_preserves_legacy_meta_when_layout_change
     assert grouped.prefab_path == assets / 'Prefab/Screen/Screen.prefab'
     grouped_meta = grouped.prefab_path.with_suffix('.prefab.meta')
     meta = grouped_meta.read_bytes()
+    call_json('prefab_tool', 'add-component', grouped.prefab_path, '--node', 'Screen', '--type', 'cc.LuaBind',
+              '--allow-unknown', '--force', '--set', 'scriptPath=Lua/UI/Relocated.lua')
     widget_paths = {Path(row['prefab']) for row in grouped.report['widgets']}
     assert widget_paths
 
@@ -300,6 +310,7 @@ def test_same_source_relocates_main_and_preserves_legacy_meta_when_layout_change
 
     flat = automatic_convert(ini, generate_prefab_meta=False, **output)
     assert flat.ok, flat.report
+    assert flat.report['luaBindMerge']['bindings'][0]['scriptPath'] == 'Lua/UI/Relocated.lua'
     assert flat.prefab_path == flat_path
     assert flat_meta.read_bytes() == meta
     assert not grouped.prefab_path.exists()
@@ -309,6 +320,7 @@ def test_same_source_relocates_main_and_preserves_legacy_meta_when_layout_change
     manifest.write_bytes(original)
     restored = automatic_convert(ini, **output)
     assert restored.ok, restored.report
+    assert restored.report['luaBindMerge']['bindings'] == flat.report['luaBindMerge']['bindings']
     assert restored.prefab_path == grouped.prefab_path
     assert grouped_meta.read_bytes() == meta
     assert not flat.prefab_path.exists()

@@ -11,9 +11,9 @@
       "bytes": 2899456
     },
     "tools/prefab/prefab_tool.exe": {
-      "sha256": "8feb09a6c6c37f7f75462a1de602126fe71dfecd01bd1901fbadfc7e1af5be39",
+      "sha256": "a78418d261728f9f74a347980b37c6c5b008eb85c204833e2bb78a558062fde5",
       "source": "bundled runtime dependency",
-      "bytes": 1703936
+      "bytes": 1710080
     },
     "tools/prefab/prefab_render.exe": {
       "sha256": "5e73396e6ca4bba3c40bde4d2bcbd5ea98103d0bebf9431df6cb652c252ed1ff",

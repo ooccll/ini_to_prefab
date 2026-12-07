@@ -196,7 +196,12 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         if animation_target is None and authoring_project is not None:
             animation_target = authoring_project / 'assets/Prefab' / prefab.name
         plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=preserve_hierarchy,
-                                     animation_target_prefab=animation_target)
+                                     animation_target_prefab=animation_target,
+                                     existing_prefab=previous_prefab or existing_prefab)
+        if 'luaBindMerge' in plan:
+            report['luaBindMerge'] = plan['luaBindMerge']
+            if progress:
+                progress(f"已读取主预制的 {plan['luaBindMerge']['components']} 个 LuaBind，生成时将沿用这些设置")
         if manifest:
             plan['inputs'] += manifest['inputs']
         clips = plan['existingAnimationClips']
@@ -291,6 +296,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             page_frame_asset = {transparent_page_frame['uuid']: asset,
                                 transparent_page_frame['atlasUuid']: asset.split('@', 1)[0]}
         external_assets = page_frame_asset | {clip['uuid']: clip['asset'] for clip in clips.values()}
+        external_assets.update(plan.get('luaBindMerge', {}).get('assets', {}))
         external_uuids = external_font_uuids | external_assets.keys()
         unresolved = [r for r in references.get('refs', [])
                       if r.get('asset') == '(未找到)' and r.get('uuid') not in ({SPRITE_MATERIAL_UUID} | external_uuids)]
@@ -465,7 +471,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         result = _convert_package(ini, out_root=task / 'package', **kwargs)
         report.update({k: v for k, v in result.report.items() if k in
                        {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications', 'visualBindings', 'localizationTables',
-                        'hdCapabilities', 'targetProject',
+                        'hdCapabilities', 'targetProject', 'luaBindMerge',
                         'reviewSummary', 'resourceReferences', 'pageDefaults', 'runtimeValidation', 'acceptance', 'resourceCache', 'layoutRefresh', 'sourceFrameCount', 'gameIndex', 'fontMappings', 'fallbackFont', 'widgets', 'widgetManifest'}})
         if not result.ok:
             raise RuntimeError(result.report.get('error', 'Conversion failed'))
