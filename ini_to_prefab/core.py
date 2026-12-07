@@ -717,6 +717,13 @@ class PrefabBuilder:
         auto_layout = self._auto_layout(name, node_id, cfg)
         if auto_layout is not None:
             component_ids.append(auto_layout)
+        margins = self.flex_row_grids.get(parent_name, {}).get('_cellMargins', {}).get(name)
+        if margins:
+            component_ids.append(self.add({
+                '__type__': 'cc.LayoutCellMargin', '_name': '', '_objFlags': 0, '_id': '',
+                'node': {'__id__': node_id}, '_enabled': True,
+                **{'_N$margin' + edge: value for edge, value in margins.items()},
+            }))
         widget = self._widget(name, node_id, parent_name, self.position_sections[name])
         if widget is not None:
             component_ids.append(widget)

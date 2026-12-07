@@ -265,6 +265,64 @@ def test_current_dx_exports_old_buttonext_font_binding():
     assert state['fontSchemes'] == dict(normalId=0, hoverId=1, pressedId=2, disabledId=3)
 
 
+@pytest.mark.skipif(not (DX / 'packages/creator-luacpp-support/bin/flatc.exe').is_file() or
+                    not (DX.parent / 'engine/cocos2d/core/components/CCLayoutCellMargin.js').is_file() or
+                    not shutil.which('node'), reason='requires installed DX layout margin exporter')
+@pytest.mark.parametrize(('container_type', 'child_type'), [
+    ('FlexHandle', 'Handle'), ('WndFlexContainer', 'WndButton'),
+])
+def test_auto_package_round_trips_dx_layout_cell_margin(tmp_path, monkeypatch, container_type, child_type):
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    client = tmp_path / 'client'
+    ini = client / 'LayoutMargin.ini'
+    scheme = client / 'ui/Scheme/Elem'
+    scheme.mkdir(parents=True)
+    for filename in ('Font.ini', 'fontlist.ini'):
+        (scheme / filename).write_text('[0]\n', encoding='ascii')
+    margins = {'left': 3, 'top': 2, 'right': 4, 'bottom': 5}
+    cell = {'._WndType': child_type, '._Parent': 'Flow', 'Width': 35, 'Height': 20}
+    sections = {
+        'Screen': {'._WndType': 'WndFrame', 'Width': 100, 'Height': 80},
+        'Flow': {'._WndType': container_type, '._Parent': 'Screen', 'Width': 70, 'Height': 70,
+                 'FlexDirection': 2, 'Wrap': 1, 'JustifyContent': 0, 'AlignItems': 1, 'AlignContent': 1},
+        'MarginCell': {**cell, **{'FlexMargin' + edge.title(): value for edge, value in margins.items()}},
+        'PlainCell': cell,
+    }
+    batch = '\n'.join(f'set {name} {key} {value}' for name, cfg in sections.items() for key, value in cfg.items())
+    subprocess.run([tool('ini_tool'), 'batch', ini, '-', '--input-encoding', 'utf8'],
+                   input=batch.encode('utf8'), capture_output=True, check=True)
+    result = pipeline.automatic_convert(ini, client_root=client, imported_font_root=DEFAULT_ASSETS_ROOT / 'Fonts',
+                                        out_root=tmp_path / 'package')
+    assert result.ok, result.report.get('error')
+    assert result.report['hdCapabilities']['layoutCellMargin']
+    refresh = result.report['layoutRefresh']
+    assert refresh['runtimeVerified'] is False
+    assert {item['node'] for item in refresh['skipped']
+            if item['reason'] == 'dx_layout_cell_margin_requires_engine'} == {'MarginCell', 'PlainCell'}
+    hierarchy = call_json('prefab_tool', 'tree', result.prefab_path, '--force')['root']
+    prefab_flow, = (child for child in hierarchy['children'] if child['name'] == 'Flow')
+    owner, plain = prefab_flow['children']
+    assert [owner['name'], plain['name']] == ['MarginCell', 'PlainCell']
+    ref, = (component for component in owner['components'] if component['type'] == 'cc.LayoutCellMargin')
+    marker = call_json('prefab_tool', 'info', result.prefab_path, '--id', ref['id'], '--force')['object']
+    assert marker['node'] == {'__id__': owner['id']} and marker['_enabled']
+    assert {edge: marker['_N$margin' + edge.title()] for edge in margins} == margins
+    assert all(component['type'] != 'cc.LayoutCellMargin' for component in plain['components'])
+    assert owner['pos']['x'] - plain['pos']['x'] == 3
+    assert owner['pos']['y'] - plain['pos']['y'] == 25
+    export = subprocess.run(['node', Path(__file__).with_name('verify_hd_export.js'), result.prefab_path, DX],
+                            capture_output=True, encoding='utf8', timeout=60)
+    assert export.returncode == 0, export.stderr
+    tree = json.loads(export.stdout)['root']
+    flow, = (node for node in native_nodes(tree) if node['object_type'] == 'Layout'
+             and node['object']['node']['name'] == 'Flow')
+    assert flow['object']['layoutType'] == 'Grid'
+    children = [child['object'].get('node', child['object']) for child in flow['children']]
+    cells = {child['name']: child for child in children}
+    assert cells['MarginCell']['layoutMargin'] == margins
+    assert 'layoutMargin' not in cells['PlainCell']
+
+
 @pytest.mark.skipif(not (DX / 'packages/creator-luacpp-support/bin/flatc.exe').exists() or
                     not (CLIENT / 'ui/Font/fzht_GBK.TTF').is_file() or not shutil.which('node'),
                     reason='requires installed DX exporter and source font catalog')

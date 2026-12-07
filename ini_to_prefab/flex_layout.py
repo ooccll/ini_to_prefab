@@ -1,25 +1,58 @@
 """Match fixed Flex layouts to the target's existing Creator Layout component."""
 import math
+import struct
 
 
 ROW_DEFAULTS = {'Direction': 1, 'FlexDirection': 2, 'Wrap': 1, 'JustifyContent': 0,
                 'AlignItems': 1, 'AlignContent': 1, 'AutoLength': 0}
 EDGES = ('Left', 'Top', 'Right', 'Bottom')
 SIZE_LIMITS = ('FlexMinWidth', 'FlexMinHeight', 'FlexMaxWidth', 'FlexMaxHeight')
-ITEM_FIELDS = ('FlexGrow', 'FlexShrink', 'FlexBasis', 'AspectRatio', *SIZE_LIMITS,
-               *('FlexMargin' + edge for edge in EDGES))
+ITEM_SIZE_FIELDS = ('FlexGrow', 'FlexShrink', 'FlexBasis', 'AspectRatio', *SIZE_LIMITS)
+MARGIN_FIELDS = tuple('FlexMargin' + edge for edge in EDGES)
+ITEM_FIELDS = (*ITEM_SIZE_FIELDS, *MARGIN_FIELDS)
 FLEX_TYPES = {'FlexHandle', 'WndFlexContainer'}
 
 
-def _row_padding(builder, name, cfg, children):
+def _margin_source(cfg):
+    return {field: cfg[field] for field in MARGIN_FIELDS if field in cfg}
+
+
+def _cell_margins(source):
+    margins = {}
+    for child, fields in source.items():
+        for field, raw in fields.items():
+            try:
+                value, = struct.unpack('f', struct.pack('f', float(raw)))
+            except (ValueError, OverflowError):
+                raise ValueError(f'{child}.{field}={raw} 不是有效的外边距') from None
+            if not math.isfinite(value):
+                raise ValueError(f'{child}.{field}={raw} 不是有限的外边距')
+            # The original INI decoder ignores values within this threshold.
+            if abs(value) <= .001:
+                continue
+            if value < 0:
+                raise ValueError(f'{child}.{field}={raw} 表示旧端自动边距，DX Layout 无法等价表达')
+            margins.setdefault(child, {})[field.removeprefix('FlexMargin')] = value
+    return margins
+
+
+def _has_independent_position(fact, owner):
+    sources = fact.get('sources', {})
+    return any(sources.get(axis, {}).get('known') and
+               (sources[axis].get('source') != 'flex-yoga' or sources[axis].get('target') != owner)
+               for axis in ('x', 'y'))
+
+
+def _row_padding(builder, name, cfg, children, cell_margins, tolerance):
     for field, default in ROW_DEFAULTS.items():
         if float(cfg.get(field, default)) != default:
             raise ValueError(f'{field}={cfg[field]} 超出从左向右、起点对齐、自动换行的映射范围')
-    # KItemFlexHandle builds one Yoga tree and calculates it with the outer direction.
+    # Nested source Flex containers share the outer Yoga layout direction.
     parent = builder.sections.get(cfg.get('._Parent'), {})
-    while parent.get('._WndType') == 'FlexHandle':
+    enclosing_types = FLEX_TYPES if cell_margins else {'FlexHandle'}
+    while parent.get('._WndType') in enclosing_types:
         if float(parent.get('Direction', 1)) != 1:
-            raise ValueError('外层 FlexHandle 的阅读方向与 Grid 不同')
+            raise ValueError('外层 Flex 容器的阅读方向与 Grid 不同')
         parent = builder.sections.get(parent.get('._Parent'), {})
     padding = {'Padding' + edge: float(cfg.get('FlexPadding' + edge, 0)) for edge in EDGES}
     if any(value < 0 or not math.isfinite(value) for value in padding.values()):
@@ -29,10 +62,14 @@ def _row_padding(builder, name, cfg, children):
         raise ValueError('需要固定尺寸的容器')
     if any(float(cfg.get(key, 0)) for key in SIZE_LIMITS):
         raise ValueError('容器自身带 Flex 尺寸限制')
+    facts = (builder.layout_facts or {}).get('nodes', {})
+    item_fields = ITEM_FIELDS if cell_margins is None else ITEM_SIZE_FIELDS
     active_children = []
     for child in children:
         item = builder.sections[child]
-        for field in ITEM_FIELDS:
+        if cfg.get('._WndType') == 'WndFlexContainer' and not item.get('._WndType', '').startswith('Wnd'):
+            raise ValueError(f'{child} 不是参与源窗口 Flex 排列的子窗口')
+        for field in item_fields:
             value = float(item.get(field, 0))
             # The final item's bottom margin cannot move a following row in
             # this fixed-height, top-aligned container.
@@ -43,35 +80,48 @@ def _row_padding(builder, name, cfg, children):
         if any(float(item.get(key, default)) != default for key, default in (
                 ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0))):
             raise ValueError(f'{child} 带有 Grid 无法保持的布局轴心或变换')
+        if cell_margins and (item.get('AnchorArgs') or item.get('._WndType') in {'WndPage', 'TreeLeaf'}
+                             or _has_independent_position(facts.get(child, {}), name)):
+            raise ValueError(f'{child} 使用独立的位置或激活规则，无法核对带外边距的 Grid')
         if builder.source_active(child):
             active_children.append(child)
     if not active_children:
-        return padding
-    facts = (builder.layout_facts or {}).get('nodes', {})
+        if cell_margins:
+            width, height = builder._node_size(name)
+            if not all(math.isfinite(value) and value > 0 for value in (
+                    width - padding['PaddingLeft'] - padding['PaddingRight'], height)):
+                raise ValueError('需要有效的固定布局空间以承载随后显示的子项')
+        return padding, None
     owner = facts.get(name, {})
     rect = owner.get('rect')
-    if owner.get('status') != 'final' or not rect or rect['w'] <= 0 or rect['h'] <= 0:
+    if (owner.get('status') != 'final' or not rect or min(rect['w'], rect['h']) <= 0
+            or not all(math.isfinite(rect[key]) for key in ('x', 'y', 'w', 'h'))):
         raise ValueError('需要容器的最终布局矩形')
     available = rect['w'] - padding['PaddingLeft'] - padding['PaddingRight']
     left, top = rect['x'] + padding['PaddingLeft'], rect['y'] + padding['PaddingTop']
-    used = row_height = 0
+    used = row_height = max_delta = 0.0
     for child in active_children:
         fact = facts.get(child, {})
         r = fact.get('rect')
         if (fact.get('status') != 'final' or not r or fact.get('parentRect') != rect
-                or fact.get('snapshot') != owner.get('snapshot')):
+                or fact.get('snapshot') != owner.get('snapshot')
+                or min(r['w'], r['h']) < 0 or not all(math.isfinite(r[key]) for key in ('x', 'y', 'w', 'h'))):
             raise ValueError(f'{child} 缺少同一状态的最终布局矩形')
-        if r['w'] > available:
-            raise ValueError(f'{child} 宽于容器可用宽度，Creator Grid 会跳过定位')
-        if used + r['w'] > available:
+        edges = (cell_margins or {}).get(child, {})
+        margin_left, margin_top, margin_right, margin_bottom = (edges.get(edge, 0) for edge in EDGES)
+        outer_width = margin_left + r['w'] + margin_right
+        if outer_width > available:
+            raise ValueError(f'{child} 的占用宽度超出容器可用宽度')
+        if used + outer_width > available:
             top += row_height
             used = row_height = 0
-        if not (math.isclose(r['x'], left + used, rel_tol=0, abs_tol=1e-5) and
-                math.isclose(r['y'], top, rel_tol=0, abs_tol=1e-5)):
-            raise ValueError(f'{child} 的源位置与 Grid 换行结果不同')
-        used += r['w']
-        row_height = max(row_height, r['h'])
-    return padding
+        delta = max(abs(r['x'] - (left + used + margin_left)), abs(r['y'] - (top + margin_top)))
+        if delta > tolerance:
+            raise ValueError(f'{child} 的源位置与 Grid 换行结果不同，首次重排偏移 {delta:g} 像素')
+        max_delta = max(max_delta, delta)
+        used += outer_width
+        row_height = max(row_height, margin_top + r['h'] + margin_bottom)
+    return padding, max_delta
 
 
 def _arranged_flex(builder, name, cfg, children):
@@ -105,10 +155,7 @@ def _arranged_flex(builder, name, cfg, children):
         for field in ITEM_FIELDS:
             if float(item.get(field, 0)) != 0:
                 raise ValueError(f'{child}.{field}={item[field]} 需要逐项尺寸或边距规则')
-        sources = facts.get(child, {}).get('sources', {})
-        if any(sources.get(axis, {}).get('known') and
-               (sources[axis].get('source') != 'flex-yoga' or sources[axis].get('target') != name)
-               for axis in ('x', 'y')):
+        if _has_independent_position(facts.get(child, {}), name):
             raise ValueError(f'{child} 的源坐标由其它布局控制')
 
     horizontal = direction == 2
@@ -137,17 +184,38 @@ def flex_row_grids(builder):
     grids = {}
     scroll_layouts = {spec.get('content') for spec in builder.scroll_specs.values()
                       if spec.get('layout', 'none') != 'none'}
-    supports_arrangement = builder.visual_assets.get('hdCapabilities', {}).get('layoutArrangement')
+    capabilities = builder.visual_assets.get('hdCapabilities', {})
+    supports_arrangement = capabilities.get('layoutArrangement')
+    supports_margins = capabilities.get('layoutCellMargin')
+    root = builder.root_name
+    root_source = _margin_source(builder.sections[root])
+    if root_source:
+        try:
+            has_root_margin = bool(_cell_margins({root: root_source}))
+        except ValueError:
+            has_root_margin = True
+        if has_root_margin:
+            builder.report['warnings'].append({'code': 'hd_layout_cell_margin_without_parent', 'node': root,
+                'source': root_source, 'reason': '预制根在当前预制内没有直属父 Layout，外边距保留为源事实。'})
     for name, cfg in builder.sections.items():
         typ = cfg.get('._WndType')
-        if typ not in FLEX_TYPES or (typ == 'WndFlexContainer' and name in builder.scroll_specs):
+        if typ not in FLEX_TYPES:
             continue
         children = builder.children.get(name, [])
+        source = {child: fields for child in children if (fields := _margin_source(builder.sections[child]))}
         try:
+            parsed_margins = _cell_margins(source)
+            if typ == 'WndFlexContainer' and name in builder.scroll_specs:
+                if parsed_margins:
+                    raise ValueError('滚动组件使用独立的内容节点排列')
+                continue
             justify = float(cfg.get('JustifyContent', ROW_DEFAULTS['JustifyContent']))
+            cell_margins = parsed_margins if supports_margins else None
             arranged = supports_arrangement and justify in {1, 4}
             if name in scroll_layouts:
                 raise ValueError('滚动内容使用显式指定的 Layout')
+            if cell_margins and justify != ROW_DEFAULTS['JustifyContent']:
+                raise ValueError('带子项外边距的 DX Layout 仅映射起点对齐，有效外边距会关闭自动均分')
             if arranged:
                 if name in builder.scroll_specs:
                     raise ValueError('滚动组件使用独立的内容节点排列')
@@ -160,21 +228,35 @@ def flex_row_grids(builder):
                         'reason': 'DX Layout 的逻辑坐标与旧端 Yoga 取整后的坐标存在亚像素差异。',
                     })
                 continue
-            if typ == 'WndFlexContainer' and not supports_arrangement:
+            if not cell_margins and typ == 'WndFlexContainer' and not supports_arrangement:
                 raise ValueError('目标工程缺少可导出的 DX 布局居中和平均分布能力')
-            if typ == 'WndFlexContainer' or (supports_arrangement and justify != ROW_DEFAULTS['JustifyContent']):
+            if not cell_margins and (typ == 'WndFlexContainer' or
+                                     (supports_arrangement and justify != ROW_DEFAULTS['JustifyContent'])):
                 raise ValueError(f'JustifyContent={justify:g} 超出 DX Layout 的居中和两侧平均分布范围')
-            grids[name] = _row_padding(builder, name, cfg, children)
+            tolerance = PIXEL_ROUNDING_TOLERANCE if cell_margins else 1e-5
+            grid, max_delta = _row_padding(builder, name, cfg, children, cell_margins, tolerance)
+            grids[name] = grid
         except ValueError as exc:
-            builder.report['warnings'].append({'code': 'container_mapping_requires_decision',
-                'node': name, 'type': typ, 'reason': str(exc), 'source': _flex_source(cfg)})
+            warning = {'code': 'container_mapping_requires_decision', 'node': name, 'type': typ,
+                       'reason': str(exc), 'source': _flex_source(cfg)}
+            if source:
+                warning['childMargins'] = source
+            builder.report['warnings'].append(warning)
             continue
+        if cell_margins:
+            grid['_cellMargins'] = cell_margins
+            builder.visual_bindings.setdefault(name, {})['layoutCellMargin'] = {
+                'source': source, 'target': cell_margins, 'maxInitialOffset': max_delta, 'runtimeVerified': False}
+            if max_delta is not None and max_delta > 1e-5:
+                builder.report['warnings'].append({'code': 'hd_flex_layout_rounding', 'node': name,
+                    'maxPositionDelta': max_delta, 'reason': 'DX Layout 与旧端 Yoga 的外边距布局存在亚像素差异。'})
         warning = {'code': 'flex_grid_limits', 'node': name,
-                   'reason': 'Grid 随可见子项尺寸换行。单项超出可用宽度时，Creator 会跳过该项定位。'}
+                   'reason': ('Grid 按可见子项含外边距的尺寸换行，单项占宽需要保持在可用区域内。' if cell_margins
+                              else 'Grid 随可见子项尺寸换行。单项超出可用宽度时，Creator 会跳过该项定位。')}
         if any(builder.sections[child].get('._WndType') == 'Text' and builder._layout_resize(builder.sections[child])
                for child in children):
             warning['reason'] += ' 自适应 Label 清空文字后可能保留原宽度，需隐藏节点来释放占位。'
-        margin = float(builder.sections[children[-1]].get('FlexMarginBottom', 0)) if children else 0
+        margin = float(builder.sections[children[-1]].get('FlexMarginBottom', 0)) if children and cell_margins is None else 0
         if margin:
             warning.update(lastItem=children[-1], lastItemBottomMargin=margin)
             warning['reason'] += ' 固定高度下末项底边距不影响当前排列，在它后面追加子项时需要重新核对。'

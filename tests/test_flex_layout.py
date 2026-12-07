@@ -4,7 +4,7 @@ from ini_to_prefab.core import PrefabBuilder, add_position_widgets
 from ini_to_prefab.hd_size_widget_graph import bind_size_widgets
 
 
-def build(*, list_fields=None, item_fields=None, mismatched=False):
+def build(*, list_fields=None, item_fields=None, mismatched=False, margin_capable=False):
     sections = {
         'Root': {'._WndType': 'WndFrame'},
         'List': {'._Parent': 'Root', '._WndType': 'FlexHandle', 'Width': '101', 'Height': '80',
@@ -27,7 +27,7 @@ def build(*, list_fields=None, item_fields=None, mismatched=False):
     report = {'warnings': []}
     builder = PrefabBuilder('Root', sections, report, None,
         layout_facts={'nodes': facts, 'snapshots': [{}], 'clipOwners': []},
-        visual_assets={'hdCapabilities': {'widgetSizeAnchor': True}})
+        visual_assets={'hdCapabilities': {'widgetSizeAnchor': True, 'layoutCellMargin': margin_capable}})
     objects = builder.build()
     add_position_widgets(objects, sections, 'Root', report)
     bind_size_widgets(objects, sections, report, builder.size_anchors)
@@ -52,6 +52,16 @@ def test_flex_grids_preserve_wrap_footprints_and_independent_size_widgets():
         assert widget['sizeAnchor' + axis + 'Offset'] == offset
 
 
+def test_dx_preserves_final_item_bottom_margin_and_keeps_size_widgets():
+    nodes, report = build(margin_capable=True)
+    for name in ('Value', 'Note'):
+        assert nodes[name]['cc.LayoutCellMargin']['_N$marginBottom'] == 6
+    assert nodes['List']['cc.Layout']['_resize'] == 0
+    assert nodes['Note']['cc.Widget']['sizeAnchorWidth']
+    assert nodes['Row']['cc.Widget']['sizeAnchorHeight']
+    assert not any('lastItemBottomMargin' in warning for warning in report['warnings'])
+
+
 @pytest.mark.parametrize('options', [
     {'list_fields': {'JustifyContent': '1'}}, {'list_fields': {'AutoLength': '1'}},
     {'list_fields': {'Wrap': '0'}}, {'list_fields': {'FlexDirection': '0'}},
@@ -66,7 +76,7 @@ def test_unsupported_flex_keeps_static_layout_and_reports_reason(options):
                and w['reason'] for w in report['warnings'] if 'node' in w)
 
 
-def arranged_flex(*, container_type, justify, wrap, bounds, vertical=False, capable=True,
+def arranged_flex(*, container_type, justify, wrap, bounds, vertical=False, capable=True, margin_capable=False,
                   container_fields=None, child_fields=None, scroll_layout=None, source_axes=None):
     sections = {
         'Root': {'._WndType': 'WndFrame'},
@@ -98,7 +108,8 @@ def arranged_flex(*, container_type, justify, wrap, bounds, vertical=False, capa
     report = {'warnings': []}
     builder = PrefabBuilder('Root', sections, report, None, scroll_specs=scroll_specs,
                             layout_facts={'nodes': facts, 'snapshots': [{}], 'clipOwners': []},
-                            visual_assets={'hdCapabilities': {'layoutArrangement': capable}})
+                            visual_assets={'hdCapabilities': {'layoutArrangement': capable,
+                                                              'layoutCellMargin': margin_capable}})
     objects = builder.build()
     option_node = objects[builder.node_ids['Options']]
     layouts = [objects[ref['__id__']] for ref in option_node['_components']
@@ -158,6 +169,35 @@ def test_plain_flex_with_only_hidden_items_waits_for_them_to_be_shown():
         bounds=[(0, 0, 300, 80), (75, 50, 40, 20)], child_fields={'Item1': {'LockShowAndHide': '1'}})
     layout, = layouts
     assert layout['_enabled'] and layout['_N$layoutType'] == 3
+
+
+def test_dx_grid_keeps_margins_when_items_start_hidden():
+    layouts, _, bindings = arranged_flex(container_type='FlexHandle', justify=0, wrap=1, margin_capable=True,
+        bounds=[(0, 0, 70, 70), (0, 0, 35, 20)],
+        child_fields={'Item1': {'LockShowAndHide': '1', 'FlexMarginLeft': '3', 'FlexMarginBottom': '5'}})
+    layout, = layouts
+    assert layout['_enabled'] and layout['_N$layoutType'] == 3
+    margin = bindings['layoutCellMargin']
+    assert margin['target'] == {'Item1': {'Left': 3, 'Bottom': 5}}
+    assert margin['maxInitialOffset'] is None
+
+
+@pytest.mark.parametrize(('raw', 'justify', 'capability', 'x', 'reason'), [
+    ('-1', 0, True, 0, '旧端自动边距'),
+    ('inf', 0, True, 0, '有限'),
+    ('1e100', 0, True, 0, '外边距'),
+    ('5', 4, True, 5, '关闭自动均分'),
+    ('5', 0, False, 5, 'FlexMarginLeft'),
+    ('5', 0, True, 3, '换行结果不同'),
+])
+def test_ineligible_cell_margin_preserves_source_and_static_layout(raw, justify, capability, x, reason):
+    layouts, warnings, bindings = arranged_flex(container_type='FlexHandle', justify=justify, wrap=1,
+        margin_capable=capability, bounds=[(0, 0, 70, 70), (x, 0, 35, 20)],
+        child_fields={'Item1': {'FlexMarginLeft': raw}})
+    assert not layouts and 'layoutCellMargin' not in bindings
+    warning, = [w for w in warnings if w['code'] == 'container_mapping_requires_decision']
+    assert reason in warning['reason']
+    assert warning['childMargins'] == {'Item1': {'FlexMarginLeft': raw}}
 
 
 def test_dx_flex_reports_initial_offset_separately_from_rounding():

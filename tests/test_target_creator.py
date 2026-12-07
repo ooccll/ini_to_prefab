@@ -1,3 +1,5 @@
+from hashlib import sha256
+
 import pytest
 
 from ini_to_prefab.target_creator import load_hd_project
@@ -96,3 +98,74 @@ def test_layout_arrangement_requires_engine_and_export_support(layout_creator, p
     manifest = {'inputs': []}
     assert load_hd_project(dx, manifest)
     assert not manifest['hdCapabilities']['layoutArrangement']
+
+
+@pytest.fixture
+def layout_cell_margin_creator(layout_creator):
+    dx, sources = layout_creator
+    components = sources['engine'].parent
+    sources.update(index=components / 'index.js', component=components / 'CCLayoutCellMargin.js',
+                   node=sources['layout'].with_name('Node.js'))
+    sources['index'].write_text("require('./CCLayoutCellMargin')", encoding='utf-8')
+    sources['component'].write_text('''
+        cc.Class({name: 'cc.LayoutCellMargin', properties: {
+            marginLeft: 0, marginTop: 0, marginRight: 0, marginBottom: 0,
+        }});
+    ''', encoding='utf-8')
+    with sources['engine'].open('a', encoding='utf-8') as engine:
+        engine.write('''
+            var ext = child.getComponent(CCLayoutCellMargin);
+            var edges = [ext.marginLeft, ext.marginTop, ext.marginRight, ext.marginBottom];
+            this._doDistributedLayout(withMargins);
+        ''')
+    sources['node'].write_text('''
+        this.parse_layout_margin();
+        const ext = getComponent('cc.LayoutCellMargin');
+        const side = name => ext['_N$' + name];
+        const left = side('marginLeft'), top = side('marginTop');
+        const right = side('marginRight'), bottom = side('marginBottom');
+        this._properties.layoutMargin = { left, top, right, bottom };
+    ''', encoding='utf-8')
+    with sources['schema'].open('a', encoding='utf-8') as schema:
+        schema.write('''
+            table Node { layoutMargin:LayoutMargin; }
+            struct LayoutMargin { left:float; top:float; right:float; bottom:float; }
+        ''')
+    return dx, sources
+
+
+def test_layout_cell_margin_records_exact_target_inputs(layout_cell_margin_creator):
+    dx, sources = layout_cell_margin_creator
+    manifest = {'inputs': []}
+    assert load_hd_project(dx, manifest)
+    assert manifest['hdCapabilities']['layoutCellMargin']
+    fingerprints = {item['path']: item['sha256'] for item in manifest['inputs']}
+    for part in ('index', 'component', 'engine', 'node', 'schema'):
+        path = sources[part]
+        assert fingerprints[str(path.resolve())] == sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize('part, token', [
+    ('index', "require('./CCLayoutCellMargin')"),
+    ('component', 'marginBottom:'),
+    ('engine', 'this._doDistributedLayout(withMargins)'),
+    ('node', 'this.parse_layout_margin()'),
+    ('node', "side('marginTop')"),
+    ('schema', 'layoutMargin:LayoutMargin;'),
+])
+def test_layout_cell_margin_requires_engine_and_export_support(layout_cell_margin_creator, part, token):
+    dx, sources = layout_cell_margin_creator
+    path = sources[part]
+    path.write_text(path.read_text(encoding='utf-8').replace(token, ''), encoding='utf-8')
+    manifest = {'inputs': []}
+    assert load_hd_project(dx, manifest)
+    assert not manifest['hdCapabilities']['layoutCellMargin']
+    assert manifest['hdCapabilities']['layoutArrangement']
+
+
+def test_old_layout_arrangement_does_not_offer_cell_margins(layout_creator):
+    dx, _ = layout_creator
+    manifest = {'inputs': []}
+    assert load_hd_project(dx, manifest)
+    assert manifest['hdCapabilities']['layoutArrangement']
+    assert not manifest['hdCapabilities']['layoutCellMargin']

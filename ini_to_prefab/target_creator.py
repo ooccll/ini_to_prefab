@@ -251,6 +251,18 @@ class HdCreator:
                                            'this._properties.innerContainerInfo = innerContainerInfo'),
                 schema: ('spacingModeX:int = 0;', 'spacingModeY:int = 0;'),
             }),
+            'layoutCellMargin': self.supports({
+                components / 'index.js': ("require('./CCLayoutCellMargin')",),
+                components / 'CCLayoutCellMargin.js': ("name: 'cc.LayoutCellMargin'", 'marginLeft:', 'marginTop:',
+                                                       'marginRight:', 'marginBottom:'),
+                components / 'CCLayout.js': ('child.getComponent(CCLayoutCellMargin)', 'ext.marginLeft',
+                                             'ext.marginTop', 'ext.marginRight', 'ext.marginBottom',
+                                             'this._doDistributedLayout(withMargins)'),
+                parser / 'Node.js': ('this.parse_layout_margin()', "'cc.LayoutCellMargin'", "ext['_N$' + name]",
+                                     "side('marginLeft')", "side('marginTop')", "side('marginRight')", "side('marginBottom')",
+                                     'this._properties.layoutMargin'),
+                schema: ('layoutMargin:LayoutMargin;', 'struct LayoutMargin'),
+            }),
             'crossWidgets': self.supports({
                 components / 'CCWidget.js': ('_descendantBaseline',),
                 self.engine / 'cocos2d/core/base-ui/CCWidgetManager.js': ('alignCross', 'captureDescendantBaseline'),

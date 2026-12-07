@@ -17,7 +17,7 @@ from .workspace import filesystem_path
 EXISTING_COMPONENT_TYPES = {
     'cc.Sprite', 'cc.SpriteExt', 'cc.Label', 'cc.RichText', 'cc.LabelOutline', 'cc.LabelShadow', 'cc.LabelExt', 'cc.Localization', 'cc.Button',
     'cc.Toggle', 'cc.ToggleGroupIndex', 'cc.ToggleGroup', 'cc.ToggleObject', 'cc.ButtonExt',
-    'cc.EditBox', 'cc.ScrollView', 'cc.Layout', 'cc.Widget', 'cc.Mask',
+    'cc.EditBox', 'cc.ScrollView', 'cc.Layout', 'cc.LayoutCellMargin', 'cc.Widget', 'cc.Mask',
     'cc.SFX', 'cc.MiniScene', 'cc.VideoPlayer', 'cc.WebView',
     'cc.Animation', 'cc.Scrollbar', 'cc.LuaBind',
     'cc.ButtonTargetDrag', 'cc.FollowGlobalUIAlpha', 'cc.NodeLoadPrefab-EditorOnly',
@@ -275,12 +275,13 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
         raise ValueError('Custom runtime components are disabled; regenerate this legacy script-bearing plan')
     if plan.get('animationAssets'):
         raise ValueError('旧计划包含生成的动画片段，请重新生成转换计划以绑定目标工程动画。')
-    unknown = sorted({str(c.get('type', '')) for c in plan.get('graphPlan', {}).get('components', [])
+    graph_plan = plan.get('graphPlan', {})
+    unknown = sorted({str(c.get('type', '')) for c in graph_plan.get('components', [])
                       if c.get('type') not in EXISTING_COMPONENT_TYPES})
     if unknown:
         raise ValueError('Only existing target components are allowed; regenerate plan: ' + ', '.join(unknown))
     from .lua_bind import LUA_VALUE_TYPES
-    if any(v.get('type') not in LUA_VALUE_TYPES for v in plan['graphPlan'].get('objects', [])):
+    if any(v.get('type') not in LUA_VALUE_TYPES for v in graph_plan.get('objects', [])):
         raise ValueError('Only native LuaBind value objects are allowed; regenerate plan')
     check_snapshot(plan['inputs'])
     check_snapshot(plan.get('resources', []))

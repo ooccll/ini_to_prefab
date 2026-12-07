@@ -115,6 +115,16 @@ DX r6800 为已有的 `cc.Layout` 加入横向、纵向 `CENTER` 和两轴 `SPAC
 
 当前静态预览将由新版 Layout 控制的直属子项标记为需要 DX 引擎核对。可用 `MessageBox_SkipAnimation` 的按钮组验收 `spacingModeX=1`，再用普通 `MessageBox` 核对换行后每行独立均分。游戏内的动态显隐及换行应使用消费该字段的客户端验证。
 
+### 3.10 Flex 子项的四边外边距
+
+DX r6951 的 `cc.LayoutCellMargin` 可设置 Layout 直属子节点的四边外边距。目标引擎注册并消费该组件、导出器和 FlatBuffers 支持 `layoutMargin` 时，`hdCapabilities.layoutCellMargin` 为 `true`。GUI 一键转换和 CLI 计划生成使用同一能力。使用旧计划时，重新准备目标工程能力并生成转换计划即可应用新映射。
+
+固定尺寸、从左向右、起点对齐且允许换行的 `FlexHandle` 和 `WndFlexContainer` 可以把 `FlexMarginLeft/Top/Right/Bottom` 映射到参与 Grid 的直属子节点。单项占宽包含左右边距，行高包含子项的上下边距。转换时以源快照核对活动子项的换行与位置，允许旧端 Yoga 造成的半像素取整差。初始隐藏项保留组件，显示后参与排版。显式的 Widget 尺寸跟随继续提供子项尺寸。
+
+`visualBindings.<容器>.layoutCellMargin` 记录四边源值、目标值与首次重排的最大偏移。静态预览将该容器的活动直属子项标为需要 DX 引擎核对。旧端负值表示自动边距，DX 的有效外边距会关闭自动均分。自动边距、居中或均分组合、独立位置约束、源快照无法吻合等情况保留静态布局，`container_mapping_requires_decision.childMargins` 记录源值。旧 DX 和 VK 沿用原有回退。动态模板独立导出时，根节点的边距缺少父 Layout，报告保留该源值。DX 对嵌套 Prefab 的实例覆盖仍取模板边距。
+
+`node tests/verify_layout_cell_margin.js` 使用目标 DX 的实际 Layout 和 Widget 模块验证四边、换行、显隐和尺寸变化。`python -m pytest -q tests/test_dx_integration.py -k cell_margin` 验证两类容器的一键转换和 FlatBuffers 往返。 [Flex 映射](../ini_to_prefab/flex_layout.py) · [导出回归](../tests/test_dx_integration.py)
+
 ## 4. 多语言扩展与现有映射回归
 
 **富文本与五表限制。** [词条解析](../ini_to_prefab/hd_localization.py)处理公共表、根节点私表以及目标 TXT 优先、KBT 后备的规则。普通文字绑定到实际显示的 Label。启用富文本、词条的 `<text>…</text>` 分段可验证且尺寸模式可映射时，生成 `cc.RichText + cc.Localization`。支持分段文字、换行、引号、`<KEY …>` 和可用同一 TTF 表达的字号与颜色。分段含未知属性、不匹配的字体、描边或阴影时保留静态文字并告警。输入框和占位文字沿用静态文案。见[富文本映射](../ini_to_prefab/hd_rich_text.py)。
