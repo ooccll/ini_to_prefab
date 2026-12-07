@@ -1,6 +1,7 @@
 """Resolve the installed HD authoring project independently of the source client."""
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from .default_paths import DEFAULT_ASSETS_ROOT, DEFAULT_FONT_ROOT
@@ -60,6 +61,21 @@ class HdCreator:
         return all(all(token.encode() in sources[path.resolve()] for token in tokens)
                    for path, tokens in required.items())
 
+    def _supports_tip_position(self, exporter, schema):
+        sources = self.read_inputs([exporter, schema])
+        code = sources[exporter.resolve()]
+        if b"'MouseSide', 'FollowMouse', 'Fixed'" in code:
+            return True  # Older exporters translate the selected position to a name.
+        definition = sources[schema.resolve()]
+        if b'button.buttonTipsPosition' not in code or not re.search(rb'\bposition\s*:\s*ButtonTipsPosition\b', definition):
+            return False
+        # Numeric exporters pass the component value through to FlatBuffers.
+        enum = re.search(rb'\benum\s+ButtonTipsPosition\s*:\s*\w+\s*\{([^}]*)\}', definition)
+        if not enum:
+            return False
+        values = dict(re.findall(rb'\b(\w+)\s*=\s*(\d+)\b', enum[1]))
+        return (values.get(b'MouseSide'), values.get(b'FollowMouse'), values.get(b'Fixed')) == (b'1', b'2', b'3')
+
     def prepare_bindings(self, client, sections_by_root, scheme_ids):
         from .hd_fonts import prepare_schemes
         from .hd_hit_area import prepare_hit_areas
@@ -87,11 +103,12 @@ class HdCreator:
             parser / 'Toggle.js': ('FontSchemes.stateSource(', 'toggleStates(source)', 'checkedNormalFontSchemeId', 'buttonTransList'),
             parser / 'FontSchemes.js': ('toggle.labelTransTarget', 'ext.labelTransTarget', 'return toggle'),
         })
+        tip_exporter = parser / 'HoverTips.js'
         tip_fields = self.supports({
             components / 'CCButton.js': ('buttonTipsEnabled:', 'buttonTipsText:', 'buttonTipsPosition:', 'buttonTipsKey:', 'buttonTipsTable:'),
-            parser / 'HoverTips.js': ("'MouseSide', 'FollowMouse', 'Fixed'", 'tips.textRef', 'tips.content'),
+            tip_exporter: ('tips.textRef', 'tips.content'),
             schema: ('tips:ButtonTips;',),
-        })
+        }) and self._supports_tip_position(tip_exporter, schema)
         button_tips = tip_fields and self.supports({parser / 'Button.js': ('exportHoverTips(but_component',)})
         toggle_tips = tip_fields and self.supports({
             components / 'CCToggle.js': ("extends: require('./CCButton')",),

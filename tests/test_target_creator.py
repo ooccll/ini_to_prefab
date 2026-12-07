@@ -1,6 +1,35 @@
 import pytest
 
 from ini_to_prefab.target_creator import load_hd_project
+from test_hd_frame_drag import hd_assets
+
+
+@pytest.mark.parametrize('position, enum, supported', [
+    ("['ByDirection', 'MouseSide', 'FollowMouse', 'Fixed'][button.buttonTipsPosition]", 'MouseSide, FollowMouse, Fixed', True),
+    ('button.buttonTipsPosition', 'MouseSide=1, FollowMouse=2, Fixed=3', True),
+    ('button.buttonTipsPosition', 'MouseSide=1, FollowMouse=3, Fixed=2', False),
+    ('1', 'MouseSide=1, FollowMouse=2, Fixed=3', False),
+])
+def test_hover_tips_require_compatible_exported_positions(tmp_path, position, enum, supported):
+    project = hd_assets(tmp_path).parent
+    components = project.parent / 'engine/cocos2d/core/components'
+    package = project / 'packages/creator-luacpp-support'
+    parser = package / 'core/parser'
+    (components / 'CCButton.js').write_text(
+        'buttonTipsEnabled: {}, buttonTipsText: {}, buttonTipsPosition: {}, buttonTipsKey: {}, buttonTipsTable: {}')
+    (components / 'CCToggle.js').write_text("extends: require('./CCButton')")
+    (parser / 'Button.js').write_text('exportHoverTips(but_component)')
+    (parser / 'Toggle.js').write_text('exportHoverTips(toggle_component)')
+    (parser / 'HoverTips.js').write_text(f'tips.position = {position}; tips.content = content; tips.textRef = ref;')
+    schema = 'table Button { tips:ButtonTips; } table ButtonTips { position:ButtonTipsPosition; }'
+    schema += f' enum ButtonTipsPosition:ubyte {{ ByDirection=0, {enum} }}'
+    (package / 'CreatorReader.fbs').write_text(schema)
+
+    manifest = {'inputs': []}
+    load_hd_project(project, manifest)
+    caps = manifest['hdCapabilities']
+    assert caps['buttonHoverTips'] is supported
+    assert caps['toggleHoverTips'] is supported
 
 
 @pytest.fixture
