@@ -51,6 +51,29 @@ def test_publication_only_replaces_changed_files(tmp_path):
     assert old.read_bytes()==b'new' and unrelated.read_bytes()==b'keep'
 
 
+def test_publication_retries_temporarily_locked_journal(tmp_path, monkeypatch):
+    from ini_to_prefab import publication
+
+    pub, _ = transaction(tmp_path)
+    pub._record('publishing', [])
+    replace = os.replace
+    locked = {pub.journal, pub.index}
+
+    def temporarily_locked(source, target):
+        if target in locked:
+            locked.remove(target)
+            assert read_json(target)['status'] == 'publishing'
+            error = PermissionError('journal open on shared drive')
+            error.winerror = 5
+            raise error
+        replace(source, target)
+
+    monkeypatch.setattr(publication.os, 'replace', temporarily_locked)
+    pub._record('committed', [])
+    assert not locked
+    assert all(read_json(p)['status'] == 'committed' for p in (pub.journal, pub.index))
+
+
 def test_publication_detects_changes_before_writing(tmp_path):
     pub, dest=transaction(tmp_path)
     source=tmp_path/'input'; source.write_bytes(b'new')
@@ -313,9 +336,11 @@ def test_publication_accepts_creator_metadata_created_during_prefab_import(tmp_p
 
     monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
     monkeypatch.setattr(pipeline, '_convert_package', fake_package)
-    ini = tmp_path / 'Screen.ini'; ini.write_bytes(b'[Screen]')
+    ini = tmp_path / 'client/ui/Config/Default/MessageBox/Screen.ini'
+    ini.parent.mkdir(parents=True)
+    ini.write_bytes(b'[Screen]')
     assets = tmp_path / 'project/assets'
-    prefab = assets / 'Prefab/Screen.prefab'
+    prefab = assets / 'Prefab/MessageBox/Screen.prefab'
     meta = prefab.with_suffix('.prefab.meta')
     imported = {'uuid': str(uuid.uuid4()), 'importer': 'prefab'}
     replace = Publication._replace
@@ -326,10 +351,109 @@ def test_publication_accepts_creator_metadata_created_during_prefab_import(tmp_p
             write_json(meta, imported)
 
     monkeypatch.setattr(Publication, '_replace', staticmethod(import_after_replacement))
-    result = pipeline.automatic_convert(ini, prefab_root=prefab.parent, atlas_output_root=assets / 'UIAtlas',
+    result = pipeline.automatic_convert(ini, prefab_root=assets / 'Prefab', atlas_output_root=assets / 'UIAtlas',
                                         generate_prefab_meta=False)
     assert result.ok, result.report
     assert read_json(meta) == imported
+
+
+def test_mirror_prefab_migrates_report_owned_flat_file_and_rejects_conflicts(tmp_path, monkeypatch):
+    from ini_to_prefab import pipeline
+    from ini_to_prefab.prefab_output import PrefabPaths, repair_paths
+
+    project = tmp_path / 'tool'
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', project)
+    monkeypatch.setattr(pipeline, '_convert_package', fake_package)
+    ini = tmp_path / 'client/UI/Config/Default/A/B/Screen.ini'
+    ini.parent.mkdir(parents=True)
+    ini.touch()
+    root = tmp_path / 'project/assets/Prefab/Custom'
+    options = dict(prefab_root=root, atlas_output_root=root.parent.parent / 'UIAtlas')
+    with monkeypatch.context() as legacy:
+        legacy.setattr(PrefabPaths, 'from_source', PrefabPaths.in_directory)
+        first = pipeline.automatic_convert(ini, **options)
+    assert first.ok, first.report.get('error')
+    old = first.prefab_path
+    old_uuid = read_json(old.with_suffix('.prefab.meta'))['uuid']
+    paths = PrefabPaths.in_directory(ini, root)
+    paths.state_path(project / 'state/publications').unlink()
+    assert repair_paths(ini, root, project) == [old]
+
+    new = root / 'A/B/Screen.prefab'
+    new.parent.mkdir(parents=True)
+    meta = new.with_suffix('.prefab.meta')
+    write_json(meta, {'uuid': 'occupied'})
+    blocked = pipeline.automatic_convert(ini, **options)
+    assert not blocked.ok and str(new) in blocked.report['error']
+    assert old.is_file() and read_json(meta)['uuid'] == 'occupied'
+    meta.unlink()
+    report = read_json(first.report_path)
+    first.report_path.unlink()
+    unknown = pipeline.automatic_convert(ini, **options)
+    assert not unknown.ok and str(old) in unknown.report['error']
+    assert old.is_file() and not new.exists()
+    write_json(first.report_path, report)
+    migrated = pipeline.automatic_convert(ini, **options)
+    assert migrated.ok, migrated.report.get('error')
+    assert migrated.prefab_path == new and read_json(meta)['uuid'] == old_uuid
+    assert not old.exists() and not old.with_suffix('.prefab.meta').exists()
+
+
+def test_overlapping_flat_and_widget_paths_respect_the_recorded_owner(tmp_path):
+    from ini_to_prefab.prefab_output import PrefabPaths, prepare_prefab_publication, repair_paths
+
+    client = tmp_path / 'client'
+    default = client / 'ui/Config/Default'
+    outer = default / 'Screen.ini'
+    inner = default / 'Screen/Screen.ini'
+    root = tmp_path / 'project/assets/Prefab'
+    outer_paths = PrefabPaths.from_source(outer, root)
+    inner_paths = PrefabPaths.from_source(inner, root)
+    shared = inner_paths.flat
+    assert outer_paths.grouped == shared
+    shared.parent.mkdir(parents=True)
+    shared.touch()
+    project = tmp_path / 'tool'
+    journal = project / 'state/publications'
+    write_json(inner_paths.state_path(journal), {'source': str(inner), 'grouped': False, 'names': []})
+    assert repair_paths(inner, root, project) == [shared]
+    assert repair_paths(outer, root, project) == []
+    publication = Publication(tmp_path / 'scratch', journal, [shared])
+    with pytest.raises(ValueError, match='属于另一个源界面'):
+        prepare_prefab_publication(publication, outer, client, outer_paths, outer_paths,
+                                   {'templates': [{}]}, False, project / 'reports')
+    assert shared.is_file()
+
+
+def test_existing_mirrored_prefab_with_empty_legacy_location_updates_in_place(tmp_path, monkeypatch):
+    from ini_to_prefab import pipeline
+    from ini_to_prefab.prefab_output import PrefabPaths
+    from test_report_cli import client_fixture
+
+    project = tmp_path / 'tool'
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', project)
+    _, source = client_fixture(tmp_path)
+    ini = source.parent / 'MessageBox/Screen.ini'
+    ini.parent.mkdir()
+    source.rename(ini)
+    root = tmp_path / 'project/assets/Prefab'
+    options = dict(prefab_root=root, atlas_output_root=root.parent / 'UIAtlas')
+    first = pipeline.automatic_convert(ini, **options)
+    assert first.ok, first.report.get('error')
+    legacy = PrefabPaths.in_directory(ini, root)
+    old_state = legacy.state_path(project / 'state/publications')
+    write_json(old_state, {'source': str(ini), 'grouped': False, 'names': []})
+    # Two actual assets are ambiguous. Two records with one actual asset are not.
+    legacy.flat.touch()
+    conflict = pipeline.automatic_convert(ini, **options)
+    assert not conflict.ok and str(legacy.flat) in conflict.report['error'] and old_state.is_file()
+    legacy.flat.unlink()
+    meta = first.prefab_path.with_suffix('.prefab.meta')
+    identity = meta.read_bytes()
+    again = pipeline.automatic_convert(ini, generate_prefab_meta=False, **options)
+    assert again.ok, again.report.get('error')
+    assert first.prefab_path == again.prefab_path == root / 'MessageBox/Screen.prefab'
+    assert meta.read_bytes() == identity and not old_state.exists()
 
 
 @pytest.mark.parametrize('publish', [False, True])

@@ -44,7 +44,7 @@ class App(tk.Tk):
     def _build(self) -> None:
         root = ttk.Frame(self, padding=12)
         root.pack(fill='both', expand=True)
-        fields = [('源 INI', self.ini, 'file'), ('Prefab 输出目录', self.output, 'dir'),
+        fields = [('源 INI', self.ini, 'file'), ('Prefab 输出根目录', self.output, 'dir'),
                   ('图集输出目录', self.atlas, 'dir'),
                   ('动态模板检测结果（可选）', self.dependency_report, 'json')]
         for row, (label, var, kind) in enumerate(fields):
@@ -98,7 +98,7 @@ class App(tk.Tk):
         ini = Path(self.ini.get().strip())
         self._save_settings()
         if not self.output.get().strip() or not self.atlas.get().strip():
-            messagebox.showerror('缺少输出目录', '请填写 Prefab 和图集输出目录。')
+            messagebox.showerror('缺少输出目录', '请填写 Prefab 输出根目录和图集输出目录。')
             return
         kwargs = dict(prefab_root=Path(self.output.get().strip()),
                       atlas_output_root=Path(self.atlas.get().strip()),
@@ -132,31 +132,32 @@ class App(tk.Tk):
         if self.running:
             return
         if not self.ini.get().strip() or not self.output.get().strip():
-            messagebox.showerror('缺少路径', '请选择源 INI 并填写 Prefab 输出目录。')
+            messagebox.showerror('缺少路径', '请选择源 INI 并填写 Prefab 输出根目录。')
             return
         ini = Path(self.ini.get().strip())
         output = Path(self.output.get().strip())
-        prefab = output / (ini.stem + '.prefab')
-        nested = output / ini.stem / prefab.name
-        if nested.is_file():
-            if prefab.is_file():
-                candidates = {path.resolve(): path for path in (prefab, nested)}
-                source, previous = self.last_conversion or (None, None)
-                if source == ini.resolve() and previous in candidates:
-                    prefab = candidates[previous]
-                else:
-                    selected = filedialog.askopenfilename(parent=self, title='选择要检查的 Prefab',
-                                                          initialdir=str(output), initialfile=prefab.name,
-                                                          filetypes=[('Prefab', '*.prefab')])
-                    if not selected:
-                        return
-                    choice = candidates.get(Path(selected).resolve())
-                    if choice is None:
-                        messagebox.showerror('所选 Prefab 不匹配', f'请选择当前 INI 对应的文件。\n\n{prefab}\n{nested}')
-                        return
-                    prefab = choice
+        from ini_to_prefab.prefab_output import PrefabPaths, repair_paths
+        from ini_to_prefab.toolkit import PROJECT_ROOT
+        try:
+            candidates = [path.resolve() for path in repair_paths(ini, output, PROJECT_ROOT)]
+        except (OSError, ValueError, KeyError) as exc:
+            messagebox.showerror('定位 Prefab 失败', str(exc))
+            return
+        prefab = candidates[0] if candidates else PrefabPaths.from_source(ini, output).flat
+        if len(candidates) > 1:
+            source, previous = self.last_conversion or (None, None)
+            if source == ini.resolve() and previous in candidates:
+                prefab = previous
             else:
-                prefab = nested
+                selected = filedialog.askopenfilename(parent=self, title='选择要检查的 Prefab',
+                                                      initialdir=str(prefab.parent), initialfile=prefab.name,
+                                                      filetypes=[('Prefab', '*.prefab')])
+                if not selected:
+                    return
+                prefab = Path(selected).resolve()
+                if prefab not in candidates:
+                    messagebox.showerror('所选 Prefab 不匹配', '请选择当前 INI 对应的文件。\n' + '\n'.join(map(str, candidates)))
+                    return
         self._save_settings()
         self.running = True
         self.run_button.configure(state='disabled')
@@ -166,6 +167,8 @@ class App(tk.Tk):
 
         def worker():
             try:
+                if not candidates:
+                    raise FileNotFoundError(f'未找到属于当前 INI 的 Prefab：{prefab}')
                 from ini_to_prefab.reference_repair import repair_references
                 result = repair_references(prefab, progress=lambda message: self.events.put(('log', message)))
                 self.events.put(('repair-result', result))

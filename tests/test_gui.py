@@ -95,10 +95,10 @@ from ini_to_prefab.gui import App
 workspace, count, expected = sys.argv[1:]
 base = Path(workspace)
 widget_count = int(count)
-ini = base / 'LoginPassword.ini'
+ini = base / 'client/ui/Config/Default/Login/Security/LoginPassword.ini'
 manifest = base / 'conversion-manifest.json'
-flat = base / 'Prefab/LoginPassword.prefab'
-nested = base / 'Prefab/LoginPassword/LoginPassword.prefab'
+flat = base / 'Prefab/Login/Security/LoginPassword.prefab'
+nested = flat.parent / 'LoginPassword/LoginPassword.prefab'
 prefab = nested if widget_count else flat
 report = base / 'reports/result.json'
 
@@ -228,8 +228,8 @@ import ini_to_prefab.reference_repair as repair
 
 base = Path(sys.argv[1])
 layout = sys.argv[2]
-flat = base / 'Prefab/Selected.prefab'
-nested = base / 'Prefab/Selected/Selected.prefab'
+flat = base / 'Prefab/MessageBox/Selected.prefab'
+nested = flat.parent / 'Selected/Selected.prefab'
 if layout in ('flat', 'choose'):
     flat.parent.mkdir(parents=True)
     flat.touch()
@@ -252,8 +252,8 @@ filedialog.askopenfilename = choose_file
 repair.repair_references = fake
 app = App(settings_file=base / 'settings.json')
 app.withdraw()
-app.ini.set(str(base / 'Selected.ini'))
-app.output.set(str(flat.parent))
+app.ini.set(str(base / 'ui/Config/Default/MessageBox/Selected.ini'))
+app.output.set(str(base / 'Prefab'))
 if layout != 'nested':
     app.dependency_report.set(str(base / 'missing-manifest.json'))
 app._repair()

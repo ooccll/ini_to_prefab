@@ -21,10 +21,10 @@
 
 ## 与 INI 转 Prefab 配合
 
-扫描结果自动增加 `conversion-manifest.json`。在转换界面的「动态模板检测结果（可选）」中选择这份清单或完整的 `scan.json`。有可导出的 Widget 时，一键转换将主预制和 Widget 放在 INI 同名子目录中。没有可导出的 Widget 时，主预制直接放在所选 Prefab 输出目录，完成日志显示「本次未生成动态 Widget」。
+扫描结果自动增加 `conversion-manifest.json`。在转换界面的「动态模板检测结果（可选）」中选择这份清单或完整的 `scan.json`。一键转换先在 Prefab 输出根目录下还原源 INI 相对 `ui/Config/Default` 的目录。有可导出的 Widget 时，主预制和 Widget 一起放在其下的 INI 同名子目录。没有可导出的 Widget 时，主预制直接放在映射后的目录，完成日志显示「本次未生成动态 Widget」。
 
 ```text
-<Prefab 输出目录>/ActionBarBind/
+<Prefab 输出根目录>/ActionBarBind/
   ActionBarBind.prefab
   WidgetCheckBox_Kungfu1.prefab
   WidgetCheckBox_State1.prefab
@@ -35,7 +35,7 @@
 
 以「源 INI + 模板分节」去重，多个调用和实例名共用同一个 Widget。发布时根据分节确定文件名。遇到同目录重名时在名称中加入源 INI 名，仍重名时追加序号。重复发布会沿用已分配的文件名。明确位于已引用子树中的嵌套模板也会继续导出。检测到的模板目标已知、但宿主仍未知时，可以导出模板资源，挂载疑问保留在清单和转换报告中。目录模式同名 Lua 作为界面候选关联。
 
-在支持 **Node Load Prefab (EditorOnly)** 的 DX 工程中，转换器把生成的 Widget 路径填入实际加载它的节点。Inspector 的「预制路径」相对最终工程的 `assets` 目录。例如 `ArenaVotingPanel` 的 `WndContainer_TeamList` 调用 `AppendContentFromIni` 加载 `WndContainer_Team`，使用默认输出目录时标注为 `Prefab/ArenaVotingPanel/WidgetWndContainer_Team.prefab`。DX 游戏导出器会剔除该编辑器组件，动态创建实例仍由界面的运行时逻辑负责。
+在支持 **Node Load Prefab (EditorOnly)** 的 DX 工程中，转换器把生成的 Widget 路径填入实际加载它的节点。Inspector 的「预制路径」相对最终工程的 `assets` 目录。例如，`Default/ArenaVotingPanel.ini` 中的 `WndContainer_TeamList` 调用 `AppendContentFromIni` 加载 `WndContainer_Team`，使用默认输出目录时标注为 `Prefab/ArenaVotingPanel/WidgetWndContainer_Team.prefab`。DX 游戏导出器会剔除该编辑器组件，动态创建实例仍由界面的运行时逻辑负责。
 
 同一节点重复加载同一 Widget 时填写一次。组件只能保存一条路径，同一宿主有多个模板或仍有未解析的目标时，在报告中保留候选和调用证据。单独的 `CreateItemData` 仅建立模板缓存，实际挂载看 `AppendItemFromData` 等加载调用。可在 `visualBindings.<节点>.nodeLoadPrefab` 核对标注结果。
 

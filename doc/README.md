@@ -14,7 +14,7 @@ DX 的 Button Target Drag 窗口热区、Follow Global UI Alpha 图片通用透�
 
 双击 `start_gui.cmd`，运行 `python -m ini_to_prefab`，或直接运行完整项目中的 `ini_to_prefab/gui.py` 打开图形界面。选择 INI 后点击“一键转换”。
 
-“生成meta”每次打开界面时默认不勾选。未勾选时，Prefab 只输出 `.prefab` 文件，已有的 `.prefab.meta` 留在原处，缺少的可由 Cocos Creator 导入时生成。勾选后工具会生成缺少的 `.prefab.meta`，已有的则沿用原 UUID。图集和图片资源的元数据仍随各自资源处理。
+“生成meta”每次打开界面时默认不勾选。未勾选时，Prefab 只输出 `.prefab` 文件，已有的 `.prefab.meta` 随预制保留，缺少的可由 Cocos Creator 导入时生成。勾选后工具会生成缺少的 `.prefab.meta`，已有的则沿用原 UUID。图集和图片资源的元数据仍随各自资源处理。
 
 一键转换更新同名主预制或已发布的动态 Widget 时，会自动合并旧文件各节点的 `cc.LuaBind`。脚本路径、进入回调开关、变量、常量、变量表、动画节点和淡入淡出片段都会保留。根节点直接对应，其他节点依次按稳定 fileId、相对根的唯一路径、两边都唯一的节点名匹配。被绑定的节点会在自动精简时保留。若节点缺失、同名有歧义或绑定所需的组件、资源缺失，本次发布停止，旧文件保留。结果报告的 `luaBindMerge` 记录合并数量和脚本路径，各 Widget 在自己的报告条目中记录。
 
@@ -33,9 +33,13 @@ DX 的 Button Target Drag 窗口热区、Follow Global UI Alpha 图片通用透�
 
 字号、FontScale、字间距、颜色、描边、阴影和文本保持源方案。字体替换可能改变文字宽度，布局刷新检查记录测得的几何变化。校验包暂存选定的字体及 `.meta` 用于布局刷新和引用检查，同一字体只暂存一次。正式 Prefab 引用目标工程原有字体的 UUID。`visual-assets.json` 的 `fontPolicy=existing-or-fzht`、`fonts`、`fallbackFont`、`fontStyles` 记录绑定结果，最终报告的 `fontMappings` 和 `fallbackFont` 记录复用或回退原因。`font_fallback_to_fzht` 是非阻断告警。
 
-Prefab 写到 `<Prefab 输出目录>/<界面名>.prefab`。图集和独立图片都保留源文件相对 `ui/Image` 的目录。选择 `UIAtlas/Event` 时，UITex 图集写到 `UIAtlas/Event`，独立图片写到 `Texture/Event`。选择旧工程 `assets/UIAtlas2` 的子目录时，仍沿用旧工程的资源布局。正式图集输出还须由目标工程 `Tools/SpriteNameToFile/SpriteNameToFile.ini` 的原扫描目录覆盖，以生成目标游戏索引。GUI 路径保存在工具根目录的 `gui-settings.json`，下次启动自动恢复。配置损坏时使用默认值。
+“Prefab 输出根目录”选择一次即可。工具自动创建源 INI 在 `ui/Config/Default` 下的相对目录。例如，`Default/MessageBox/MessageBox_Task.ini` 发布到 `assets/Prefab/MessageBox/MessageBox_Task.prefab`，`Default/Screen.ini` 发布到 `assets/Prefab/Screen.prefab`。选择自定义根目录时，相对目录追加在所选根目录下。
 
-**动态模板 Widget。** 节点依赖工具支持检测整个目录或单个 INI，结果自动包含 `conversion-manifest.json`。在转换界面选择「动态模板检测结果」后，有可导出的 `Widget<分节名>.prefab` 时，主预制和 Widget 一起放入 `<Prefab 输出目录>/<INI文件名>/`。没有可导出的 Widget 时，主预制直接放在 `<Prefab 输出目录>/`。文件名冲突时在 Widget 名称中加入源 INI 名，映射及调用证据见转换报告目录的 `widgets.json`。多个调用共用同一个模板预制。Widget 只包含目标分节子树，图片字体与主预制一起准备及发布。AI 建议默认不采用，需勾选已自行复核。源快照变化或任何 Widget 校验失败会停止整包发布。这里只导出可实例化资源，Lua 动态加载逻辑仍需移植。完整操作及边界见 [节点依赖采集工具](ui-dependency-tool.md)。
+更新旧版产物时，工具依据发布记录确认源 INI，随主预制迁移已有的 META，并保留 UUID 和 LuaBind。原先发布的 Widget 按已登记的名称迁移。当前清单中的 Widget 重新生成并合并原绑定。遇到来源不明的旧预制或迁移目标被占用时，日志会列出冲突路径。
+
+图集和独立图片都保留源文件相对 `ui/Image` 的目录。选择 `UIAtlas/Event` 时，UITex 图集写到 `UIAtlas/Event`，独立图片写到 `Texture/Event`。选择旧工程 `assets/UIAtlas2` 的子目录时，仍沿用旧工程的资源布局。正式图集输出还须由目标工程 `Tools/SpriteNameToFile/SpriteNameToFile.ini` 的原扫描目录覆盖，以生成目标游戏索引。GUI 路径保存在工具根目录的 `gui-settings.json`，下次启动自动恢复。配置损坏时使用默认值。
+
+**动态模板 Widget。** 节点依赖工具支持检测整个目录或单个 INI，结果自动包含 `conversion-manifest.json`。在转换界面选择「动态模板检测结果」后，有可导出的 `Widget<分节名>.prefab` 时，主预制和 Widget 一起放入 `<Prefab 输出根目录>/<Default 下的相对目录>/<INI 文件名（不含扩展名）>/`。清单中没有可导出的 Widget 时，主预制直接放在映射后的目录。文件名冲突时在 Widget 名称中加入源 INI 名，映射及调用证据见转换报告目录的 `widgets.json`。多个调用共用同一个模板预制。Widget 只包含目标分节子树，图片字体与主预制一起准备及发布。AI 建议默认不采用，需勾选已自行复核。源快照变化或任何 Widget 校验失败会停止整包发布。这里只导出可实例化资源，Lua 动态加载逻辑仍需移植。完整操作及边界见 [节点依赖采集工具](ui-dependency-tool.md)。
 
 命令行使用同样的最终目录模式：
 

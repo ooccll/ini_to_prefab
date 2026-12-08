@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 import copy
-import hashlib
 import json
 from pathlib import Path
 import re
 import shutil
+import uuid
 
 from .audit import graph_facts
 from .core import ConversionOptions, create_migration_plan
@@ -65,28 +65,6 @@ def assign_widget_names(templates, ini, client, names, occupied):
             index += 1
         names[identity] = row['prefab_name'] = name
         used.add(name.casefold())
-
-
-def prepare_widget_bundle(publication, prefab, ini, client):
-    """Use the grouped path as the stable ownership key for either output layout."""
-    key = hashlib.sha256(str(prefab.resolve()).casefold().encode()).hexdigest()
-    state = publication.journal_root / 'widget-bundles' / (key + '.json')
-    legacy = prefab.with_suffix('.widgets.json')
-    names = {}
-    previous = None
-    if publication.watch(state):
-        record = read_json(state)
-        owned = Path(record['source']) == ini
-        names = {(source, node): name for source, node, name in record['names']}
-        previous = prefab if record.get('grouped', True) else prefab.parent.parent / prefab.name
-    elif client is not None and publication.watch(legacy):
-        owned = read_json(legacy).get('sourceIni') == ini.relative_to(client).as_posix()
-        previous = prefab
-    else:
-        owned = True
-    if not owned:
-        raise ValueError('INI 同名输出目录已属于另一个源界面，请选择不同的 Prefab 输出目录')
-    return state, names, previous
 
 
 def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, names=None, occupied=(), assign_names=True):
@@ -261,7 +239,7 @@ def subtree_audit(audit, root):
 
 
 def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, namespace, store,
-                    generate_meta, existing_dir=None, publication=None, progress=None, atlas_root=None):
+                    generate_meta, host_ini=None, existing_dir=None, publication=None, progress=None, atlas_root=None):
     prefab = prefab_dir / (row['prefab_name'] + '.prefab')
     existing = existing_dir / prefab.name if existing_dir else None
     options = ConversionOptions(Path(audit['input']), prefab_dir, client, atlas_root=atlas_root, visual_assets=visual,
@@ -282,6 +260,10 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
         plan['graphPlan'].pop('assetUuid', None)
     elif meta and meta.is_file():
         plan['graphPlan']['assetUuid'] = read_json(meta)['uuid']
+    elif host_ini is not None and host_ini != row['source_path']:
+        # Each host publishes a separate copy of an external template into its bundle.
+        template_uuid = uuid.UUID(plan['graphPlan']['assetUuid'])
+        plan['graphPlan']['assetUuid'] = str(uuid.uuid5(template_uuid, host_ini.relative_to(client).as_posix().casefold()))
     report_dir.mkdir(parents=True, exist_ok=True)
     write_report(report_dir / 'plan.json', plan, store=store)
     execute_plan(plan, prefab, report_dir / 'generation.json', dry_run=True, report_store=store)

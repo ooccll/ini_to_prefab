@@ -39,7 +39,7 @@ def main() -> int:
     auto = commands.add_parser('auto', help='One-click audit, resources, simplification, generation and validation')
     auto.add_argument('--ini', required=True, type=Path)
     auto.add_argument('--out-root', type=Path, help='Legacy package mode: new directory, incompatible with final output options')
-    auto.add_argument('--prefab-root', type=Path, help=f'Final Creator Prefab directory (default: {DEFAULT_PREFAB_ROOT.as_posix()})')
+    auto.add_argument('--prefab-root', type=Path, help=f'Prefab 输出根目录，保留源 INI 在 ui/Config/Default 下的目录（默认 {DEFAULT_PREFAB_ROOT.as_posix()}）')
     auto.add_argument('--atlas-output-root', type=Path, help=f'Final atlas directory (default: {DEFAULT_ATLAS_ROOT.as_posix()})')
     auto.add_argument('--client-root', type=Path, help='Inferred from INI path when omitted')
     auto.add_argument('--atlas-root', type=Path)

@@ -264,9 +264,11 @@ def test_widget_final_publication_is_grouped_and_preserves_meta(interface, tmp_p
     save_report(other_report, other_scan)
     other_manifest = other_scan / manifest.name
     assert load_manifest(other_manifest, other, client)['templates']
-    conflict = automatic_convert(other, **(kwargs | {'dependency_report': other_manifest}))
-    assert not conflict.ok
-    assert 'INI 同名输出目录已属于另一个源界面' in conflict.report['error']
+    second = automatic_convert(other, **(kwargs | {'dependency_report': other_manifest}))
+    assert second.ok, second.report.get('error')
+    assert second.prefab_path == assets / 'Prefab/other/Screen/Screen.prefab'
+    assert all(Path(w['prefab']).parent == second.prefab_path.parent for w in second.report['widgets'])
+    assert all(path.with_suffix('.prefab.meta').read_bytes() == value for path, value in metas.items())
 
 
 def test_same_source_relocates_main_and_preserves_legacy_meta_when_layout_changes(interface, tmp_path, monkeypatch):
@@ -345,6 +347,75 @@ def test_widget_final_validation_failure_rolls_back_entire_bundle(interface, tmp
     result = automatic_convert(ini, **kwargs)
     assert not result.ok and 'injected' in result.report['error']
     assert all(path.read_bytes() == payload for path, payload in before.items())
+
+
+@pytest.mark.parametrize('has_state', [True, False], ids=['bundle-record', 'historical-report'])
+def test_nested_ini_migrates_legacy_bundle_with_bindings_and_uuid(interface, tmp_path, tmp_path_factory, monkeypatch, has_state):
+    from ini_to_prefab import pipeline
+    from ini_to_prefab.prefab_output import PrefabPaths, repair_paths
+
+    original, client, manifest = interface
+    ini = original.parent / 'MessageBox/Tasks/Screen.ini'
+    ini.parent.mkdir(parents=True)
+    ini.write_bytes(original.read_bytes())
+    ini.with_suffix('.lua').write_text(original.with_suffix('.lua').read_text('gbk').replace(
+        'Default/Screen.ini', 'Default/MessageBox/Tasks/Screen.ini'), encoding='gbk')
+    scanned, _ = scan(ini)
+    save_report(scanned, manifest.parent)
+    project = tmp_path_factory.mktemp('publisher')
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', project)
+    assets = tmp_path / 'project/assets'
+    root = assets / 'Prefab'
+    kwargs = dict(prefab_root=root, atlas_output_root=assets / 'UIAtlas', dependency_report=manifest)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(PrefabPaths, 'from_source', PrefabPaths.in_directory)
+        first = automatic_convert(ini, **kwargs)
+    assert first.ok, first.report.get('error')
+    old = first.prefab_path
+    assert old == root / 'Screen/Screen.prefab'
+    if not has_state:
+        PrefabPaths.in_directory(ini, root).state_path(project / 'state/publications').unlink()
+    assert repair_paths(ini, root, project) == [old]
+    widget, retained = [Path(w['prefab']) for w in first.report['widgets']]
+    # Report-only releases can identify the main file by its published digest.
+    for path in ((old, widget) if has_state else (widget,)):
+        call_json('prefab_tool', 'add-component', path, '--node', path.stem, '--type', 'cc.LuaBind',
+                  '--allow-unknown', '--force', '--set', 'scriptPath=Lua/Retain.lua')
+    old_files = [old, widget, retained]
+    metadata = {p.name: p.with_suffix('.prefab.meta').read_bytes() for p in old_files}
+    manifest_data = json.loads(manifest.read_text('utf-8'))
+    entry = manifest_data['interfaces'][ini.relative_to(client).as_posix()]
+    entry['templates'] = [r for r in entry['templates'] if 'Widget' + r['node'] == widget.stem]
+    manifest.write_text(json.dumps(manifest_data), encoding='utf-8')
+    destination = root / 'MessageBox/Tasks/Screen/Screen.prefab'
+
+    def fail_validation(tool, command, path, *args, **options):
+        if tool == 'prefab_tool' and command == 'validate' and path == destination:
+            return {'errors': 1}
+        return call_json(tool, command, path, *args, **options)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(pipeline, 'call_json', fail_validation)
+        failed = automatic_convert(ini, generate_prefab_meta=False, **kwargs)
+    assert not failed.ok and 'Final prefab validation failed' in failed.report['error']
+    assert all(p.is_file() and p.with_suffix('.prefab.meta').read_bytes() == metadata[p.name] for p in old_files)
+    assert repair_paths(ini, root, project) == [old]
+    assert not destination.exists()
+
+    migrated = automatic_convert(ini, generate_prefab_meta=False, **kwargs)
+    assert migrated.ok, migrated.report.get('error')
+    assert migrated.prefab_path == destination
+    if has_state:
+        assert migrated.report['luaBindMerge']['bindings'][0]['scriptPath'] == 'Lua/Retain.lua'
+    active, = migrated.report['widgets']
+    assert active['luaBindMerge']['bindings'][0]['scriptPath'] == 'Lua/Retain.lua'
+    assert repair_paths(ini, root, project) == [destination]
+    for path in old_files:
+        assert not path.exists() and not path.with_suffix('.prefab.meta').exists()
+        new = destination.with_name(path.name)
+        assert new.is_file() and new.with_suffix('.prefab.meta').read_bytes() == metadata[path.name]
+    again = automatic_convert(ini, generate_prefab_meta=False, **kwargs)
+    assert again.ok, again.report.get('error')
 
 
 def test_widget_reference_repair_finds_shared_bundle_identity_report(tmp_path, monkeypatch):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 import uuid
 from contextlib import ExitStack
 from pathlib import Path
@@ -110,7 +111,16 @@ class Publication:
             # Recovery must see a complete revision even if killed while recording a replacement.
             pending = path.with_suffix('.pending')
             write_json(pending, record)
-            os.replace(pending, path)
+            # Windows readers can briefly deny replacement of a journal on a shared drive.
+            # Keep the complete pending revision until the atomic rename succeeds.
+            for attempt in range(6):
+                try:
+                    os.replace(pending, path)
+                    break
+                except PermissionError as exc:
+                    if getattr(exc, 'winerror', None) not in {5, 32, 33} or attempt == 5:
+                        raise
+                    time.sleep(0.025 * 2 ** attempt)
 
     @staticmethod
     def _replace(source: Path, target: Path):
