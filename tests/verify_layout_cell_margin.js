@@ -232,4 +232,24 @@ cells[1].setActive(true);
 cells[1].setContentSize(35, 40);
 verifyEqualRow([[-12.5, 35, 25, 20], [12.5, 25, 25, 40]]);
 
-console.log('DX Creator Flex: margins, centering, wrapping, equal shares, cross-axis Widgets and visibility passed');
+// The two FiltersCommon checkboxes occupy 134 x 32 each, including margins.
+const filter = new SceneNode('FilterItems', 268, 24, root);
+const checks = [new SceneNode('Check', 130, 24, filter), new SceneNode('Radio', 130, 24, filter)];
+for (const child of checks) child.addComponent(CellMargin, {marginRight: 4, marginBottom: 8});
+const auto = filter.addComponent(Layout, {
+    type: Layout.Type.GRID, resizeMode: Layout.ResizeMode.CONTAINER,
+    startAxis: Layout.AxisDirection.HORIZONTAL, verticalDirection: Layout.VerticalDirection.CENTER,
+});
+function verifyFilter(width, height, positions) {
+    filter.setContentSize(width, filter.height);
+    auto.updateLayout();
+    assert.deepEqual([filter.width, filter.height], [width, height]);
+    assert.deepEqual(checks.filter(cell => cell.activeInHierarchy).map(cell => [cell.x, cell.y]), positions);
+}
+verifyFilter(268, 32, [[0, 0], [134, 0]]);
+verifyFilter(267, 64, [[0, 0], [0, -32]]);
+checks[1].setActive(false);
+verifyFilter(267, 32, [[0, 0]]);
+checks[1].setActive(true);
+verifyFilter(267, 64, [[0, 0], [0, -32]]);
+console.log('DX Creator Flex layout checks passed');

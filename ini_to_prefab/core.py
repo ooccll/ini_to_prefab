@@ -1743,6 +1743,8 @@ class PrefabBuilder:
         self._apply_page_defaults()
         from .transforms import apply_pivots, apply_sfx_scales
         apply_pivots(self)
+        from .flex_layout import pin_auto_length_origins
+        pin_auto_length_origins(self)
         apply_sfx_scales(self)
         from .animations import add_animations
         add_animations(self)

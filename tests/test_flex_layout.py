@@ -108,13 +108,25 @@ def arranged_flex(*, container_type, justify, wrap, bounds, vertical=False, capa
     report = {'warnings': []}
     builder = PrefabBuilder('Root', sections, report, None, scroll_specs=scroll_specs,
                             layout_facts={'nodes': facts, 'snapshots': [{}], 'clipOwners': []},
-                            visual_assets={'hdCapabilities': {'layoutArrangement': capable,
+                            visual_assets={'hdCapabilities': {'layoutArrangement': capable, 'layoutAutoLength': capable,
                                                               'layoutCellMargin': margin_capable}})
     objects = builder.build()
     option_node = objects[builder.node_ids['Options']]
     layouts = [objects[ref['__id__']] for ref in option_node['_components']
                if objects[ref['__id__']]['__type__'] == 'cc.Layout']
     return layouts, report['warnings'], builder.visual_bindings.get('Options', {})
+
+
+@pytest.mark.parametrize('kind', ['WndFlexContainer', 'FlexHandle'])
+def test_auto_length_wrap_measures_container_height(kind):
+    boxes = [(0, 0, 100, 29), (2, 0, 48, 12), (52, 0, 48, 8), (2, 15, 48, 11)]
+    layouts, _, bindings = arranged_flex(container_type=kind, justify=0, wrap=None, bounds=boxes,
+        container_fields={'AutoLength': '1', 'FlexPaddingBottom': '-8'}, margin_capable=True,
+        child_fields={f'Item{i}': {'FlexMarginLeft': '2', 'FlexMarginBottom': '3'} for i in (1, 2, 3)})
+    layout, = layouts
+    assert (layout['_N$layoutType'], layout['_N$startAxis'], layout['_resize']) == (3, 0, 1)
+    assert layout['_N$paddingBottom'] == 0
+    assert bindings['layoutArrangement']['maxInitialOffset'] == 0
 
 
 @pytest.mark.parametrize(('container_type', 'justify', 'wrap', 'vertical', 'bounds', 'expected', 'delta'), [

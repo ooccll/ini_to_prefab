@@ -273,6 +273,11 @@ class HdCreator:
                                            'this._properties.innerContainerInfo = innerContainerInfo'),
                 schema: ('spacingModeX:int = 0;', 'spacingModeY:int = 0;'),
             }),
+            'layoutAutoLength': self.supports({
+                components / 'CCLayout.js': ('this._doDistributedLayout(withMargins)',
+                                             'parent[cross.dimension] = blockSize + cross.padding'),
+                parser / 'Layout.js': ('resizeMode: component._resize', 'startAxis: component._N$startAxis'),
+            }),
             'layoutCellMargin': self.supports({
                 components / 'index.js': ("require('./CCLayoutCellMargin')",),
                 components / 'CCLayoutCellMargin.js': ("name: 'cc.LayoutCellMargin'", 'marginLeft:', 'marginTop:',

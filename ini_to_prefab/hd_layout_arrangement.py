@@ -50,12 +50,13 @@ def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_
             raise ValueError(f'{child} 使用独立的锚点、变换或激活规则')
         if builder.source_active(child):
             active_children.append(child)
-    if not active_children:
+    autosize = options.get('resize') == 1
+    if not active_children and not autosize:
         return None
 
     bounds = _rect(owner)
     available = [bounds[dimension] - lo - hi for dimension, lo, hi in zip(dimensions, leading, trailing)]
-    if min(available) <= 0:
+    if available[0] <= 0 or (not autosize and available[1] <= 0):
         raise ValueError('需要有效的固定布局空间、内边距和间距')
     # Flex CHILDREN is admitted only for a linear list with no gaps or margins.
     equal_size = available[0] / len(active_children) if options.get('resize') == 2 else None
@@ -82,7 +83,8 @@ def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_
         length += (gaps[0] if members else 0) + outer
         thickness = max(thickness, cross)
         members.append((rect, before, main, outer))
-    lines.append((members, length, thickness))
+    if members:
+        lines.append((members, length, thickness))
 
     def distribute(index, occupied, count):
         free = available[index] - occupied
@@ -101,7 +103,13 @@ def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_
         return base + bounds[dimensions[index]] - trailing[index] - offset - size
 
     max_delta = 0.0
-    occupied = sum(line[2] for line in lines) + gaps[1] * (len(lines) - 1)
+    occupied = sum(line[2] for line in lines) + gaps[1] * max(0, len(lines) - 1)
+    if autosize:
+        if abs(available[1] - occupied) > PIXEL_ROUNDING_TOLERANCE:
+            raise ValueError(f'内容需要的容器尺寸 {occupied + leading[1] + trailing[1]:g} 与源矩形不同')
+        available[1] = occupied
+        if not lines:
+            return None
     cross_offset, cross_gap = distribute(1, occupied, len(lines)) if grid else (0, 0)
     for members, length, thickness in lines:
         offset, gap = distribute(0, length, len(members))

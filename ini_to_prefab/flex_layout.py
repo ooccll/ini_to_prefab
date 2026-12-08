@@ -1,4 +1,4 @@
-"""Match fixed Flex layouts to the target's existing Creator Layout component."""
+"""Match KGUI Flex layouts to the target's existing Creator Layout component."""
 import math
 import struct
 
@@ -158,10 +158,10 @@ def _equal_flex_children(builder, children, horizontal, wrap, margins):
     return True
 
 
-def _arranged_flex(builder, name, cfg, children, justify, cell_margins):
+def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_length=False):
     from .hd_layout_arrangement import measure_layout_offset
 
-    for field in ('Direction', 'AlignItems', 'AlignContent', 'AutoLength'):
+    for field in ('Direction', 'AlignItems', 'AlignContent'):
         if float(cfg.get(field, ROW_DEFAULTS[field])) != ROW_DEFAULTS[field]:
             raise ValueError(f'{field}={cfg[field]} 超出固定矩形、正向起点对齐的布局范围')
     direction = float(cfg.get('FlexDirection', ROW_DEFAULTS['FlexDirection']))
@@ -172,7 +172,7 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins):
         raise ValueError(f'Wrap={cfg["Wrap"]} 使用了反向换行')
     if cell_margins and not wrap:
         raise ValueError('带外边距的单行 Layout 在交叉轴只限制范围，当前仅映射换行 Grid')
-    if builder._layout_resize(cfg) or any(float(cfg.get(key, 0)) for key in SIZE_LIMITS):
+    if (not auto_length and builder._layout_resize(cfg)) or any(float(cfg.get(key, 0)) for key in SIZE_LIMITS):
         raise ValueError('需要没有 Flex 尺寸限制的固定容器')
     parent = builder.sections.get(cfg.get('._Parent'), {})
     while parent.get('._WndType') in FLEX_TYPES:
@@ -180,10 +180,24 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins):
             raise ValueError('外层 Flex 容器使用了不同的阅读方向')
         parent = builder.sections.get(parent.get('._Parent'), {})
 
-    padding = {'Padding' + edge: float(cfg.get('FlexPadding' + edge, 0)) for edge in EDGES}
+    padding = {'Padding' + edge: _source_float(cfg.get('FlexPadding' + edge, 0), 'FlexPadding' + edge)
+               for edge in EDGES}
+    if auto_length:
+        # Yoga resolves negative padding to zero (including FiltersCommon's bottom padding).
+        padding = {key: max(0, value) for key, value in padding.items()}
     if any(value < 0 or not math.isfinite(value) for value in padding.values()):
         raise ValueError('Layout 需要有限的非负内边距')
     horizontal = direction == 2
+    if auto_length:
+        if not horizontal or wrap != 1:
+            raise ValueError('当前自动高度映射需要横向正排并换行')
+        if justify not in (0, 1):
+            raise ValueError('自动长度暂不支持该主轴间距')
+        if cfg.get('StretchAnchorDst') or any(float(cfg.get(key, default)) != default for key, default in (
+                ('PivotX', .5), ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0))):
+            raise ValueError('自动长度与容器尺寸挂靠或变换需要分别核对')
+        if builder.sections.get(cfg.get('._Parent'), {}).get('._WndType') in FLEX_TYPES:
+            raise ValueError('嵌套 Flex 的尺寸由外层排版计算')
     equal_children = _equal_flex_children(builder, children, horizontal, wrap, cell_margins)
     fields = ('AspectRatio', *SIZE_LIMITS) if equal_children else ITEM_SIZE_FIELDS
     if cell_margins is None:
@@ -209,6 +223,10 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins):
         'spacing_mode_y': int(justify == 4 and not horizontal),
         'resize': 2 if equal_children else 0,
     }
+    if auto_length:
+        # The cross axis exactly encloses the bands, so CENTER has zero free space.
+        # This selects DX's band measurement even when no visible cell has margins.
+        options.update(resize=1, vertical_direction=2, spacing_x=0, spacing_y=0)
     max_delta = measure_layout_offset(builder, name, options, padding=padding, margins=cell_margins,
                                       pin_cross=not wrap)
     return {**padding, '_layoutOptions': options}, max_delta
@@ -251,9 +269,10 @@ def flex_row_grids(builder):
                 child_sizing[child] = {key: item[key] for key in (*ITEM_SIZE_FIELDS, 'Width', 'Height', 'AutoSize')
                                        if key in item}
         try:
+            auto_length = float(cfg.get('AutoLength', 0)) != 0
             parsed_margins = _cell_margins(source)
             if typ == 'WndFlexContainer' and name in builder.scroll_specs:
-                if parsed_margins:
+                if parsed_margins or auto_length:
                     raise ValueError('滚动组件使用独立的内容节点排列')
                 continue
             justify = float(cfg.get('JustifyContent', ROW_DEFAULTS['JustifyContent']))
@@ -267,7 +286,14 @@ def flex_row_grids(builder):
             if not supports_arrangement and typ == 'WndFlexContainer' and not cell_margins:
                 raise ValueError('目标工程缺少可导出的 DX 布局居中和平均分布能力')
             row_grid = justify == 0 and float(cfg.get('FlexDirection', 2)) == 2 and float(cfg.get('Wrap', 1)) == 1
-            if row_grid or not supports_arrangement:
+            if auto_length:
+                if not supports_arrangement or not capabilities.get('layoutAutoLength'):
+                    raise ValueError('目标工程缺少可导出的 Grid 自动长度排列')
+                grid, max_delta = _arranged_flex(builder, name, cfg, children, justify, cell_margins,
+                                                 auto_length=True)
+                if max_delta is not None and max_delta > PIXEL_ROUNDING_TOLERANCE:
+                    raise ValueError(f'源矩形与自动长度 Layout 重排结果相差 {max_delta:g} 像素')
+            elif row_grid or not supports_arrangement:
                 # Preserve the established row Grid path, including size-only Widgets on its cells.
                 if typ == 'WndFlexContainer' and parsed_margins and not supports_margins:
                     raise ValueError('目标工程缺少可导出的逐项四边外边距')
@@ -315,3 +341,19 @@ def flex_row_grids(builder):
             warning['reason'] += ' 固定高度下末项底边距不影响当前排列，在它后面追加子项时需要重新核对。'
         builder.report['warnings'].append(warning)
     return grids
+
+
+def pin_auto_length_origins(builder):
+    """Keep the source top/left edge stationary as the content size changes."""
+    for name, grid in builder.flex_row_grids.items():
+        options = grid.get('_layoutOptions', {})
+        if options.get('resize') != 1:
+            continue
+        node = builder.objects[builder.node_ids[name]]
+        anchor = node['_anchorPoint']
+        size = node['_contentSize']
+        offset = (1 - anchor['y']) * size['height']
+        anchor['y'] = 1
+        node['_trs']['array'][1] += offset
+        for ref in node['_children']:
+            builder.objects[ref['__id__']]['_trs']['array'][1] -= offset
