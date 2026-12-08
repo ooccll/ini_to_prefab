@@ -271,7 +271,8 @@ def test_current_dx_exports_old_buttonext_font_binding():
 @pytest.mark.parametrize(('container_type', 'child_type'), [
     ('FlexHandle', 'Handle'), ('WndFlexContainer', 'WndButton'),
 ])
-def test_auto_package_round_trips_dx_layout_cell_margin(tmp_path, monkeypatch, container_type, child_type):
+@pytest.mark.parametrize('justify', [0, 1])
+def test_auto_package_round_trips_dx_layout_cell_margin(tmp_path, monkeypatch, container_type, child_type, justify):
     monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
     client = tmp_path / 'client'
     ini = client / 'LayoutMargin.ini'
@@ -284,10 +285,14 @@ def test_auto_package_round_trips_dx_layout_cell_margin(tmp_path, monkeypatch, c
     sections = {
         'Screen': {'._WndType': 'WndFrame', 'Width': 100, 'Height': 80},
         'Flow': {'._WndType': container_type, '._Parent': 'Screen', 'Width': 70, 'Height': 70,
-                 'FlexDirection': 2, 'Wrap': 1, 'JustifyContent': 0, 'AlignItems': 1, 'AlignContent': 1},
+                 'FlexDirection': 2, 'Wrap': 1, 'JustifyContent': justify, 'AlignItems': 1, 'AlignContent': 1},
         'MarginCell': {**cell, **{'FlexMargin' + edge.title(): value for edge, value in margins.items()}},
         'PlainCell': cell,
+        'Equal': {'._WndType': container_type, '._Parent': 'Screen', 'Width': 100, 'Height': 40,
+                  'FlexDirection': 2, 'Wrap': 0, 'FlexPaddingTop': 5},
     }
+    for name in ('First', 'Second'):
+        sections[name] = {**cell, '._Parent': 'Equal', 'FlexGrow': 1, 'FlexShrink': 1}
     batch = '\n'.join(f'set {name} {key} {value}' for name, cfg in sections.items() for key, value in cfg.items())
     subprocess.run([tool('ini_tool'), 'batch', ini, '-', '--input-encoding', 'utf8'],
                    input=batch.encode('utf8'), capture_output=True, check=True)
@@ -308,7 +313,7 @@ def test_auto_package_round_trips_dx_layout_cell_margin(tmp_path, monkeypatch, c
     assert marker['node'] == {'__id__': owner['id']} and marker['_enabled']
     assert {edge: marker['_N$margin' + edge.title()] for edge in margins} == margins
     assert all(component['type'] != 'cc.LayoutCellMargin' for component in plain['components'])
-    assert owner['pos']['x'] - plain['pos']['x'] == 3
+    assert owner['pos']['x'] - plain['pos']['x'] == (pytest.approx(-.5, abs=.50001) if justify else 3)
     assert owner['pos']['y'] - plain['pos']['y'] == 25
     export = subprocess.run(['node', Path(__file__).with_name('verify_hd_export.js'), result.prefab_path, DX],
                             capture_output=True, encoding='utf8', timeout=60)
@@ -317,10 +322,18 @@ def test_auto_package_round_trips_dx_layout_cell_margin(tmp_path, monkeypatch, c
     flow, = (node for node in native_nodes(tree) if node['object_type'] == 'Layout'
              and node['object']['node']['name'] == 'Flow')
     assert flow['object']['layoutType'] == 'Grid'
+    assert flow['object'].get('horizontalDirection', 0) == (2 if justify else 0)
     children = [child['object'].get('node', child['object']) for child in flow['children']]
     cells = {child['name']: child for child in children}
     assert cells['MarginCell']['layoutMargin'] == margins
     assert 'layoutMargin' not in cells['PlainCell']
+    equal, = (node for node in native_nodes(tree) if node['object_type'] == 'Layout'
+              and node['object']['node']['name'] == 'Equal')
+    assert equal['object']['layoutType'] == 'Horizontal' and equal['object']['resizeMode'] == 'Children'
+    for child in equal['children']:
+        node = child['object'].get('node', child['object'])
+        assert node['widget']['alignFlags'] == 1 and node['widget']['top'] == 5
+        assert node['contentSize']['w'] == 50
 
 
 @pytest.mark.skipif(not (DX / 'packages/creator-luacpp-support/bin/flatc.exe').exists() or

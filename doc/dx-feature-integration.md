@@ -107,7 +107,13 @@ DX r6800 为已有的 `cc.Layout` 加入横向、纵向 `CENTER` 和两轴 `SPAC
 |---|---|
 | 固定尺寸的 `HandleType=3`，使用 `HAlign=1` 或 `ContentVAlign=1` | 使用固定尺寸 Grid，分别将横向方向设为 2（逐行居中）、纵向方向设为 2（整组行垂直居中）。 |
 | `WndContainer` 的整块居中 | 行优先时可映射纵向整块居中，列优先时可映射横向整块居中。保留原顺序，并核对所有参与窗口的坐标。 |
-| 固定尺寸的 `FlexHandle` 或 `WndFlexContainer` | `JustifyContent=1` 写主轴方向 2，`JustifyContent=4` 写主轴 `spacingMode=1`。按源换行开关选择横向、纵向或 Grid，保留已确认的内边距。 |
+| 固定尺寸、正向排列的 `FlexHandle` 或 `WndFlexContainer` | `JustifyContent=0` 从起点排列，`1` 设置主轴方向为 CENTER，`4` 设置主轴间距模式为 SPACE_AROUND。横排对应 X，竖排对应 Y，基础间距为零。四边 `FlexPadding` 写入父 Layout。 |
+
+`FlexDirection=2` 表示横排，`0` 表示竖排。`Wrap=0` 生成 Horizontal 或 Vertical，直属子项使用已有的 Widget 固定交叉轴的上边或左边，偏移取对应的父内边距。`Wrap=1` 或省略时按主轴设置 Grid 的 Start Axis，即使初始内容只占一行。以上映射要求 `AlignItems` 和 `AlignContent` 均为起点对齐。
+
+单行子项的 Widget 在 Creator 中使用 ALWAYS。现有 DX 导出器会保留对齐边和内边距，并固定写出 `isAlignOnce=true`。游戏中父子高度或宽度变化后的交叉轴刷新取决于客户端实现。
+
+通常使用 `Resize Mode=NONE`。单行、没有子项外边距且所有直属子项都能证明等分时，可用 `CHILDREN`。转换器核对包括初始隐藏项在内的固定尺寸 Image、Box、普通 Handle、WndWindow、WndButton 和 WndCheckBox。各项的有效 FlexBasis 相同且大于零，FlexGrow 和 FlexShrink 各自相同且均至少为 1。旧端忽略的零基准使用 INI 的原始宽或高。自动尺寸、尺寸限制、宽高比及独立挂靠会使等分判定回退。可见项还要通过源矩形两端的半像素核对。运行时追加的子项也须遵循同一尺寸规则。
 
 可映射的自动排版按 INI 声明生成并启用 `cc.Layout`。以 `MessageBox_Prop.ini` 的 `Handle_Message` 为例，容器初始为空，仍使用横向逐行居中的 Grid 和源行距，供运行时追加消息项。初始没有活动子项时，`visualBindings.<节点>.layoutArrangement.maxInitialOffset` 为 `null`。有活动子项时，转换器按 DX 的换行和分布规则核对源快照中的位置；差值超过半像素时保留源初始坐标和 Layout，并在 `hd_layout_initial_offset` 告警中记录首次重排的最大偏移。
 
@@ -119,9 +125,9 @@ DX r6800 为已有的 `cc.Layout` 加入横向、纵向 `CENTER` 和两轴 `SPAC
 
 DX r6951 的 `cc.LayoutCellMargin` 可设置 Layout 直属子节点的四边外边距。目标引擎注册并消费该组件、导出器和 FlatBuffers 支持 `layoutMargin` 时，`hdCapabilities.layoutCellMargin` 为 `true`。GUI 一键转换和 CLI 计划生成使用同一能力。使用旧计划时，重新准备目标工程能力并生成转换计划即可应用新映射。
 
-固定尺寸、从左向右、起点对齐且允许换行的 `FlexHandle` 和 `WndFlexContainer` 可以把 `FlexMarginLeft/Top/Right/Bottom` 映射到参与 Grid 的直属子节点。单项占宽包含左右边距，行高包含子项的上下边距。转换时以源快照核对活动子项的换行与位置，允许旧端 Yoga 造成的半像素取整差。初始隐藏项保留组件，显示后参与排版。显式的 Widget 尺寸跟随继续提供子项尺寸。
+固定尺寸、正向换行的 `FlexHandle` 和 `WndFlexContainer` 可以把 `FlexMarginLeft/Top/Right/Bottom` 映射到参与 Grid 的直属子节点。起点排列和主轴居中均按含四边外边距的尺寸换行或换列。选择居中时，每行或每列独立居中。转换时以源快照核对活动子项的位置，允许旧端 Yoga 造成的半像素取整差。初始隐藏项保留组件，显示后参与排版。原有横向起点 Grid 继续支持子项的显式 Widget 尺寸跟随。
 
-`visualBindings.<容器>.layoutCellMargin` 记录四边源值、目标值与首次重排的最大偏移。静态预览将该容器的活动直属子项标为需要 DX 引擎核对。旧端负值表示自动边距，DX 的有效外边距会关闭自动均分。自动边距、居中或均分组合、独立位置约束、源快照无法吻合等情况保留静态布局，`container_mapping_requires_decision.childMargins` 记录源值。旧 DX 和 VK 沿用原有回退。动态模板独立导出时，根节点的边距缺少父 Layout，报告保留该源值。DX 对嵌套 Prefab 的实例覆盖仍取模板边距。
+`visualBindings.<容器>.layoutCellMargin` 记录四边源值、目标值与首次重排的最大偏移。旧端负外边距表示自动边距。DX 的任一可见子项有有效外边距时，会关闭整个 Layout 的 SPACE_AROUND。自动边距、外边距与 SPACE_AROUND 组合、带边距的单行列表、独立位置约束或边距快照无法吻合时保留静态布局。`container_mapping_requires_decision` 按需记录 `childMargins` 和 `childSizing`。旧 DX 和 VK 沿用原有回退。动态模板独立导出时，根节点的边距缺少父 Layout，报告保留该源值。DX 对嵌套 Prefab 的实例覆盖仍取模板边距。
 
 `node tests/verify_layout_cell_margin.js` 使用目标 DX 的实际 Layout 和 Widget 模块验证四边、换行、显隐和尺寸变化。`python -m pytest -q tests/test_dx_integration.py -k cell_margin` 验证两类容器的一键转换和 FlatBuffers 往返。 [Flex 映射](../ini_to_prefab/flex_layout.py) · [导出回归](../tests/test_dx_integration.py)
 

@@ -241,3 +241,83 @@ def test_explicit_scroll_layout_takes_precedence_over_dx_flex_arrangement():
     assert 'layoutArrangement' not in bindings
     report, = [warning for warning in warnings if warning['code'] == 'container_mapping_requires_decision']
     assert report['source']['JustifyContent'] == '4' and '滚动' in report['reason']
+
+
+@pytest.mark.parametrize('container_type', ['FlexHandle', 'WndFlexContainer'])
+@pytest.mark.parametrize('vertical', [False, True])
+@pytest.mark.parametrize('wrap', [0, None])
+def test_start_alignment_preserves_axis_and_default_wrap(container_type, vertical, wrap):
+    boxes = [(0, 0, 70, 70), (3, 4, 30, 30)]
+    layouts, warnings, _ = arranged_flex(container_type=container_type, justify=0, vertical=vertical,
+        wrap=wrap, bounds=boxes, container_fields={'FlexPaddingLeft': '3', 'FlexPaddingTop': '4'})
+    layout, = layouts
+    assert layout['_N$layoutType'] == (3 if wrap is None else (2 if vertical else 1))
+    assert layout['_N$startAxis'] == int(vertical)
+    assert layout['_resize'] == 0 and not layout.get('_N$spacingModeX') and not layout.get('_N$spacingModeY')
+    assert not any(w['code'] == 'container_mapping_requires_decision' for w in warnings)
+
+
+@pytest.mark.parametrize('vertical', [False, True])
+def test_centered_grid_counts_asymmetric_margins_on_both_axes(vertical):
+    # Two 40-pixel footprints exactly fill the first line. The last cell centers alone.
+    boxes = [(0, 0, 80, 80), (3, 2, 30, 10), (41, 5, 37, 12), (30, 23, 20, 8)]
+    margins = [(3, 2, 7, 4), (1, 5, 2, 3), (0, 3, 0, 1)]
+    if vertical:
+        boxes = [(y, x, h, w) for x, y, w, h in boxes]
+        margins = [(t, l, b, r) for l, t, r, b in margins]
+    children = {f'Item{i}': {'FlexMargin' + edge: str(value)
+                             for edge, value in zip(('Left', 'Top', 'Right', 'Bottom'), cell)}
+                for i, cell in enumerate(margins, 1)}
+    layouts, _, bindings = arranged_flex(container_type='WndFlexContainer', justify=1, wrap=1, vertical=vertical,
+        bounds=boxes, child_fields=children, margin_capable=True)
+    assert layouts[0]['_resize'] == 0
+    assert layouts[0]['_N$verticalDirection' if vertical else '_N$horizontalDirection'] == 2
+    assert bindings['layoutCellMargin']['maxInitialOffset'] == 0
+    assert set(bindings['layoutCellMargin']['target']) == set(children)
+
+
+@pytest.mark.parametrize('vertical', [False, True])
+def test_linear_flex_proves_equal_shares_including_yoga_edge_rounding(vertical):
+    boxes = [(0, 0, 101, 80), (2, 0, 50, 20), (52, 0, 49, 20)]
+    if vertical:
+        boxes = [(y, x, h, w) for x, y, w, h in boxes]
+    dimension = 'Height' if vertical else 'Width'
+    fields = {dimension: '35', 'FlexBasis': '0', 'FlexGrow': '1', 'FlexShrink': '1'}
+    layouts, _, bindings = arranged_flex(container_type='FlexHandle', justify=0, wrap=0, vertical=vertical,
+        bounds=boxes, container_fields={'FlexPaddingTop' if vertical else 'FlexPaddingLeft': '2'},
+        child_fields={'Item1': fields, 'Item2': fields})
+    assert layouts[0]['_resize'] == 2
+    assert bindings['layoutArrangement']['maxInitialOffset'] == .5
+    assert bindings['layoutArrangement']['childSizing']['Item1'][dimension] == '35'
+
+
+def test_explicit_basis_can_prove_equal_shares_despite_different_authored_widths():
+    fields = {'FlexBasis': '25', 'FlexGrow': '2', 'FlexShrink': '1'}
+    options = dict(container_type='WndFlexContainer', justify=1, wrap=0,
+                   child_fields={'Item1': fields | {'Width': '60'}, 'Item2': fields | {'Width': '100'}})
+    layouts, _, _ = arranged_flex(**options, bounds=[(0, 0, 300, 40), (0, 0, 150, 20), (150, 0, 150, 20)])
+    assert layouts[0]['_resize'] == 2
+    layouts, warnings, _ = arranged_flex(**options, bounds=[(0, 0, 300, 40), (0, 0, 147, 20), (150, 0, 150, 20)])
+    assert not layouts and any(w['code'] == 'container_mapping_requires_decision' for w in warnings)
+
+
+@pytest.mark.parametrize('changes,wrap', [
+    ({'Width': '40'}, 0), ({'FlexShrink': '0'}, 0), ({'FlexGrow': '2'}, 0),
+    ({'FlexGrow': '.5'}, 0), ({'FlexMinWidth': '20'}, 0), ({'AspectRatio': '2'}, 0),
+    ({'AutoSize': '1'}, 0), ({'LockShowAndHide': '1', 'FlexGrow': '0'}, 0), ({}, 1),
+])
+def test_equal_initial_sizes_alone_do_not_enable_children(changes, wrap):
+    fields = {'Width': '35', 'FlexGrow': '1', 'FlexShrink': '1'}
+    layouts, warnings, _ = arranged_flex(container_type='FlexHandle', justify=0, wrap=wrap,
+        bounds=[(0, 0, 100, 40), (0, 0, 50, 20), (50, 0, 50, 20)],
+        child_fields={'Item1': fields, 'Item2': fields | changes})
+    assert not layouts
+    assert any(w['code'] == 'container_mapping_requires_decision' and 'childSizing' in w for w in warnings)
+
+
+@pytest.mark.parametrize('justify,wrap,margin,y', [(0, 0, None, 5), (1, 0, 4, 0), (1, 1, 4, 0)])
+def test_unverified_cross_axis_or_margin_keeps_static_layout(justify, wrap, margin, y):
+    layouts, warnings, _ = arranged_flex(container_type='FlexHandle', justify=justify, wrap=wrap,
+        bounds=[(0, 0, 100, 40), (0, y, 20, 20)], margin_capable=True,
+        child_fields={'Item1': {'FlexMarginLeft': str(margin)} if margin else {}})
+    assert not layouts and any(w['code'] == 'container_mapping_requires_decision' for w in warnings)

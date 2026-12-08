@@ -21,7 +21,7 @@ def _rect(fact):
     return rect
 
 
-def measure_layout_offset(builder, name, options, *, padding):
+def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_cross=False):
     """Measure comparable initial positions. An empty flow has no measured offset."""
     facts = (builder.layout_facts or {}).get('nodes', {})
     owner = facts.get(name, {})
@@ -57,6 +57,8 @@ def measure_layout_offset(builder, name, options, *, padding):
     available = [bounds[dimension] - lo - hi for dimension, lo, hi in zip(dimensions, leading, trailing)]
     if min(available) <= 0:
         raise ValueError('需要有效的固定布局空间、内边距和间距')
+    # Flex CHILDREN is admitted only for a linear list with no gaps or margins.
+    equal_size = available[0] / len(active_children) if options.get('resize') == 2 else None
     lines = []
     members = []
     length = thickness = 0.0
@@ -65,16 +67,21 @@ def measure_layout_offset(builder, name, options, *, padding):
         rect = _rect(fact)
         if fact.get('parentRect') != bounds or fact.get('snapshot') != owner.get('snapshot'):
             raise ValueError(f'{child} 缺少同一状态的父子矩形')
-        main, cross = (rect[key] for key in dimensions)
-        if main > available[0]:
+        edges = (margins or {}).get(child, {})
+        before = tuple(edges.get(edge, 0) for edge in leading_edges)
+        after = tuple(edges.get(edge, 0) for edge in trailing_edges)
+        main = rect[dimensions[0]] if equal_size is None else equal_size
+        outer = before[0] + main + after[0]
+        cross = before[1] + rect[dimensions[1]] + after[1]
+        if outer > available[0]:
             raise ValueError(f'{child} 超出主轴可用空间')
-        if grid and members and length + gaps[0] + main > available[0]:
+        if grid and members and length + gaps[0] + outer > available[0]:
             lines.append((members, length, thickness))
             members = []
             length = thickness = 0.0
-        length += (gaps[0] if members else 0) + main
+        length += (gaps[0] if members else 0) + outer
         thickness = max(thickness, cross)
-        members.append((child, rect))
+        members.append((rect, before, main, outer))
     lines.append((members, length, thickness))
 
     def distribute(index, occupied, count):
@@ -98,12 +105,17 @@ def measure_layout_offset(builder, name, options, *, padding):
     cross_offset, cross_gap = distribute(1, occupied, len(lines)) if grid else (0, 0)
     for members, length, thickness in lines:
         offset, gap = distribute(0, length, len(members))
-        for child, rect in members:
-            for index, distance in enumerate((offset, cross_offset) if grid else (offset,)):
-                expected = position(index, distance, rect[dimensions[index]])
+        for rect, before, main, outer in members:
+            for index, distance in enumerate((offset, cross_offset) if grid or pin_cross else (offset,)):
+                expected = position(index, distance + before[index], main if index == 0 else rect[dimensions[1]])
                 delta = abs(rect[coordinates[index]] - expected)
+                if index == 0 and equal_size is not None:
+                    # Yoga rounds pixel edges, so compare both edges of the allocated cell.
+                    delta = max(delta, abs(rect[coordinates[0]] + rect[dimensions[0]] - (expected + main)))
+                if pin_cross and index == 1 and delta > PIXEL_ROUNDING_TOLERANCE:
+                    raise ValueError(f'交叉轴源位置与起点对齐相差 {delta:g} 像素')
                 max_delta = max(max_delta, delta)
-            offset += rect[dimensions[0]] + gap
+            offset += outer + gap
         cross_offset += thickness + cross_gap
     return max_delta
 

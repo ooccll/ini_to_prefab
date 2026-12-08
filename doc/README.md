@@ -108,7 +108,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 | Text | 使用 Label。支持相应能力的 DX 可转换竖排、列方向和间距。多行全显在文字框可扩张时使用横排 ResizeHeight 或竖排 ResizeWidth。在已映射的 FlexHandle Grid 内，固定宽高文字沿用固定排版尺寸。有布局快照时保留序列化初始矩形，刷新后的差异记录在 layoutRefresh | 支持相应开关的 DX 可转换横排单行固定框的 `AutoEtc` 与 `AutoTip`。不能等价表达的文字排版记录源设置与告警 |
 | WndEdit | 按目标工程实际存储格式使用 _N$textLabel/_N$placeholderLabel/_N$background 组件引用及 _N$inputFlag/_N$inputMode；保留独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox，不能等价的设置告警 |
 | WndNewScrollBar | HD 工程把直属轨道、滑块及方向按钮绑定到 `cc.Scrollbar` 和 `cc.ScrollView`，按源步长换算滚轮与按钮位移。满足迁移条件的同级方向按钮移入轨道 | 无法迁移的方向按钮、不能等价的翻页距离、双轴滚轮和滚动动画在报告中说明。旧工程沿用已有的显示同步映射 |
-| FlexHandle / WndFlexContainer | 固定尺寸、从左向右、起点对齐并允许换行时，按源最终矩形核对行序。具备相应能力的 DX 可用原生 Grid 和 `cc.LayoutCellMargin` 保留直属子项四边外边距 | 反向、弹性伸缩、尺寸限制、自动边距和布局证据不足时，保留静态结果与源值并告警。旧目标沿用原有 Flex 映射。见 [DX 四边外边距](dx-feature-integration.md#310-flex-子项的四边外边距) |
+| FlexHandle / WndFlexContainer | DX 按主轴和换行生成横排、竖排或 Grid，支持起点、居中和两侧均分。起点或居中的 Grid 可保留子项四边外边距，经过等分核对的单行布局可用 CHILDREN | 反向排列、非等分伸缩、自动边距、均分与有效外边距组合等情况保留静态结果与告警。旧目标沿用原有 Flex 映射。见 [DX 布局映射](dx-feature-integration.md#39-layout-居中和平均分布) |
 
 `CleanDxPanel` 的外层列表宽 401，两个信息组各宽 200，默认并排，说明文字独占下一行。外层与两个信息组都使用横向起排的 `cc.Layout` Grid，尺寸模式为 NONE。组内自适应 Label 按文字测量，固定尺寸的多行说明按自己的宽度折行。支持尺寸跟随的 HD 工程继续用 Widget 让两组高度分别跟随标题高度加 10、加 0，说明宽度跟随第二组宽度加 171。业务代码更新百分比、分钟数或节点显隐后，由引擎重新排版。
 

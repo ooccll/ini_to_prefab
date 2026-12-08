@@ -1959,7 +1959,8 @@ def _write_json(path: Path, data: Any) -> None:
 
 
 def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[str, dict[str, str]],
-                         root_name: str, report: dict[str, Any], layout: dict | None = None) -> dict[str, Any]:
+                         root_name: str, report: dict[str, Any], layout: dict | None = None, *,
+                         flex_layouts: dict | None = None) -> dict[str, Any]:
     """Add stable parent-relative Widgets after structural simplification.
 
     Position widgets are deliberately deferred until after ``simplify``.  A
@@ -2127,6 +2128,21 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
         parent_types = component_types(parent)
         if "cc.Layout" in parent_types:
             existing = widget_component(node)
+            # A linear Flex Layout only positions the main axis. Keep the leading
+            # edge on the other axis when a cell is shown or either size changes.
+            parent_section = cfg.get('._Parent')
+            flex = (flex_layouts or {}).get(parent_section, {})
+            layout_type = flex.get('_layoutOptions', {}).get('layout_type')
+            if layout_type in (1, 2) and source_nodes.get(parent_section) == parent_id:
+                from .hd_widget_graph import WIDGET_ALIGN_ALWAYS, ensure_widget
+                horizontal = layout_type == 1
+                flag = 1 if horizontal else 8
+                widget = ensure_widget(objects, node_id, existing)
+                widget.update(_enabled=True, _alignFlags=flag, alignMode=WIDGET_ALIGN_ALWAYS,
+                              _target={'__id__': parent_id})
+                widget['_top' if horizontal else '_left'] = flex['PaddingTop' if horizontal else 'PaddingLeft']
+                record.update(mode='flex_cross_axis', alignFlags=flag, alignMode=WIDGET_ALIGN_ALWAYS)
+                continue
             if existing is not None:
                 existing["_enabled"] = False
             record.update({"mode": "component_controlled", "reason": "Direct child placement is controlled by parent cc.Layout"})
@@ -2392,7 +2408,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
                 row['source'] = match
         auto_review['scrolls'] = scroll_review
     objects, changes, bindings = simplify(objects, audit, decisions)
-    positioning = add_position_widgets(objects, sections, root, report, layout)
+    positioning = add_position_widgets(objects, sections, root, report, layout, flex_layouts=builder.flex_row_grids)
     if specs:
         from .hd_widget_graph import bind_cross_widgets
         bind_cross_widgets(objects, builder.position_sections, layout, report, specs=specs,

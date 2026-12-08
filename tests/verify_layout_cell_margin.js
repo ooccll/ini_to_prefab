@@ -45,6 +45,8 @@ class SceneNode {
     get children() { return this._children; }
     get activeInHierarchy() { return this._active && (!this.parent || this.parent.activeInHierarchy); }
     get _contentSize() { return this.getContentSize(); }
+    get _anchorPoint() { return this.getAnchorPoint(); }
+    getAnchorPoint() { return { x: this.anchorX, y: this.anchorY }; }
     getContentSize() { return new Size(this.width, this.height); }
     getComponent(type) { return this.components.get(typeof type === 'string' ? type : type.componentName); }
     on(event, fn, target) { this.events.on(event, fn.bind(target)); }
@@ -65,9 +67,9 @@ class SceneNode {
         if (!this.getContentSize().equals(previous)) this.events.emit(SceneNode.EventType.SIZE_CHANGED, previous);
     }
 
-    setPosition(position) {
+    setPosition(position, y) {
         const previous = { x: this.x, y: this.y };
-        Object.assign(this, position);
+        Object.assign(this, typeof position === 'number' ? { x: position, y } : position);
         if (this.x !== previous.x || this.y !== previous.y) this.events.emit(SceneNode.EventType.POSITION_CHANGED, previous);
     }
 
@@ -188,4 +190,46 @@ Manager.updateAlignment(sizeTarget);
 assert.deepEqual([first.width, first.height], [29, 14], 'Widget applies its size anchor');
 verifyPositions('Layout uses the Widget-updated size and both vertical margins', [[8, -8], [6, -31], [45, -27], [9, -48]]);
 
-console.log('DX Creator LayoutCellMargin: asymmetric margins, exact wrap boundary, visibility and Widget size anchoring passed');
+const centered = new SceneNode('Centered', 300, 80, root);
+const a = new SceneNode('A', 60, 20, centered);
+const b = new SceneNode('B', 100, 20, centered);
+const centeredLayout = centered.addComponent(Layout, {
+    type: Layout.Type.GRID, resizeMode: Layout.ResizeMode.NONE, startAxis: Layout.AxisDirection.HORIZONTAL,
+    horizontalDirection: Layout.HorizontalDirection.CENTER, paddingTop: 4,
+});
+a.addComponent(CellMargin, { marginLeft: 20 });
+centeredLayout.updateLayout();
+assert.deepEqual([a.x, b.x], [80, 140], 'Center the entire outer widths');
+centered.setContentSize(120, 80);
+centeredLayout.updateLayout();
+assert.deepEqual([a.x, a.y, b.x, b.y], [40, -4, 10, -24], 'Center each wrapped line');
+a.setActive(false);
+centeredLayout.updateLayout();
+assert.deepEqual([b.x, b.y], [10, -4], 'Release the hidden cell and its margin');
+
+const row = new SceneNode('Equal', 300, 80, root);
+row.anchorX = row.anchorY = .5;
+const cells = [new SceneNode('First', 35, 20, row), new SceneNode('Second', 35, 30, row)];
+const equalLayout = row.addComponent(Layout, {
+    type: Layout.Type.HORIZONTAL, resizeMode: Layout.ResizeMode.CHILDREN, paddingTop: 5,
+});
+for (const cell of cells) {
+    cell.anchorX = cell.anchorY = .5;
+    cell.addComponent(Widget, { _alignFlags: 1, _top: 5, _target: row, alignMode: Manager.AlignMode.ALWAYS });
+}
+function verifyEqualRow(expected) {
+    equalLayout.updateLayout();
+    const active = cells.filter(cell => cell.activeInHierarchy);
+    for (const cell of active) Manager.updateAlignment(cell);
+    assert.deepEqual(active.map(cell => [cell.x, cell.y, cell.width, cell.height]), expected);
+}
+verifyEqualRow([[-75, 25, 150, 20], [75, 20, 150, 30]]);
+row.setContentSize(50, 100);
+verifyEqualRow([[-12.5, 35, 25, 20], [12.5, 30, 25, 30]]);
+cells[1].setActive(false);
+verifyEqualRow([[0, 35, 50, 20]]);
+cells[1].setActive(true);
+cells[1].setContentSize(35, 40);
+verifyEqualRow([[-12.5, 35, 25, 20], [12.5, 25, 25, 40]]);
+
+console.log('DX Creator Flex: margins, centering, wrapping, equal shares, cross-axis Widgets and visibility passed');
