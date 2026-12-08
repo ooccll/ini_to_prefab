@@ -118,13 +118,14 @@ def test_layout_keeps_baked_stable_rect_transform_when_component_is_added():
     assert _layout_for(objects, "Handle")["_resize"] == 0
 
 
-def test_autosize_single_row_handle_uses_horizontal_container_and_left_anchor():
+@pytest.mark.parametrize("size_fields", [{"Width": "100", "Height": "30", "AutoSize": "1"}, {}])
+def test_autosize_single_row_handle_uses_horizontal_container_and_left_anchor(size_fields):
     report = {"warnings": [], "errors": []}
     sections = OrderedDict({
         "Root": {"._WndType": "WndFrame", "Width": "200", "Height": "100"},
         "Handle": {"._WndType": "Handle", "._Parent": "Root", "Left": "20",
-                    "Top": "30", "Width": "100", "Height": "30", "HandleType": "3",
-                    "AutoSize": "1", "IgnoreInvisibleChild": "1", "HAlign": "0", "VAlign": "1", "ContentVAlign": "1"},
+                    "Top": "30", "HandleType": "3", **size_fields,
+                    "IgnoreInvisibleChild": "1", "HAlign": "0", "VAlign": "1", "ContentVAlign": "1"},
         "A": {"._WndType": "Text", "._Parent": "Handle", "Width": "40", "Height": "20"},
         "B": {"._WndType": "Text", "._Parent": "Handle", "Width": "30", "Height": "20"},
     })
@@ -146,12 +147,12 @@ def test_autosize_single_row_handle_uses_horizontal_container_and_left_anchor():
                    for w in report["warnings"])
 
 
-def test_autosize_multiline_handle_retains_grid_approximation():
+@pytest.mark.parametrize("size_fields", [{"Width": "100", "Height": "50", "AutoSize": "1"}, {}])
+def test_autosize_multiline_handle_retains_grid_approximation(size_fields):
     report = {"warnings": [], "errors": []}
     sections = OrderedDict({
         "Root": {"._WndType": "WndFrame", "Width": "200", "Height": "100"},
-        "Handle": {"._WndType": "Handle", "._Parent": "Root", "Width": "100", "Height": "50",
-                    "HandleType": "3", "AutoSize": "1"},
+        "Handle": {"._WndType": "Handle", "._Parent": "Root", "HandleType": "3", **size_fields},
         "A": {"._WndType": "Text", "._Parent": "Handle", "Width": "80", "Height": "20"},
         "B": {"._WndType": "Text", "._Parent": "Handle", "Width": "30", "Height": "20"},
     })

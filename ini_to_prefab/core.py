@@ -591,7 +591,7 @@ class PrefabBuilder:
         potentially multi-row handle into a different UI.
         """
         if (cfg.get("._WndType") != "Handle" or _int(cfg.get("HandleType")) != 3
-                or not _bool(cfg.get("AutoSize")) or not self.layout_facts):
+                or not self._layout_resize(cfg) or not self.layout_facts):
             return False
         children = self.children.get(name, [])
         if not children:
@@ -1511,7 +1511,7 @@ class PrefabBuilder:
                                     resize=self._layout_resize(cfg), start_axis=0,
                                     vertical_direction=1, horizontal_direction=0,
                                     spacing_y=_num(cfg.get("RowSpacing")))
-            if _int(cfg.get("HandleType")) == 3 and _bool(cfg.get("AutoSize")):
+            if handle_type == 3 and self._layout_resize(cfg):
                 self._layout_warning(name, typ, ["HandleType=3", "AutoSize"],
                                      "Source layout is not proven to be one row; retained Grid approximation")
             layout_type = 3
