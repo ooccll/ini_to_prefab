@@ -51,9 +51,16 @@ def conversion(tmp_path, monkeypatch):
     return ini, assets / 'Prefab/Screen.prefab', options
 
 
-def test_publish_preserves_lua_bind_graph_and_external_clips_across_rebuilds(tmp_path, monkeypatch):
+@pytest.mark.parametrize('subdirectory', ['', 'MessageBox'])
+def test_publish_preserves_lua_bind_graph_and_external_clips_across_rebuilds(tmp_path, monkeypatch, subdirectory):
     ini, prefab, options = conversion(tmp_path, monkeypatch)
     assets = prefab.parent.parent
+    if subdirectory:
+        nested_ini = options['client_root'] / 'ui/Config/Default' / subdirectory / ini.name
+        nested_ini.parent.mkdir(parents=True)
+        ini.rename(nested_ini)
+        ini = nested_ini
+        prefab = prefab.parent / subdirectory / prefab.name
     clip = assets / 'Animation/Fade.anim'
     clip.parent.mkdir(parents=True)
     clip.write_text(json.dumps({'__type__': 'cc.AnimationClip', '_name': 'Fade'}))

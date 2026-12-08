@@ -194,7 +194,7 @@ def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest
     target_digest = publication.watch(target)
     if target_digest and paths.competing_owner(target, ini, publication.journal_root, client, publication.watch):
         raise ValueError(f'预制输出位置已属于另一个源界面：{target}')
-    if target_digest and paths == legacy and not record:
+    if target_digest and not record:
         report = last_publication(target, reports)
         if report and Path(report['input']) != ini:
             raise ValueError(f'预制输出位置已属于另一个源界面：{target}')
@@ -217,7 +217,7 @@ def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest
                 record = old
                 previous = legacy.recorded_main(old)
             _retire_legacy_record(publication, legacy, ini, client)
-        elif not old and not record:
+        elif not old and not record and not target_digest:
             report = _prior_report(publication, ini, (legacy.flat, legacy.grouped), reports, ignore_other_sources=True)
             if report:
                 previous = Path(report['output'])
@@ -226,7 +226,7 @@ def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest
                     record = {'names': [(Path(row['sourceIni']).relative_to(source_client).as_posix().casefold(),
                                          row['sourceNode'], Path(row['prefab']).stem) for row in report['widgets']]}
                     relocating_bundle = True
-        if previous != target and (target_digest or target.with_suffix('.prefab.meta').exists()):
+        if previous is not None and previous != target and (target_digest or target.with_suffix('.prefab.meta').exists()):
             raise ValueError(f'预制迁移目标已被占用：{target}')
     if previous is None and not target_digest:
         report = _prior_report(publication, ini, [alternate], reports, ignore_other_sources=paths != legacy)
@@ -251,19 +251,15 @@ def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest
     names = {(source, node): name for source, node, name in record['names']} if record else {}
     existing_names = set(names.values())
     if templates:
-        occupied = {p.name.casefold().removesuffix('.meta').removesuffix('.prefab')
-                    for p in grouped.parent.glob('*') if p.name.casefold().endswith(('.prefab', '.prefab.meta'))}
-        assign_widget_names(templates, ini, client, names, occupied)
+        assign_widget_names(templates, ini, client, names, grouped.parent)
         for row in templates:
             widget = grouped.parent / (row['prefab_name'] + '.prefab')
-            meta = widget.with_suffix('.prefab.meta')
             publication.add_destination(widget)
-            widget_exists = publication.watch(widget)
+            publication.watch(widget)
             if generate_meta:
+                meta = widget.with_suffix('.prefab.meta')
                 publication.add_destination(meta)
-            meta_exists = publication.watch(meta) if generate_meta else meta.exists()
-            if row['prefab_name'] not in existing_names and (widget_exists or meta_exists):
-                raise RuntimeError(f'Widget 输出位置在转换期间已被占用：{widget}')
+                publication.watch(meta)
 
     previous_widgets = {}
     if relocating_bundle:

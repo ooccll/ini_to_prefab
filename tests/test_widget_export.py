@@ -271,6 +271,65 @@ def test_widget_final_publication_is_grouped_and_preserves_meta(interface, tmp_p
     assert all(path.with_suffix('.prefab.meta').read_bytes() == value for path, value in metas.items())
 
 
+@pytest.mark.parametrize('old_alias', [None, 'WidgetScreen_Handle_Cell_2'])
+def test_existing_widget_is_overwritten_with_its_bindings(interface, tmp_path, monkeypatch, old_alias):
+    from ini_to_prefab import pipeline
+    from ini_to_prefab.prefab_output import PrefabPaths
+    from ini_to_prefab.toolkit import read_json, write_json
+
+    ini, client, manifest = interface
+    tool_root = tmp_path / 'tool'
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tool_root)
+    assets = tmp_path / 'project/assets'
+    paths = PrefabPaths.from_source(ini, assets / 'Prefab')
+    widget = paths.grouped.parent / 'WidgetHandle_Cell.prefab'
+    widget.parent.mkdir(parents=True)
+    original_uuid = '94f9351c-a18f-4156-b7dc-4a1b272b1e55'
+    graph = {
+        'kind': 'prefab-create-plan', 'root': 'root', 'assetUuid': original_uuid,
+        'nodes': [{'key': 'root', 'name': widget.stem, 'parent': None},
+                  {'key': 'old', 'name': 'OldContainer', 'parent': 'root'},
+                  {'key': 'badge', 'name': 'Image_Badge', 'parent': 'old'}],
+        'components': [{'key': 'bind', 'type': 'cc.LuaBind', 'node': 'root', 'attrs': {
+            'scriptPath': 'Lua/UI/Cell.lua', 'variables': [{'$ref': 'variable'}]}}],
+        'objects': [{'key': 'variable', 'type': 'cc.LuaVariable', 'attrs': {
+            'name': 'Badge', 'type': 0, '_node': {'$ref': 'badge'}}}],
+    }
+    call_json('prefab_tool', 'create', widget, '--plan', '-', '--force', '--allow-unknown', request=graph)
+    meta = widget.with_suffix('.prefab.meta')
+    assert read_json(meta)['uuid'] == original_uuid
+    original_meta = meta.read_bytes()
+    state = paths.state_path(tool_root / 'state/publications')
+    source = ini.relative_to(client).as_posix().casefold()
+    if old_alias:
+        alias = widget.with_name(old_alias + '.prefab')
+        call_json('prefab_tool', 'create', alias, '--plan', '-', '--force', request={
+            'kind': 'prefab-create-plan', 'root': 'root',
+            'nodes': [{'key': 'root', 'name': old_alias, 'parent': None}], 'components': []})
+        alias_bytes = alias.read_bytes()
+        write_json(state, {'source': str(ini), 'grouped': True, 'names': [[source, 'Handle_Cell', old_alias]]})
+
+    result = automatic_convert(ini, prefab_root=assets / 'Prefab', atlas_output_root=assets / 'UIAtlas',
+                               dependency_report=manifest, generate_prefab_meta=old_alias is None)
+    assert result.ok, result.report.get('error')
+    row = next(w for w in result.report['widgets'] if w['sourceNode'] == 'Handle_Cell')
+    assert Path(row['prefab']) == widget and row['luaBindMerge']['components'] == 1
+    assert [source, 'Handle_Cell', widget.stem] in read_json(state)['names']
+    assert meta.read_bytes() == original_meta
+    expected_names = {'Screen', 'WidgetHandle_Cell', 'WidgetHandle_Cross'}
+    if old_alias:
+        assert alias.read_bytes() == alias_bytes
+        expected_names.add(old_alias)
+    assert {p.stem for p in widget.parent.glob('*.prefab')} == expected_names
+    objects = call_json('prefab_tool', 'info', widget, '--id', 'all')['objects']
+    assert all(obj.get('_name') != 'OldContainer' for obj in objects)
+    bind, = [obj for obj in objects if obj['__type__'] == 'cc.LuaBind']
+    assert bind['scriptPath'] == 'Lua/UI/Cell.lua'
+    variable = objects[bind['variables'][0]['__id__']]
+    assert variable['name'] == 'Badge'
+    assert objects[variable['_node']['__id__']]['_name'] == 'Image_Badge'
+
+
 def test_same_source_relocates_main_and_preserves_legacy_meta_when_layout_changes(interface, tmp_path, monkeypatch):
     from ini_to_prefab import pipeline
 

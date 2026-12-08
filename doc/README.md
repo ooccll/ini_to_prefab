@@ -16,7 +16,7 @@ DX 的 Button Target Drag 窗口热区、Follow Global UI Alpha 图片通用透�
 
 “生成meta”每次打开界面时默认不勾选。未勾选时，Prefab 只输出 `.prefab` 文件，已有的 `.prefab.meta` 随预制保留，缺少的可由 Cocos Creator 导入时生成。勾选后工具会生成缺少的 `.prefab.meta`，已有的则沿用原 UUID。图集和图片资源的元数据仍随各自资源处理。
 
-一键转换更新同名主预制或已发布的动态 Widget 时，会自动合并旧文件各节点的 `cc.LuaBind`。脚本路径、进入回调开关、变量、常量、变量表、动画节点和淡入淡出片段都会保留。根节点直接对应，其他节点依次按稳定 fileId、相对根的唯一路径、两边都唯一的节点名匹配。被绑定的节点会在自动精简时保留。若节点缺失、同名有歧义或绑定所需的组件、资源缺失，本次发布停止，旧文件保留。结果报告的 `luaBindMerge` 记录合并数量和脚本路径，各 Widget 在自己的报告条目中记录。
+一键转换在目标路径已存在同名主预制或动态 Widget 时，会原位覆盖，并将旧文件各节点的 `cc.LuaBind` 合并到新预制。首次在本机转换也适用。例如，重新生成角色条目会直接更新 `LoginRoleList/WidgetWnd_Role.prefab`，沿用它的 META 和 UUID。脚本路径、进入回调开关、变量、常量、变量表、动画节点和淡入淡出片段都会保留。根节点直接对应，其他节点依次按稳定 fileId、相对根的唯一路径、两边都唯一的节点名匹配。被绑定的节点会在自动精简时保留。若节点缺失、同名有歧义或绑定所需的组件、资源缺失，本次发布停止，旧文件保留。结果报告的 `luaBindMerge` 记录合并数量和脚本路径，各 Widget 在自己的报告条目中记录。
 
 如果 INI 引用的图片文件不存在，或帧号超出源图集的范围，工具会将对应的图片引用留空，继续转换。界面日志逐项列出节点名、图片路径、相关帧号和缺失原因。转换后可在 `result.json` 中搜索 `missing_image_reference` 查看明细。
 
@@ -39,7 +39,7 @@ DX 的 Button Target Drag 窗口热区、Follow Global UI Alpha 图片通用透�
 
 图集和独立图片都保留源文件相对 `ui/Image` 的目录。选择 `UIAtlas/Event` 时，UITex 图集写到 `UIAtlas/Event`，独立图片写到 `Texture/Event`。选择旧工程 `assets/UIAtlas2` 的子目录时，仍沿用旧工程的资源布局。正式图集输出还须由目标工程 `Tools/SpriteNameToFile/SpriteNameToFile.ini` 的原扫描目录覆盖，以生成目标游戏索引。GUI 路径保存在工具根目录的 `gui-settings.json`，下次启动自动恢复。配置损坏时使用默认值。
 
-**动态模板 Widget。** 节点依赖工具支持检测整个目录或单个 INI，结果自动包含 `conversion-manifest.json`。在转换界面选择「动态模板检测结果」后，有可导出的 `Widget<分节名>.prefab` 时，主预制和 Widget 一起放入 `<Prefab 输出根目录>/<Default 下的相对目录>/<INI 文件名（不含扩展名）>/`。清单中没有可导出的 Widget 时，主预制直接放在映射后的目录。文件名冲突时在 Widget 名称中加入源 INI 名，映射及调用证据见转换报告目录的 `widgets.json`。多个调用共用同一个模板预制。Widget 只包含目标分节子树，图片字体与主预制一起准备及发布。AI 建议默认不采用，需勾选已自行复核。源快照变化或任何 Widget 校验失败会停止整包发布。这里只导出可实例化资源，Lua 动态加载逻辑仍需移植。完整操作及边界见 [节点依赖采集工具](ui-dependency-tool.md)。
+**动态模板 Widget。** 节点依赖工具支持检测整个目录或单个 INI，结果自动包含 `conversion-manifest.json`。在转换界面选择「动态模板检测结果」后，有可导出的 `Widget<分节名>.prefab` 时，主预制和 Widget 一起放入 `<Prefab 输出根目录>/<Default 下的相对目录>/<INI 文件名（不含扩展名）>/`。清单中没有可导出的 Widget 时，主预制直接放在映射后的目录。同一包内不同模板或主预制需要同一文件名时，工具在 Widget 名称中加入源 INI 名。映射及调用证据见转换报告目录的 `widgets.json`。多个调用共用同一个模板预制。Widget 只包含目标分节子树，图片字体与主预制一起准备及发布。AI 建议默认不采用，需勾选已自行复核。源快照变化或任何 Widget 校验失败会停止整包发布。这里只导出可实例化资源，Lua 动态加载逻辑仍需移植。完整操作及边界见 [节点依赖采集工具](ui-dependency-tool.md)。
 
 命令行使用同样的最终目录模式：
 

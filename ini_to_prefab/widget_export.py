@@ -41,8 +41,10 @@ def _widget_label(value):
     return re.sub(r'[^A-Za-z0-9_]', '_', value).strip('_') or 'Node'
 
 
-def assign_widget_names(templates, ini, client, names, occupied):
-    used = {ini.stem.casefold(), *occupied, *(name.casefold() for name in names.values())}
+def assign_widget_names(templates, ini, client, names, output_dir=None):
+    # Only other outputs in this bundle reserve names. A file at the chosen
+    # destination is the previous version to read for LuaBind and metadata.
+    used = {ini.stem.casefold(), *(name.casefold() for name in names.values())}
     conflicts = []
     for row in sorted(templates, key=lambda r: (r['source_path'] != ini, r['ini'].casefold(), r['node'])):
         source, node = row['source_path'], row['node']
@@ -50,15 +52,20 @@ def assign_widget_names(templates, ini, client, names, occupied):
         label = _widget_label(node)
         base = (label if label.startswith('Widget') else 'Widget' + label)[:100]
         name = names.get(identity, base)
+        qualified = f"Widget{_widget_label(source.stem)[:30]}_{base.removeprefix('Widget')}"[:100]
+        # Older releases recorded a qualified name even for a collision with
+        # the authored file itself. Reuse that file when no other template owns it.
+        if (name != base and output_dir is not None and base.casefold() not in used
+                and re.fullmatch(re.escape(qualified) + r'(?:_\d+)?', name)
+                and (output_dir / (base + '.prefab')).is_file()):
+            name = base
         if identity not in names and name.casefold() in used:
-            conflicts.append((row, identity, base))
+            conflicts.append((row, identity, qualified))
             continue
         names[identity] = row['prefab_name'] = name
         used.add(name.casefold())
 
-    for row, identity, base in conflicts:
-        source = _widget_label(row['source_path'].stem)[:30]
-        qualified = f"Widget{source}_{base.removeprefix('Widget')}"[:100]
+    for row, identity, qualified in conflicts:
         name, index = qualified, 2
         while name.casefold() in used:
             name = f'{qualified}_{index}'
@@ -67,7 +74,7 @@ def assign_widget_names(templates, ini, client, names, occupied):
         used.add(name.casefold())
 
 
-def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, names=None, occupied=(), assign_names=True):
+def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, names=None, assign_names=True):
     path, ini, client = Path(path).resolve(), ini.resolve(), client.resolve()
     data = read_json(path)
     if data.get('schema_version') == 1 and 'records' in data:
@@ -188,7 +195,7 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, name
         seen[identity] = dict(row, source_path=source)
         templates.append(seen[identity])
     if assign_names:
-        assign_widget_names(templates, ini, client, {} if names is None else names, occupied)
+        assign_widget_names(templates, ini, client, {} if names is None else names)
     return {'path': str(path), 'scanId': data['scan_id'], 'inputs': inputs, 'templates': templates,
             'pending': interface.get('pending', []), 'unresolvedLoads': unresolved_loads, 'legacyPending': legacy_pending,
             'excludedAi': 0 if include_ai else len(interface.get('ai_templates', [])),
