@@ -169,3 +169,29 @@ def test_old_layout_arrangement_does_not_offer_cell_margins(layout_creator):
     assert load_hd_project(dx, manifest)
     assert manifest['hdCapabilities']['layoutArrangement']
     assert not manifest['hdCapabilities']['layoutCellMargin']
+
+
+@pytest.mark.parametrize('tables', [(), ('Widget',), ('WidgetSizeAnchor',), ('Widget', 'WidgetSizeAnchor')])
+def test_fullscreen_position_and_size_require_their_own_export_fields(layout_creator, tables):
+    dx, sources = layout_creator
+    component = sources['engine'].with_name('CCWidget.js')
+    manager = component.parent.parent / 'base-ui/CCWidgetManager.js'
+    manager.parent.mkdir()
+    component.write_text('targetType: {}, sizeAnchorTargetType: {}, sizeAnchorWidth: false, sizeAnchorHeight: false, '
+                         'sizeAnchorWidthOffset: 0, sizeAnchorHeightOffset: 0')
+    manager.write_text('全屏: 1; usesFullscreenTarget(widget); usesFullscreenSizeAnchor(widget); '
+                       'alignSizeAnchor(widget); getFullscreenBounds(widget); cc.visibleRect;', encoding='utf8')
+    parser = sources['layout'].with_name('Node.js')
+    parser.write_text("""const fullscreenTargetType = 1;
+        const offsets = [data.sizeAnchorWidthOffset, data.sizeAnchorHeightOffset];
+        if (data['_N$targetType'] === fullscreenTargetType) widget.targetType = 'Fullscreen';
+        if (data['_N$sizeAnchorTargetType'] === fullscreenTargetType) widget.sizeAnchor.targetType = 'Fullscreen';
+    """)
+    field = 'targetType:WidgetTargetType = Node;'
+    sources['schema'].write_text('enum WidgetTargetType:byte { Node = 0, Fullscreen = 1 }\n'
+                                 f'table Widget {{ sizeAnchor:WidgetSizeAnchor; {field if "Widget" in tables else ""} }}\n'
+                                 f'table WidgetSizeAnchor {{ {field if "WidgetSizeAnchor" in tables else ""} }}')
+    manifest = {'inputs': []}
+    load_hd_project(dx, manifest)
+    assert manifest['hdCapabilities']['widgetFullscreenPosition'] == ('Widget' in tables)
+    assert manifest['hdCapabilities']['widgetFullscreenSize'] == ('WidgetSizeAnchor' in tables)

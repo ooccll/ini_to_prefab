@@ -2,8 +2,8 @@
 
 import math
 
-from .hd_size_widget_graph import HEIGHT, WIDTH, WIDGET_ALIGN_ALWAYS, _layouts, _size_widget
-from .hd_widget_graph import _parent, _source_components, _stretch_mask
+from .hd_size_widget_graph import HEIGHT, WIDTH, WIDGET_ALIGN_ALWAYS, _layouts
+from .hd_widget_graph import _parent, _source_components, _stretch_mask, ensure_widget
 from .node_identity import source_node_ids
 
 
@@ -40,7 +40,7 @@ def bind_button_image_sizes(objects, builder):
         widget = components[host_id].get('cc.Widget')
         if widget and widget.get('_enabled', True):
             axes = _stretch_mask(widget.get('_alignFlags', 0)) << 2
-            if widget.get('sizeAnchorTarget'):
+            if widget.get('sizeAnchorTarget') or widget.get('_N$sizeAnchorTargetType') == 1:
                 axes |= (WIDTH if widget.get('sizeAnchorWidth') else 0)
                 axes |= (HEIGHT if widget.get('sizeAnchorHeight') else 0)
         parent_layout = layouts.get(_parent(objects, host_id))
@@ -52,7 +52,7 @@ def bind_button_image_sizes(objects, builder):
         host, image = objects[host_id], objects[target]
         if not _fills_host(image, host):
             continue
-        visual_widget = _size_widget(objects, target, None)
+        visual_widget = ensure_widget(objects, target, None)
         visual_widget.update(_enabled=True, alignMode=WIDGET_ALIGN_ALWAYS, _target={'__id__': host_id})
         if size_anchor:
             visual_widget.update(

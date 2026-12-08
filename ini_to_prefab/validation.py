@@ -30,6 +30,9 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
                         ('_N$horizontalDirection', 2), ('_N$verticalDirection', 2),
                         ('_N$spacingModeX', 1), ('_N$spacingModeY', 1)))}
     parents = {n['key']: n['parent'] for n in graph['nodes']}
+    fullscreen = {c['node'] for c in graph['components'] if c['type'] == 'cc.Widget'
+                  and c['attrs'].get('_enabled', True) and (c['attrs'].get('_N$targetType') == 1
+                                                           or c['attrs'].get('_N$sizeAnchorTargetType') == 1)}
     margin_layouts = {parents[c['node']] for c in graph['components']
                       if c['type'] == 'cc.LayoutCellMargin' and c['attrs'].get('_enabled', True)} - {None}
     paths, occurrences = {}, {}
@@ -45,6 +48,9 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
             continue
         if not target.get('activeInHierarchy', True):
             skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'inactive_branch'})
+            continue
+        if node['key'] in fullscreen:
+            skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'dx_fullscreen_widget_requires_viewport'})
             continue
         if node['parent'] in margin_layouts:
             skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'dx_layout_cell_margin_requires_engine'})
@@ -72,7 +78,7 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
         if any(abs(d) > 1e-6 for d in delta):
             differences.append({'node': node['name'], 'key': node['key'], 'path': path,
                                 'beforeWHXY': expected, 'afterWHXY': after, 'deltaWHXY': delta})
-    return {'status': 'needs_review' if differences else ('static_only' if custom or arrangements or margin_layouts else 'matched'), 'checked': checked,
+    return {'status': 'needs_review' if differences else ('static_only' if custom or arrangements or margin_layouts or fullscreen else 'matched'), 'checked': checked,
             'differences': differences, 'skipped': skipped, 'runtimeVerified': False,
             'customComponentsNotExecuted': custom,
             'basis': 'serialized_graph_vs_prefab_render_after_layout'}

@@ -140,6 +140,27 @@ class HdCreator:
             parser / 'Node.js': ('this._properties.followGlobalUIAlpha',),
             schema: ('followGlobalUIAlpha:bool',),
         })
+
+        def fullscreen_target(field, table, exported_field, manager_reader):
+            if not self.supports({
+                components / 'CCWidget.js': (field + ':',),
+                widget_manager: (manager_reader, '全屏: 1', 'getFullscreenBounds(widget)', 'cc.visibleRect'),
+                parser / 'Node.js': ("data['_N$" + field + "'] === fullscreenTargetType",
+                                     exported_field + " = 'Fullscreen'", 'const fullscreenTargetType = 1'),
+                schema: ('WidgetTargetType',),
+            }):
+                return False
+            definition = self.read_inputs([schema])[schema.resolve()]
+            pattern = rb'\btable\s+' + table + rb'\s*\{[^}]*\btargetType\s*:\s*WidgetTargetType\s*=\s*Node\s*;'
+            enum = rb'\benum\s+WidgetTargetType\s*:\s*\w+\s*\{[^}]*\bFullscreen\s*=\s*1\b'
+            return bool(re.search(pattern, definition) and re.search(enum, definition))
+
+        size_anchor_fields = self.supports({
+            components / 'CCWidget.js': ('sizeAnchorWidth:', 'sizeAnchorHeight:', 'sizeAnchorWidthOffset:', 'sizeAnchorHeightOffset:'),
+            widget_manager: ('alignSizeAnchor',),
+            parser / 'Node.js': ('data.sizeAnchorWidthOffset', 'data.sizeAnchorHeightOffset'),
+            schema: ('sizeAnchor:WidgetSizeAnchor;',),
+        })
         return {
             'spriteExt': self.supports({
                 components / 'CCSpriteExt.js': ("name: 'cc.SpriteExt'", 'sync:', 'flippedX:', 'flippedY:',
@@ -270,14 +291,15 @@ class HdCreator:
                 parser / 'Node.js': ('resolve_widget_references', 'targetNodeId', 'widget.descendantBaseline'),
             }) and (self.supports({widget_manager: ('alignCross',)}) or
                     self.supports({widget_manager: ('usesCrossTarget(widget)', 'alignProjected(node, widget, flags)')})),
-            'widgetSizeAnchor': self.supports({
-                components / 'CCWidget.js': ('sizeAnchorTarget:', 'sizeAnchorWidth:', 'sizeAnchorHeight:',
-                                             'sizeAnchorWidthOffset:', 'sizeAnchorHeightOffset:'),
-                widget_manager: ('alignSizeAnchor', 'getSizeAnchorTarget'),
-                parser / 'Node.js': ('data.sizeAnchorTarget', 'data.sizeAnchorWidthOffset',
-                                     'data.sizeAnchorHeightOffset', 'widget.sizeAnchor.targetNodeId'),
-                exporter / 'CreatorReader.fbs': ('sizeAnchor:WidgetSizeAnchor;',),
+            'widgetSizeAnchor': size_anchor_fields and self.supports({
+                components / 'CCWidget.js': ('sizeAnchorTarget:',),
+                widget_manager: ('getSizeAnchorTarget',),
+                parser / 'Node.js': ('data.sizeAnchorTarget', 'widget.sizeAnchor.targetNodeId'),
             }),
+            'widgetFullscreenPosition': fullscreen_target('targetType', b'Widget', 'widget.targetType',
+                                                          'usesFullscreenTarget(widget)'),
+            'widgetFullscreenSize': size_anchor_fields and fullscreen_target(
+                'sizeAnchorTargetType', b'WidgetSizeAnchor', 'widget.sizeAnchor.targetType', 'usesFullscreenSizeAnchor(widget)'),
             'interactiveScrollbar': self.supports({
                 components / 'CCScrollBar.js': ('handleButton:', 'fixedHandleLength:', 'wheelScrollStep:',
                                                 'decrementButton:', 'incrementButton:', '_onHandleMove:'),

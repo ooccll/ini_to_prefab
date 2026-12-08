@@ -266,3 +266,73 @@ def test_installed_hd_exporter_keeps_both_widget_targets(size_anchor_ini):
     assert nodes['SizeOnly']['widget']['sizeAnchor'] == {
         'targetNodeId': nodes['SizeTarget']['widgetNodeId'], 'width': True, 'height': True,
     }
+
+
+def test_fullscreen_widget_targets_round_trip_independently(tmp_path):
+    project = DEFAULT_ASSETS_ROOT.parent
+    schema = project / 'packages/creator-luacpp-support/CreatorReader.fbs'
+    if not shutil.which('node') or not schema.is_file() or 'enum WidgetTargetType' not in schema.read_text('utf8'):
+        pytest.skip('requires the DX fullscreen Widget exporter')
+    assets = {'images': {}, 'fonts': {}, 'inputs': [], 'unknowns': []}
+    load_hd_project(project, assets)
+    assert assets['hdCapabilities']['widgetFullscreenPosition'] and assets['hdCapabilities']['widgetFullscreenSize']
+    path = write_ini(tmp_path,
+        Root={'._WndType': 'WndFrame', 'Width': 400, 'Height': 300,
+              'AnchorDst': 'client', 'AnchorArgs': 'CENTER,CENTER,0,0'},
+        Panel=window(10, 20, 80, 50),
+        Logo=window(25, 12, 40, 15, **{'._Parent': 'Panel'}, AnchorDst='client',
+                    AnchorArgs='BOTTOMLEFT,BOTTOMLEFT,30,-20', StretchAnchorDst='root',
+                    StretchAnchorArgs='false,0,true,-8'),
+        Strip=window(14, 25, 30, 16, AnchorDst='Panel', AnchorArgs='TOPLEFT,TOPLEFT,4,5',
+                     StretchAnchorDst='client', StretchAnchorArgs='true,-12,false,9'),
+        Cover=window(0, 0, 20, 20, AnchorDst='client', AnchorArgs='TOP,TOP,123,7', StretchAnchorDst='client'),
+        Disabled=window(0, 0, 20, 20, AnchorDst='client', AnchorArgs='CENTER,CENTER,0,0', AnchorDefault=1))
+    result = convert(path, assets)
+    objects = read_json(result.prefab_path)
+    for name in ('Root', 'Logo', 'Cover'):
+        _, widget = node_and_widget(objects, name)
+        assert (widget['_N$targetType'], widget['_target'], widget['alignMode']) == (1, None, 2)
+    _, logo = node_and_widget(objects, 'Logo')
+    assert (logo['_alignFlags'], logo['_left'], logo['_bottom']) == (12, 30, 20)
+    _, cover = node_and_widget(objects, 'Cover')
+    assert (cover['_alignFlags'], cover['_top'], cover['sizeAnchorTarget']) == (1, 7, None)
+    assert node_and_widget(objects, 'Disabled')[1].get('_N$targetType', 0) == 0
+    skipped = {row['node'] for row in result.report['layoutRefresh']['skipped']
+               if row['reason'] == 'dx_fullscreen_widget_requires_viewport'}
+    assert skipped == {'Root', 'Logo', 'Strip', 'Cover'}
+    assert not any(row['code'] == 'client_anchor_as_root' for row in result.report['warnings'])
+
+    decoded = subprocess.run(['node', Path(__file__).with_name('verify_hd_export.js'), result.prefab_path, project],
+                             check=True, capture_output=True, encoding='utf8', timeout=45)
+    root = json.loads(decoded.stdout)['root']
+    children = {child['object']['name']: child for child in root['children']}
+    assert root['object']['widget']['targetType'] == 'Fullscreen'
+    panel = children['Panel']
+    logo = panel['children'][0]['object']['widget']
+    assert logo['targetType'] == 'Fullscreen' and 'targetNodeId' not in logo
+    assert logo['sizeAnchor'] == {'targetNodeId': root['object']['widgetNodeId'], 'height': True, 'heightOffset': -8}
+    strip = children['Strip']['object']['widget']
+    assert strip['targetNodeId'] == panel['object']['widgetNodeId']
+    assert strip['sizeAnchor'] == {'targetType': 'Fullscreen', 'width': True, 'widthOffset': -12}
+    cover = children['Cover']['object']['widget']
+    assert cover['targetType'] == 'Fullscreen' and 'targetNodeId' not in cover
+    assert cover['sizeAnchor'] == {'targetType': 'Fullscreen', 'width': True, 'height': True}
+
+
+def test_fullscreen_size_respects_transformed_axes_and_button_paint(tmp_path):
+    assets = capabilities()
+    assets['hdCapabilities']['widgetFullscreenSize'] = True
+    path = write_ini(tmp_path,
+        Group=window(10, 20, 80, 50, PivotScaleX=2),
+        Nested=window(0, 0, 50, 25, **{'._Parent': 'Group'}, StretchAnchorDst='client'),
+        Button=window(1, 2, 80, 30, **{'._WndType': 'WndButton'}, Image='ui/Image/thumb.png',
+                      StretchAnchorDst='client', StretchAnchorArgs='true,-10,false,0'))
+    result = convert(path, assets)
+    objects = read_json(result.prefab_path)
+    _, nested = node_and_widget(objects, 'Nested')
+    assert nested['sizeAnchorHeight'] and not nested['sizeAnchorWidth']
+    assert any(w['code'] == 'hd_size_widget_static' and w['node'] == 'Nested' and w['axes'] == ['width']
+               for w in result.report['warnings'])
+    image, paint = node_and_widget(objects, 'Image_Bg')
+    assert paint['sizeAnchorTarget'] == image['_parent']
+    assert paint['sizeAnchorWidth'] and not paint['sizeAnchorHeight']

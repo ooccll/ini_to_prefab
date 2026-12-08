@@ -279,7 +279,8 @@ def _map_axis(attrs, cfg, source, dest, i, side, relative, offset, stretch, size
         attrs['_alignFlags'] |= flag
 
 
-def cross_widget_specs(objects, sections, layout, *, cross_widgets=True, size_anchors=None, frame_offsets=None):
+def cross_widget_specs(objects, sections, layout, *, cross_widgets=True, size_anchors=None, frame_offsets=None,
+                       fullscreen=False, instance_root=None):
     if frame_offsets is None:
         frame_offsets = frame_anchor_offsets(sections, layout) if cross_widgets else {}
     names = [name for name in sections
@@ -293,17 +294,20 @@ def cross_widget_specs(objects, sections, layout, *, cross_widgets=True, size_an
                 sizes[origin['section']] = {'w': size['width'], 'h': size['height']}
     size_anchors = size_anchors or {}
     return {name: cross_widget_spec(name, sections, layout, design_sizes=sizes,
+                                    fullscreen=fullscreen and name != instance_root,
                                     size_anchor=size_anchors.get(name), frame_offset=frame_offsets.get(name)) for name in names}
 
 
-def cross_widget_spec(name, sections, layout, *, size_anchor=None, design_sizes=None, frame_offset=None):
+def cross_widget_spec(name, sections, layout, *, size_anchor=None, design_sizes=None, frame_offset=None, fullscreen=False):
     if not frame_offset and not has_cross_anchor(name, sections):
         return None, None, None
     cfg = sections[name]
-    parent_cfg = sections.get(cfg.get('._Parent'))
+    parent_cfg = sections.get(cfg.get('._Parent'), {})
+    client = is_client_position(cfg)
+    viewport = fullscreen and client
     target = None
     try:
-        if parent_cfg is None:
+        if not parent_cfg and not viewport:
             raise ValueError('Root or external source has no parent coordinate frame')
         if (parent_cfg.get('._WndType') in FLOW or
                 (parent_cfg.get('._WndType') == 'Handle' and int(parent_cfg.get('HandleType') or 0)) or
@@ -313,8 +317,8 @@ def cross_widget_spec(name, sections, layout, *, size_anchor=None, design_sizes=
             raise ValueError('AnchorDefault disables the initial window position binding')
         if not cfg.get('AnchorDst') or not cfg.get('AnchorArgs'):
             raise ValueError('Cross-node Widget requires a source position relation')
-        client = is_client_position(cfg)
-        target = _root(name, sections) if client else resolve_anchor_target(name, cfg['AnchorDst'], sections)
+        if not viewport:
+            target = _root(name, sections) if client else resolve_anchor_target(name, cfg['AnchorDst'], sections)
         if name == target:
             raise ValueError('Widget cannot target itself')
         s, r, dx, dy = _args(cfg['AnchorArgs'])
@@ -329,14 +333,15 @@ def cross_widget_spec(name, sections, layout, *, size_anchor=None, design_sizes=
                     raise ValueError('Invalid source stretch flag')
                 if flag == 'true':
                     deltas[i] = _number(value)
-            if deltas != [None, None] and resolve_anchor_target(name, cfg['StretchAnchorDst'], sections) != target:
+            if deltas != [None, None] and (viewport or resolve_anchor_target(name, cfg['StretchAnchorDst'], sections) != target):
                 raise ValueError('Position and size constraints use different targets')
         if client:
-            # The client's measured coordinates belong to a different rectangle.
-            # Use the generated node sizes and the declared margins in the root frame.
-            if not design_sizes or name not in design_sizes or target not in design_sizes:
-                raise ValueError('Client anchor requires the generated source and root sizes')
-            source, dest = design_sizes[name], design_sizes[target]
+            # Native fullscreen margins need only the source extent. Older targets
+            # also need the root extent to approximate the client rectangle.
+            if not design_sizes or name not in design_sizes or (not viewport and target not in design_sizes):
+                raise ValueError('Client anchor requires the generated node sizes')
+            source = design_sizes[name]
+            dest = None if viewport else design_sizes[target]
         else:
             source, dest = _final_rects(name, target, sections, layout)
             if frame_offset:
@@ -349,6 +354,8 @@ def cross_widget_spec(name, sections, layout, *, size_anchor=None, design_sizes=
             size_follows = size_anchor is not None and size_anchor.offsets[i] is not None
             _map_axis(attrs, cfg, source, dest, i, sides[0][i], sides[1][i], _number(delta),
                       deltas[i], size_follows, check_position=not client)
+        if viewport:
+            attrs['_N$targetType'] = 1
     except ValueError as exc:
         return target, None, str(exc)
     return target, attrs, None

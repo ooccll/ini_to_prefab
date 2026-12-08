@@ -38,6 +38,8 @@ def _path(objects, source, target):
     while node is not None:
         ancestors.append(node)
         node = _parent(objects, node)
+    if target is None:  # The viewport has no node ID or local parent.
+        return ancestors, []
     target_path = []
     node = target
     while node not in ancestors:
@@ -166,7 +168,7 @@ def _widget_order(objects, links):
         source_path, target_path = _path(objects, owner, target)
         deps[owner]
         for node in source_path + [n for n in target_path if n != owner]:
-            if node in links and _axis_mask(links[node][1]) & _axis_mask(flags):
+            if node in links and (target is None or _axis_mask(links[node][1]) & _axis_mask(flags)):
                 deps[owner].add(node)
         if target in links:
             # Even two Widgets on independent axes are blocked by the engine
@@ -219,6 +221,26 @@ def _remove_components(objects, removed):
         rewrite(obj)
 
 
+def ensure_widget(objects, node, widget):
+    if widget:
+        if widget.get('_enabled', True) is False:
+            # The existing positioning pass deliberately let a component lay out
+            # this node, so reenabling the Widget must not revive old alignment.
+            widget.update(_alignFlags=0, _target=None, _descendantBaseline=None)
+        return widget
+    size = objects[node]['_contentSize']
+    widget = {
+        '__type__': 'cc.Widget', '_name': '', '_objFlags': 0, 'node': {'__id__': node}, '_id': '',
+        '_target': None, '_alignFlags': 0, '_left': 0, '_right': 0, '_top': 0, '_bottom': 0,
+        '_horizontalCenter': 0, '_verticalCenter': 0, '_isAbsLeft': True, '_isAbsRight': True,
+        '_isAbsTop': True, '_isAbsBottom': True, '_isAbsHorizontalCenter': True, '_isAbsVerticalCenter': True,
+        '_originalWidth': size['width'], '_originalHeight': size['height'],
+    }
+    objects[node]['_components'].append({'__id__': len(objects)})
+    objects.append(widget)
+    return widget
+
+
 def bind_cross_widgets(objects, sections, layout, report, *, specs=None, frame_offsets=None):
     from .hd_anchor_geometry import cross_widget_specs, frame_anchor_offsets, is_client_position, measured_runtime_root
     from .planning import _walk_refs
@@ -256,19 +278,20 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None, frame_o
         try:
             if not attrs:
                 raise ValueError(error or '缺少已核实的挂靠边距')
-            if name not in names or target not in names:
+            fullscreen = attrs.get('_N$targetType') == 1
+            if name not in names or (not fullscreen and target not in names):
                 raise ValueError('源节点或目标节点在结构精简后不可用')
-            owner_id, target_id = names[name], names[target]
-            if owner_id in {root, target_id}:
+            owner_id, target_id = names[name], names.get(target)
+            if not fullscreen and owner_id in {root, target_id}:
                 raise ValueError('根节点或自身不可作为跨节点挂靠源')
             if owner_id in explicit_cycles:
                 raise ValueError('源 INI 的挂靠约束形成循环')
-            if export_counts[owner_id] != 1 or export_counts[target_id] != 1:
+            if export_counts[owner_id] != 1 or (not fullscreen and export_counts[target_id] != 1):
                 raise ValueError('源节点或目标节点未唯一导出')
-            if records[name]['mode'] not in SYNTHETIC:
+            if records[name]['mode'] not in SYNTHETIC and not (fullscreen and owner_id == root):
                 raise ValueError('已有布局、显式约束或变换控制源节点')
             source_path, target_path = _path(objects, owner_id, target_id)
-            touched = set(source_path + target_path + [owner_id, target_id])
+            touched = set(source_path + target_path + [owner_id, target_id]) - {None}
             for node in touched:
                 if export_counts[node] != 1:
                     raise ValueError('挂靠路径包含未唯一导出的节点')
@@ -287,7 +310,11 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None, frame_o
                     raise ValueError('挂靠路径包含缩放、旋转或斜切')
             if projected.get(target_id) != projected.get(owner_id):
                 raise ValueError('坐标关系跨越滚动内容或轨道的运行时投影')
-            dx, dy = _design_translation(objects, owner_id, target_id, source_path, target_path, attrs)
+            if not fullscreen:
+                dx, dy = _design_translation(objects, owner_id, target_id, source_path, target_path, attrs)
+            elif not all(abs(attrs[field]) < 3.4e38 for field in
+                         ('_left', '_right', '_top', '_bottom', '_horizontalCenter', '_verticalCenter')):
+                raise ValueError('全屏挂靠边距超出导出范围')
             if measured_runtime_root(name, target, sections, layout):
                 # The checked root snapshot may precede a Lua resize. Anchor
                 # against the exported root even if a wrapper's origin changed.
@@ -333,16 +360,22 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None, frame_o
         if owner not in candidates:
             continue
         name, target, target_id, attrs, remove, descendant = candidates[owner]
-        widget = objects[widget_refs[owner]]
-        widget.update(attrs, _enabled=True, _target={'__id__': target_id})
+        fullscreen = target_id is None
+        widget = ensure_widget(objects, owner, components[owner].get('cc.Widget'))
+        widget.update(attrs, _enabled=True, _target=None if fullscreen else {'__id__': target_id})
         record = records[name]
         record.update(mode='widget_cross_node', alignFlags=attrs['_alignFlags'], target=target)
         if is_client_position(sections[name]):
             source = {key: sections[name][key] for key in ('AnchorDst', 'AnchorArgs', 'AnchorDefault')
                       if key in sections[name]}
-            record.update(mode='widget_client_as_root', source=source)
-            report['warnings'].append({'code': 'client_anchor_as_root', 'node': name, 'target': target,
-                                       'source': source, 'reason': '客户区位置锚点暂时相对 Prefab 根节点对齐'})
+            record['source'] = source
+            if fullscreen:
+                record.update(mode='widget_fullscreen', target='client', targetType='Fullscreen')
+                widget['alignMode'] = record['alignMode'] = WIDGET_ALIGN_ALWAYS
+            else:
+                record['mode'] = 'widget_client_as_root'
+                report['warnings'].append({'code': 'client_anchor_as_root', 'node': name, 'target': target,
+                                           'source': source, 'reason': '客户区位置锚点暂时相对 Prefab 根节点对齐'})
         else:
             # A source anchor follows its target even between window resizes.
             widget['alignMode'] = record['alignMode'] = WIDGET_ALIGN_ALWAYS
@@ -358,10 +391,11 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None, frame_o
             record['descendantBaseline'] = dict(baseline)
         # Write the same first-frame position the Widget will compute. A target
         # or an ancestor may already have moved to its corrected anchor.
-        dx, dy = _design_translation(objects, owner, target_id, *_path(objects, owner, target_id), attrs)
-        position = objects[owner]['_trs']['array']
-        position[0] += dx
-        position[1] += dy
+        if not fullscreen:
+            dx, dy = _design_translation(objects, owner, target_id, *_path(objects, owner, target_id), attrs)
+            position = objects[owner]['_trs']['array']
+            position[0] += dx
+            position[1] += dy
         for node in remove:
             if node in candidates:
                 continue

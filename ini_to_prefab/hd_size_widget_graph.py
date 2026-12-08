@@ -6,7 +6,8 @@ from typing import NamedTuple
 
 from .hd_size_anchor import MAX_FLOAT32, warn_size_anchor
 from .node_identity import source_node_ids
-from .hd_widget_graph import WIDGET_ALIGN_ALWAYS, _axis_mask, _children, _export_nodes, _parent, _path, _source_components, _stretch_mask
+from .hd_widget_graph import (WIDGET_ALIGN_ALWAYS, _axis_mask, _children, _export_nodes, _parent, _path,
+                              _source_components, _stretch_mask, ensure_widget)
 
 
 X, Y, WIDTH, HEIGHT = 1, 2, 4, 8
@@ -53,9 +54,10 @@ def _positions(objects, components):
     for node in components:
         widget = _enabled(components, node, 'cc.Widget')
         parent = _parent(objects, node)
-        if widget and parent is not None and (flags := widget.get('_alignFlags', 0)):
-            target = (widget.get('_target') or {}).get('__id__', parent)
-            if target in components and target != node:
+        if widget and (flags := widget.get('_alignFlags', 0)):
+            fullscreen = widget.get('_N$targetType') == 1
+            target = None if fullscreen else (widget.get('_target') or {}).get('__id__', parent)
+            if fullscreen or (target in components and target != node):
                 links[node] = (target, _axis_mask(flags), _stretch_mask(flags) << 2)
     return links
 
@@ -183,24 +185,20 @@ def _axis_conflicts(objects, components, layouts, positions, handle_autosizes):
     return conflicts
 
 
-def _size_widget(objects, node, widget):
-    if widget:
-        if widget.get('_enabled', True) is False:
-            # The existing positioning pass deliberately let a component lay out
-            # this node, so reenabling the Widget must not revive old alignment.
-            widget.update(_alignFlags=0, _target=None, _descendantBaseline=None)
-        return widget
-    size = objects[node]['_contentSize']
-    widget = {
-        '__type__': 'cc.Widget', '_name': '', '_objFlags': 0, 'node': {'__id__': node}, '_id': '',
-        '_target': None, '_alignFlags': 0, '_left': 0, '_right': 0, '_top': 0, '_bottom': 0,
-        '_horizontalCenter': 0, '_verticalCenter': 0, '_isAbsLeft': True, '_isAbsRight': True,
-        '_isAbsTop': True, '_isAbsBottom': True, '_isAbsHorizontalCenter': True, '_isAbsVerticalCenter': True,
-        '_originalWidth': size['width'], '_originalHeight': size['height'],
-    }
-    objects[node]['_components'].append({'__id__': len(objects)})
-    objects.append(widget)
-    return widget
+def _fullscreen_size_axes(objects, owner):
+    # KGUI assigns client width/height in local units. DX projects the viewport
+    # into parent space and divides by the owner's scale on each requested axis.
+    ancestors, _ = _path(objects, owner, None)
+    scales = [abs(scale) for scale in objects[owner]['_trs']['array'][7:9]]
+    for node in ancestors:
+        parent = objects[node]
+        trs = parent['_trs']['array']
+        if (trs[3:7] != [0, 0, 0, 1] or parent.get('_skewX') or parent.get('_skewY')
+                or not all(math.isfinite(v) and v != 0 for v in trs[7:10])):
+            return 0
+        for axis in range(2):
+            scales[axis] *= abs(trs[7 + axis])
+    return sum(mask for scale, (mask, _) in zip(scales, AXES) if math.isclose(scale, 1.0))
 
 
 def bind_size_widgets(objects, sections, report, specs):
@@ -227,29 +225,34 @@ def bind_size_widgets(objects, sections, report, specs):
     sizes = {}
     for name, spec in specs.items():
         owner, target = names.get(name), names.get(spec.target)
-        if owner is None or target is None:
+        fullscreen = spec.target is None
+        if owner is None or (not fullscreen and target is None):
             reason = '尺寸关联的源节点或目标节点在结构精简后不可用'
         elif owner == target:
             reason = '尺寸目标不能是节点自身'
-        elif export_counts[owner] != 1 or export_counts[target] != 1:
+        elif export_counts[owner] != 1 or (not fullscreen and export_counts[target] != 1):
             reason = '尺寸关联的源节点或目标节点未唯一导出'
         elif owner in scroll_contents:
             reason = 'ScrollView 内容节点由导出器投影为内部容器，无法导出其 Widget'
         else:
             reason = None
         if reason:
-            warn_size_anchor(report, name, sections[name], reason, target=spec.target)
+            warn_size_anchor(report, name, sections[name], reason, target=spec.target or 'client')
             continue
+        equivalent_axes = _fullscreen_size_axes(objects, owner) if fullscreen else SIZE
         for (axis, field), offset in zip(AXES, spec.offsets):
             if offset is None:
                 continue
             reason = conflicts[owner].get(axis)
-            target_size = objects[target]['_contentSize'][field]
+            if not equivalent_axes & axis:
+                reason = '全屏尺寸经过节点变换后与源客户区尺寸不一致'
+            # The runtime supplies the viewport span. Only node targets have a design size here.
+            target_size = 0 if fullscreen else objects[target]['_contentSize'][field]
             if reason is None and (not 0 <= target_size <= MAX_FLOAT32 or
                                    not math.isfinite(target_size + offset) or target_size + offset > MAX_FLOAT32):
                 reason = '目标尺寸或关联结果超过可导出的范围'
             if reason:
-                warn_size_anchor(report, name, sections[name], reason, target=spec.target, axes=[field])
+                warn_size_anchor(report, name, sections[name], reason, target=spec.target or 'client', axes=[field])
             else:
                 sizes[owner, axis] = target
 
@@ -273,17 +276,21 @@ def bind_size_widgets(objects, sections, report, specs):
         for (axis, field), offset in zip(AXES, spec.offsets):
             if (owner, axis) in blocked:
                 warn_size_anchor(report, name, sections[name], 'Widget 或 Layout 尺寸依赖形成循环',
-                                 target=spec.target, axes=[field])
+                                 target=spec.target or 'client', axes=[field])
             elif (owner, axis) in sizes:
                 offsets[field] = offset
         if not offsets:
             continue
         attrs = {'width': 'width' in offsets, 'height': 'height' in offsets,
                  'widthOffset': offsets.get('width', 0), 'heightOffset': offsets.get('height', 0)}
-        widget = _size_widget(objects, owner, components[owner].get('cc.Widget'))
-        widget.update(_enabled=True, alignMode=WIDGET_ALIGN_ALWAYS, sizeAnchorTarget={'__id__': names[spec.target]},
+        widget = ensure_widget(objects, owner, components[owner].get('cc.Widget'))
+        target = None if spec.target is None else {'__id__': names[spec.target]}
+        widget.update(_enabled=True, alignMode=WIDGET_ALIGN_ALWAYS, sizeAnchorTarget=target,
                       sizeAnchorWidth=attrs['width'], sizeAnchorHeight=attrs['height'],
                       sizeAnchorWidthOffset=attrs['widthOffset'], sizeAnchorHeightOffset=attrs['heightOffset'])
+        if spec.target is None:
+            widget['_N$sizeAnchorTargetType'] = 1
+            attrs['targetType'] = 'Fullscreen'
         if owner in handle_autosizes:
             handle_autosizes[owner]['_resize'] = 0
         for child in _children(objects, owner):
@@ -291,4 +298,4 @@ def bind_size_widgets(objects, sections, report, specs):
                     positions.get(child, (None,))[0] == owner):
                 components[child]['cc.Widget']['alignMode'] = WIDGET_ALIGN_ALWAYS
         if name in rows:
-            rows[name].update(alignMode=WIDGET_ALIGN_ALWAYS, sizeAnchor={'target': spec.target, **attrs})
+            rows[name].update(alignMode=WIDGET_ALIGN_ALWAYS, sizeAnchor={'target': spec.target or 'client', **attrs})

@@ -486,12 +486,16 @@ class PrefabBuilder:
         self.visual_assets = visual_assets or {"fonts":{},"images":{}}
         self.position_sections = sections
         self.size_anchors = {}
-        if self.visual_assets.get('hdCapabilities', {}).get('widgetSizeAnchor'):
+        capabilities = self.visual_assets.get('hdCapabilities', {})
+        if any(capabilities.get(key) for key in ('widgetSizeAnchor', 'widgetFullscreenSize', 'widgetFullscreenPosition')):
             from .hd_size_anchor import separate_size_anchors
-            self.position_sections, self.size_anchors = separate_size_anchors(sections, report)
+            self.position_sections, self.size_anchors = separate_size_anchors(
+                sections, report, fullscreen=capabilities.get('widgetFullscreenSize', False),
+                node_targets=capabilities.get('widgetSizeAnchor', False),
+                fullscreen_position=capabilities.get('widgetFullscreenPosition', False))
         from .hd_anchor_geometry import frame_anchor_offsets
         self.frame_anchor_offsets = (frame_anchor_offsets(sections, layout_facts)
-                                     if layout_facts and self.visual_assets.get('hdCapabilities', {}).get('crossWidgets') else {})
+                                     if layout_facts and capabilities.get('crossWidgets') else {})
         self.image_records = {image_key(r['rawPath']): r for r in self.visual_assets.get('images', {}).values()
                               if r.get('rawPath')}
         self.control_groups = {}
@@ -2354,14 +2358,18 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
                 resources.append({"path":str(path),"sha256":sha256(path)})
         report["warnings"].extend(options.visual_assets["unknowns"])
     from .hd_anchor_geometry import cross_widget_specs, is_client_position
+    capabilities = visual_assets.get('hdCapabilities', {})
     specs = cross_widget_specs(objects, builder.position_sections, layout, size_anchors=builder.size_anchors,
                                frame_offsets=builder.frame_anchor_offsets,
-                               cross_widgets=visual_assets.get('hdCapabilities', {}).get('crossWidgets', False))
+                               cross_widgets=capabilities.get('crossWidgets', False),
+                               fullscreen=capabilities.get('widgetFullscreenPosition', False),
+                               instance_root=audit.get('subtreeSelection', {}).get('root'))
     # Resolved targets (including unnamed ancestors reached via "..") must
     # survive automatic Handle folding and button background merging.
-    protected = {target for target, attrs, _ in specs.values() if attrs}
+    protected = {target for target, attrs, _ in specs.values() if attrs and target is not None}
     protected.update(name for name in specs if is_client_position(sections[name]))
-    protected.update(anchor.target for anchor in builder.size_anchors.values())
+    protected.update(anchor.target if anchor.target is not None else name
+                     for name, anchor in builder.size_anchors.items())
     if protected:
         audit = dict(audit, hdWidgetTargets=protected)
     from .lua_bind import read_lua_bindings
@@ -2400,7 +2408,6 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         layout = dict(layout, buttonHitGeometry=hit_geometry)
     bind_button_image_sizes(objects, builder)
     bind_hit_areas(objects, builder)
-    capabilities = visual_assets.get('hdCapabilities', {})
     from .hd_alpha import bind_global_alpha
     bind_global_alpha(objects, builder, capabilities)
     if capabilities.get('spriteExt', capabilities.get('spriteBackgroundBlur', False)):

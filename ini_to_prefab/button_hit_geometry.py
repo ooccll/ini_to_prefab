@@ -115,7 +115,7 @@ def _hit_rect(objects, components, button, handle, controlled):
     if button in controlled or objects[button].get('_migrationOrigin', {}).get('scriptScrollPosition'):
         raise ValueError('按钮尺寸或位置由滚动组件控制')
     widget = _enabled(components, button, 'cc.Widget') or {}
-    target = (widget.get('_target') or {}).get('__id__', parent)
+    target = None if widget.get('_N$targetType') == 1 else (widget.get('_target') or {}).get('__id__', parent)
     if (target != parent and widget.get('_alignFlags') and
             objects[button]['_trs']['array'][7:9] != [1, 1]):
         raise ValueError('缩放按钮使用非直属父节点的 Widget，有效边距无法静态补偿')
@@ -158,6 +158,8 @@ def _rebase_widgets(objects, changed, records):
             continue
         owner = widget['node']['__id__']
         target = (widget.get('_target') or objects[owner].get('_parent') or {}).get('__id__')
+        if widget.get('_N$targetType') == 1:
+            target = None
         source = changed.get(owner)
         destination = changed.get(target)
         record = records.get(source_section(objects[owner]), {})

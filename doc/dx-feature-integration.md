@@ -125,6 +125,19 @@ DX r6951 的 `cc.LayoutCellMargin` 可设置 Layout 直属子节点的四边外�
 
 `node tests/verify_layout_cell_margin.js` 使用目标 DX 的实际 Layout 和 Widget 模块验证四边、换行、显隐和尺寸变化。`python -m pytest -q tests/test_dx_integration.py -k cell_margin` 验证两类容器的一键转换和 FlatBuffers 往返。 [Flex 映射](../ini_to_prefab/flex_layout.py) · [导出回归](../tests/test_dx_integration.py)
 
+### 3.11 Widget 全屏挂靠与尺寸跟随
+
+DX r7137 为现有 `cc.Widget` 增加两个独立的全屏目标。转换器分别核验引擎、节点导出器与 FlatBuffers 定义，结果记录在 `hdCapabilities.widgetFullscreenPosition` 和 `widgetFullscreenSize`。
+
+| INI 声明 | 写入 Prefab | 转换报告 |
+|---|---|---|
+| `AnchorDst=client` 且位置挂靠有效 | `_N$targetType=1`，清空节点目标，按 `AnchorArgs` 写边距，使用 `ALWAYS` | `positioning.nodes[].mode=widget_fullscreen` |
+| `StretchAnchorDst=client` 且至少启用一个轴 | `_N$sizeAnchorTargetType=1`，清空尺寸节点目标，按 `StretchAnchorArgs` 写宽高开关与增量 | `positioning.nodes[].sizeAnchor.targetType=Fullscreen` |
+
+主界面根显式声明有效的客户区挂靠时也可使用全屏。提取为独立 Prefab 的动态模板根保留实例定位。静态文件保留源初始几何，Creator 引擎在节点挂入场景后按实际视口刷新，制作器预制预览使用 1280×960。转换器的静态预览在 `layoutRefresh.skipped` 标记需要视口的节点。旧版 DX 和 VK 沿用既有回退。
+
+回归覆盖全屏位置搭配节点尺寸、节点位置搭配全屏尺寸、两个目标均为全屏、单轴跟随及旧版回退，通过实际 DX 导出器和 FlatBuffers 解码核对目标类型和引用。r7137 的 `parser/Widget.js` 在游戏产物中固定写入 `isAlignOnce=true`。游戏内切换分辨率时的刷新由原生客户端处理，需在对应客户端版本验证。[Widget 导出回归](../tests/test_hd_widget_size_anchor.py)
+
 ## 4. 多语言扩展与现有映射回归
 
 **富文本与五表限制。** [词条解析](../ini_to_prefab/hd_localization.py)处理公共表、根节点私表以及目标 TXT 优先、KBT 后备的规则。普通文字绑定到实际显示的 Label。启用富文本、词条的 `<text>…</text>` 分段可验证且尺寸模式可映射时，生成 `cc.RichText + cc.Localization`。支持分段文字、换行、引号、`<KEY …>` 和可用同一 TTF 表达的字号与颜色。分段含未知属性、不匹配的字体、描边或阴影时保留静态文字并告警。输入框和占位文字沿用静态文案。见[富文本映射](../ini_to_prefab/hd_rich_text.py)。

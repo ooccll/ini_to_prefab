@@ -150,3 +150,15 @@ def test_root_constraint_stays_static_with_evidence():
     cfg['Panel'].update(AnchorDst='client', AnchorArgs='TOPLEFT,TOPLEFT,0,0')
     assert has_cross_anchor('Panel', cfg)
     assert 'no parent' in cross_widget_spec('Panel', cfg, {})[2]
+
+
+def test_position_only_fullscreen_build_keeps_position_when_size_cannot_export():
+    from ini_to_prefab.hd_size_anchor import separate_size_anchors
+
+    cfg = sections(AnchorDst='client', AnchorArgs='TOP,TOP,0,9', StretchAnchorDst='client')
+    report = {'warnings': []}
+    positions, sizes = separate_size_anchors(cfg, report, node_targets=False, fullscreen_position=True)
+    assert not sizes and report['warnings'][0]['source']['StretchAnchorDst'] == 'client'
+    target, attrs, reason = cross_widget_spec('Source', positions, {}, fullscreen=True,
+                                              design_sizes={'Source': {'w': 30, 'h': 16}})
+    assert (target, reason, attrs['_N$targetType'], attrs['_alignFlags'], attrs['_top']) == (None, None, 1, 1, 9)

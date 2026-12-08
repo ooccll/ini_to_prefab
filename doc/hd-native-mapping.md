@@ -81,13 +81,15 @@ DX r6191 的五态字体字段写在 `cc.Toggle`，仅支持旧字段的 DX 写�
 
 `positioning.nodes` 中的 `widget_cross_node` 表示已经写入动态关系。未唯一导出、存在环、由其它布局控制、几何不一致或缺少足够证据的关系，在 `hd_cross_widget_static` 中附有源字段和原因。真实验收可用 `MacroSettingPanel.ini` 的 `Image_Bg_770x510_Ornament`，改变兄弟背景的尺寸后，装饰图应保持右下对齐。
 
-当子节点声明 `AnchorDst=client` 时，转换器暂用 Prefab 根节点代替游戏客户区，按 `AnchorArgs` 设置 Widget 并计算初始位置。多层子节点也直接挂根，单边锚点仅调整对应轴。例如 `LoginPassword/WndLogo` 的 `BOTTOMLEFT,BOTTOMLEFT,30,-20` 对应 Left=30、Bottom=20。根节点与客户区大小或位置不同时，控件跟随根节点。报告中的 `widget_client_as_root` 和发布告警 `client_anchor_as_root` 记录原始声明与实际目标，供后续接入客户区挂靠时核对。根节点自身的位置由实例控制，尺寸关联继续按下节处理。
+支持全屏位置挂靠的 DX 将 `AnchorDst=client` 映射到 Widget 的「全屏」位置目标。例如 `LoginPassword/WndLogo` 的 `BOTTOMLEFT,BOTTOMLEFT,30,-20` 对应 Left=30、Bottom=20，窗口移动后仍相对客户区左下角定位。单边挂靠只控制声明的轴。`AnchorDst=root` 继续引用预制根节点。缺少全屏位置能力的旧工程沿用子节点挂根的近似映射，并记录 `client_anchor_as_root`。独立导出的动态模板根位置由实例控制。详见 [DX 全屏挂靠与尺寸跟随](dx-feature-integration.md#311-widget-全屏挂靠与尺寸跟随)。
 
 ## Widget 尺寸跟随
 
 支持「尺寸跟随」的 HD 工程会把 `StretchAnchorDst` 写入同一个 Widget 的「尺寸目标」。`StretchAnchorArgs` 的四项依次对应「跟随宽度、宽度增量、跟随高度、高度增量」。例如 `true,-8,false,0` 表示宽度始终为目标宽度减 8，高度保留原值。结果最小为 0。只写尺寸目标时，宽高都跟随，增量均为 0。
 
 位置目标和尺寸目标可以指向不同节点，也可以单独配置尺寸跟随。成功绑定的 Widget 使用 `ALWAYS`，在 Creator 运行时目标尺寸变化后持续刷新。目标工程的引擎或导出器缺少此扩展时，沿用原有的挂靠和双边拉伸转换。
+
+支持全屏尺寸跟随的 DX 将 `StretchAnchorDst=client` 映射到「全屏」尺寸目标。例如 `StretchAnchorArgs=true,-12,false,0` 使宽度随客户区减 12，高度沿用源值。位置仍可指向其它节点。已知缩放或旋转使全屏投影与旧端尺寸计算不等价时，按轴记录 `hd_size_widget_static` 并保留源值。
 
 可在转换报告的 `positioning.nodes[].sizeAnchor` 查看实际绑定。例如 `CoinShop/CoinShop_FaceSave.ini` 中，`Image_BgPopUp_Glassmorphism` 的尺寸目标是兄弟节点 `Image_Bg`，宽高都跟随。目标在 Prefab 外、同轴循环或其它尺寸控制无法等价转换时，`hd_size_widget_static` 会记录原因和源字段。
 
