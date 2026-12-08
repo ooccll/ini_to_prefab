@@ -257,4 +257,25 @@ checks.forEach(cell => cell.setActive(false));
 verifyFilter(267, 0, []);
 checks[0].setActive(true);
 verifyFilter(267, 32, [[0, 0]]);
+// FiltersCommon's single Wnd_FilterGroup can become taller than the 81px
+// fixed-height column. It still occupies one band and controls only the width.
+const options = new SceneNode('Options', 252, 81, root);
+const group = new SceneNode('Group', 252, 65, options);
+group.addComponent(CellMargin, {marginBottom: 16});
+new SceneNode('__LayoutEmpty', 0, 0, options);
+const column = options.addComponent(Layout, {
+    type: Layout.Type.GRID, resizeMode: Layout.ResizeMode.CONTAINER,
+    startAxis: Layout.AxisDirection.VERTICAL, horizontalDirection: Layout.HorizontalDirection.CENTER,
+    verticalDirection: Layout.VerticalDirection.TOP_TO_BOTTOM,
+});
+column.updateLayout();
+group.setContentSize(260, 96);
+column.updateLayout();
+assert.deepEqual([group.x, group.y, options.width, options.height], [0, 0, 260, 81]);
+group.setActive(false);
+column.updateLayout();
+assert.deepEqual([options.width, options.height], [0, 81]);
+group.setActive(true);
+column.updateLayout();
+assert.deepEqual([options.width, options.height], [260, 81]);
 console.log('DX Creator Flex layout checks passed');

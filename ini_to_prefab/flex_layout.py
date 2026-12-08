@@ -11,6 +11,7 @@ ITEM_SIZE_FIELDS = ('FlexGrow', 'FlexShrink', 'FlexBasis', 'AspectRatio', *SIZE_
 MARGIN_FIELDS = tuple('FlexMargin' + edge for edge in EDGES)
 ITEM_FIELDS = (*ITEM_SIZE_FIELDS, *MARGIN_FIELDS)
 FLEX_TYPES = {'FlexHandle', 'WndFlexContainer'}
+LIST_TYPES = {'WndList', 'WndTreeList'}
 
 
 def _margin_source(cfg):
@@ -170,7 +171,7 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
     wrap = float(cfg.get('Wrap', ROW_DEFAULTS['Wrap']))
     if wrap not in {0, 1}:
         raise ValueError(f'Wrap={cfg["Wrap"]} 使用了反向换行')
-    if cell_margins and not wrap:
+    if cell_margins and not wrap and not auto_length:
         raise ValueError('带外边距的单行 Layout 在交叉轴只限制范围，当前仅映射换行 Grid')
     if (not auto_length and builder._layout_resize(cfg)) or any(float(cfg.get(key, 0)) for key in SIZE_LIMITS):
         raise ValueError('需要没有 Flex 尺寸限制的固定容器')
@@ -188,19 +189,21 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
     if any(value < 0 or not math.isfinite(value) for value in padding.values()):
         raise ValueError('Layout 需要有限的非负内边距')
     horizontal = direction == 2
+    size_child = None
     if auto_length:
-        if not horizontal or wrap != 1:
-            raise ValueError('当前自动高度映射需要横向正排并换行')
         if justify not in (0, 1):
             raise ValueError('自动长度暂不支持该主轴间距')
+        cross_axis = 1 if horizontal else 0
         size_anchor = builder.size_anchors.get(name)
-        if cfg.get('StretchAnchorDst') and (size_anchor is None or size_anchor.offsets[1] is not None):
-            raise ValueError('容器高度使用尺寸挂靠，或尺寸目标无法静态解析')
+        if cfg.get('StretchAnchorDst') and (size_anchor is None or size_anchor.offsets[cross_axis] is not None):
+            raise ValueError('内容增长轴使用尺寸挂靠，或尺寸目标无法静态解析')
         if any(float(cfg.get(key, default)) != default for key, default in (
                 ('PivotX', .5), ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0))):
             raise ValueError('容器的轴心或变换与自动长度的起始边冲突')
-        if builder.sections.get(cfg.get('._Parent'), {}).get('._WndType') in FLEX_TYPES:
+        if builder.sections.get(cfg.get('._Parent'), {}).get('._WndType') in FLEX_TYPES | LIST_TYPES:
             raise ValueError('嵌套 Flex 的尺寸由外层排版计算')
+        if not wrap:
+            size_child = _prove_single_band(builder, name, cfg, children, horizontal, padding, cell_margins)
     equal_children = _equal_flex_children(builder, children, horizontal, wrap, cell_margins)
     fields = ('AspectRatio', *SIZE_LIMITS) if equal_children else ITEM_SIZE_FIELDS
     if cell_margins is None:
@@ -208,7 +211,7 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
     facts = (builder.layout_facts or {}).get('nodes', {})
     for child in children:
         item = builder.sections[child]
-        if cfg.get('._WndType') == 'WndFlexContainer' and not item.get('._WndType', '').startswith('Wnd'):
+        if cfg['._WndType'] != 'FlexHandle' and not item.get('._WndType', '').startswith('Wnd'):
             raise ValueError(f'{child} 不是参与源窗口 Flex 排列的子窗口')
         for field in fields:
             if float(item.get(field, 0)) != 0:
@@ -229,10 +232,55 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
     if auto_length:
         # The cross axis exactly encloses the bands, so CENTER has zero free space.
         # This selects DX's band measurement even when no visible cell has margins.
-        options.update(resize=1, vertical_direction=2, spacing_x=0, spacing_y=0)
+        options.update(layout_type=3, resize=1, spacing_x=0, spacing_y=0)
+        options['vertical_direction' if horizontal else 'horizontal_direction'] = 2
     max_delta = measure_layout_offset(builder, name, options, padding=padding, margins=cell_margins,
-                                      pin_cross=not wrap)
+                                      pin_cross=not wrap and not auto_length, allow_size_child=size_child)
     return {**padding, '_layoutOptions': options}, max_delta
+
+
+def _prove_single_band(builder, name, cfg, children, horizontal, padding, margins):
+    # A single cell stays on its own band even if it overflows. Its independent
+    # main-axis size binding does not participate in cross-axis measurement.
+    if len(children) == 1:
+        child = children[0]
+        binding = builder.size_anchors.get(child)
+        return child if binding and binding.offsets[int(horizontal)] is None else None
+    dimension, before, after = ('Width', 'Left', 'Right') if horizontal else ('Height', 'Top', 'Bottom')
+    owner_size = builder._node_size(name)[0 if horizontal else 1]
+    available = owner_size - padding['Padding' + before] - padding['Padding' + after]
+    if not children or dimension not in cfg or cfg.get('StretchAnchorDst') or available <= 0:
+        raise ValueError('Wrap=0 缺少可核实的固定主轴空间或子项')
+    total = 0
+    for child in children:
+        item = builder.sections[child]
+        if (dimension not in item or builder._layout_resize(item) or item.get('StretchAnchorDst')
+                or item.get('._WndType') not in {'WndWindow', 'WndButton', 'WndCheckBox', 'WndListNode', 'WndTreeNode',
+                                                  'Image', 'Box', 'Handle'}
+                or (item.get('._WndType') == 'Handle' and float(item.get('HandleType', 0)) != 0)):
+            raise ValueError(f'Wrap=0 的 {child} 主轴尺寸可变，Grid 可能折行')
+        extent = _source_float(item[dimension], f'{child}.{dimension}')
+        if extent < 0:
+            raise ValueError(f'{child} 的主轴尺寸无效')
+        edges = (margins or {}).get(child, {})
+        total += extent + edges.get(before, 0) + edges.get(after, 0)
+    if total > available:
+        raise ValueError(f'Wrap=0 全部子项占用 {total:g}，超过主轴 {available:g}，保留源单行或单列')
+    return None
+
+
+def _check_tree_children(builder, children):
+    last = None
+    for child in children:
+        item = builder.sections[child]
+        if item.get('._WndType') != 'WndTreeNode':
+            continue
+        level = int(item.get('Level', 0))
+        if last is not None and level > last:
+            raise ValueError(f'{child} 的可见性依赖上级树节点的展开状态')
+        if _source_float(item.get('IndentWidth', 0), 'IndentWidth'):
+            raise ValueError(f'{child} 使用树节点专用缩进 IndentWidth')
+        last = level
 
 
 def _flex_source(cfg):
@@ -247,9 +295,8 @@ def flex_row_grids(builder):
     grids = {}
     scroll_layouts = {spec.get('content') for spec in builder.scroll_specs.values()
                       if spec.get('layout', 'none') != 'none'}
-    scroll_contents = {spec.get('content') for spec in builder.scroll_specs.values()}
-    scroll_contents.update(cfg[key] for cfg in builder.sections.values() if cfg.get('._WndType') == 'WndScroll'
-                           for key in ('ScrollContainer', 'ScrollHandle') if cfg.get(key))
+    scroll_contents = {builder.scroll_content(owner)[0] for owner, cfg in builder.sections.items()
+                       if cfg.get('._WndType') == 'WndScroll' or owner in builder.scroll_specs}
     capabilities = builder.visual_assets.get('hdCapabilities', {})
     supports_arrangement = capabilities.get('layoutArrangement')
     supports_margins = capabilities.get('layoutCellMargin')
@@ -265,7 +312,7 @@ def flex_row_grids(builder):
                 'source': root_source, 'reason': '预制根在当前预制内没有直属父 Layout，外边距保留为源事实。'})
     for name, cfg in builder.sections.items():
         typ = cfg.get('._WndType')
-        if typ not in FLEX_TYPES:
+        if typ not in FLEX_TYPES | LIST_TYPES:
             continue
         children = builder.children.get(name, [])
         source = {child: fields for child in children if (fields := _margin_source(builder.sections[child]))}
@@ -276,9 +323,16 @@ def flex_row_grids(builder):
                 child_sizing[child] = {key: item[key] for key in (*ITEM_SIZE_FIELDS, 'Width', 'Height', 'AutoSize')
                                        if key in item}
         try:
-            auto_length = float(cfg.get('AutoLength', 0)) != 0
+            auto_flag = int(cfg.get('AutoLength', 0))
+            if auto_flag not in (0, 1):
+                raise ValueError('AutoLength 的 INI 值超出已核实的 0/1 范围')
+            auto_length = auto_flag == 1
+            if typ in LIST_TYPES and not auto_length:
+                continue
+            if typ == 'WndTreeList':
+                _check_tree_children(builder, children)
             parsed_margins = _cell_margins(source)
-            if typ == 'WndFlexContainer' and name in builder.scroll_specs:
+            if typ != 'FlexHandle' and name in builder.scroll_specs:
                 if parsed_margins or auto_length:
                     raise ValueError('滚动组件使用独立的内容节点排列')
                 continue
@@ -322,11 +376,18 @@ def flex_row_grids(builder):
                 warning['childMargins'] = source
             if child_sizing:
                 warning['childSizing'] = child_sizing
+            if typ == 'WndTreeList':
+                warning['treeNodes'] = {child: {key: builder.sections[child][key]
+                    for key in ('Level', 'IndentWidth') if key in builder.sections[child]}
+                    for child in children if builder.sections[child].get('._WndType') == 'WndTreeNode'}
             builder.report['warnings'].append(warning)
             continue
         grids[name] = grid
         if '_layoutOptions' in grid:
             record_arrangement(builder, name, _flex_source(cfg), grid['_layoutOptions'], max_delta)
+            if typ in LIST_TYPES:
+                builder.report['warnings'].append({'code': 'list_layout_only', 'node': name, 'type': typ,
+                    'reason': 'Layout 处理当前直属节点的排列和尺寸；列表选择、数据绑定及树交互保留为源事实。'})
             if grid['_layoutOptions']['resize'] == 2:
                 builder.visual_bindings[name]['layoutArrangement']['childSizing'] = child_sizing
         if cell_margins:
@@ -362,14 +423,20 @@ def pin_auto_length_origins(builder):
         node = builder.objects[node_id]
         anchor = node['_anchorPoint']
         size = node['_contentSize']
-        offset = (1 - anchor['y']) * size['height']
-        anchor['y'] = 1
-        node['_trs']['array'][1] += offset
+        height = options['start_axis'] == 0
+        axis, field, fixed = ('y', 'height', 1) if height else ('x', 'width', 0)
+        index = int(height)
+        offset = (fixed - anchor[axis]) * size[field]
+        anchor[axis] = fixed
+        node['_trs']['array'][index] += offset
         for ref in node['_children']:
-            builder.objects[ref['__id__']]['_trs']['array'][1] -= offset
+            builder.objects[ref['__id__']]['_trs']['array'][index] -= offset
         # Creator skips updateLayout when every child is inactive. A zero-sized
         # trailing node keeps the empty band measurable without moving real cells.
-        marker = builder.internal_child_name(node_id, '__LayoutEmpty')
+        marker = builder.internal_child_name(node_id, '__LayoutEmpty', ignore_case=True)
         builder.add_internal_node(name, marker, 'layout-empty', node_id, 0, 0, 0, 0)
-        builder.visual_bindings[name]['layoutArrangement'].update(
-            autoLengthAxis='height', emptyLayoutNode=marker)
+        binding = builder.visual_bindings[name]['layoutArrangement']
+        binding.update(autoLengthAxis=field, emptyLayoutNode=marker)
+        if float(builder.sections[name].get('Wrap', 1)) == 0:
+            binding['singleBandChildren'] = list(builder.children.get(name, []))
+            binding['singleBandLimit'] = '按 INI 声明的子项证明单行或单列；运行时追加或改变多项的主轴尺寸需重新核对。'

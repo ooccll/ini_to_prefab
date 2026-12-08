@@ -21,7 +21,7 @@ def _rect(fact):
     return rect
 
 
-def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_cross=False):
+def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_cross=False, allow_size_child=None):
     """Measure comparable initial positions. An empty flow has no measured offset."""
     facts = (builder.layout_facts or {}).get('nodes', {})
     owner = facts.get(name, {})
@@ -43,7 +43,7 @@ def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_
     active_children = []
     for child in builder.children.get(name, []):
         cfg = builder.sections[child]
-        if (any(cfg.get(key) for key in ('AnchorArgs', 'StretchAnchorArgs'))
+        if (cfg.get('AnchorArgs') or (cfg.get('StretchAnchorArgs') and child != allow_size_child)
                 or any(_num(cfg.get(key), default) != default for key, default in (
                     ('PivotX', .5), ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0)))
                 or cfg.get('._WndType') in {'WndPage', 'TreeLeaf'}):
@@ -74,7 +74,7 @@ def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_
         main = rect[dimensions[0]] if equal_size is None else equal_size
         outer = before[0] + main + after[0]
         cross = before[1] + rect[dimensions[1]] + after[1]
-        if outer > available[0]:
+        if outer > available[0] and not (autosize and directions[0] != 2):
             raise ValueError(f'{child} 超出主轴可用空间')
         if grid and members and length + gaps[0] + outer > available[0]:
             lines.append((members, length, thickness))
@@ -89,7 +89,7 @@ def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_
     def distribute(index, occupied, count):
         free = available[index] - occupied
         around = options.get('spacing_mode_' + axes[index].lower()) == 1
-        if free < -1e-5 and (index == 0 or around or directions[index] == 2):
+        if free < -1e-5 and (around or directions[index] == 2 or (index == 0 and not autosize)):
             raise ValueError('子项排列超出可用空间')
         extra = max(0, free) / count if around else 0
         start = extra / 2 if around else (max(0, free) / 2 if directions[index] == 2 else 0)

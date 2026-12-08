@@ -720,7 +720,7 @@ class PrefabBuilder:
             node["_children"].extend({"__id__": child_id} for child_id in edit_children)
         elif typ == "WndScroll" or (typ in {"WndList", "WndTreeList", "WndFlexContainer"} and name in self.scroll_specs):
             component_ids.extend(self._scroll(name, node_id, cfg))
-        elif typ in {"WndList", "WndTreeList"}:
+        elif typ in {"WndList", "WndTreeList"} and not _bool(cfg.get('AutoLength')):
             self.report["warnings"].append({"code": "container_mapping_requires_decision", "node": name, "type": typ})
         elif typ in {"WndSFX", "SFX"}:
             component_ids.append(self._sfx(name, node_id, cfg))
@@ -1679,6 +1679,20 @@ class PrefabBuilder:
             self.pending_widgets.append((component_id, name, target_name))
         return component_id
 
+    def scroll_content(self, name):
+        """Return the selected content section and whether it was inferred from a sole child."""
+        explicit = self.scroll_specs.get(name, {}).get('content')
+        if explicit:
+            return explicit, False
+        cfg = self.sections[name]
+        links = {cfg[k] for k in ('ScrollHandle', 'ScrollContainer') if cfg.get(k)}
+        if len(links) == 1:
+            return next(iter(links)), False
+        children = self.children.get(name, [])
+        if not links and len(children) == 1:
+            return children[0], True
+        return None, False
+
     def _finalize_references(self) -> None:
         for component_id, name, target_name in self.pending_widgets:
             target = self.node_ids.get(target_name)
@@ -1687,16 +1701,12 @@ class PrefabBuilder:
             else:
                 self.objects[component_id]["_target"] = {"__id__": target}
         for name, node_id in list(self.node_ids.items()):
-            cfg = self.sections.get(name, {})
             scroll_ids = [r["__id__"] for r in self.objects[node_id]["_components"]
                           if self.objects[r["__id__"]]["__type__"] == "cc.ScrollView"]
             if not scroll_ids: continue
             spec = self.scroll_specs.get(name, {})
-            links = {cfg[k] for k in ("ScrollHandle", "ScrollContainer") if cfg.get(k)}
-            content_name = spec.get("content")
-            if not content_name and len(links) == 1: content_name = next(iter(links))
-            if not content_name and not links and len(self.children.get(name, [])) == 1:
-                content_name = self.children[name][0]
+            content_name, inferred = self.scroll_content(name)
+            if inferred:
                 self.report["warnings"].append({"code": "scroll_content_inferred", "node": name, "target": content_name})
             content_id = self.node_ids.get(content_name)
             if content_id is None or content_name not in self._subtree_names(name) or content_name == name:

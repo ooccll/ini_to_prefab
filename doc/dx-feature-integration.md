@@ -144,6 +144,16 @@ DX r7137 为现有 `cc.Widget` 增加两个独立的全屏目标。转换器分�
 
 回归覆盖全屏位置搭配节点尺寸、节点位置搭配全屏尺寸、两个目标均为全屏、单轴跟随及旧版回退，通过实际 DX 导出器和 FlatBuffers 解码核对目标类型和引用。r7137 的 `parser/Widget.js` 在游戏产物中固定写入 `isAlignOnce=true`。游戏内切换分辨率时的刷新由原生客户端处理，需在对应客户端版本验证。[Widget 导出回归](../tests/test_hd_widget_size_anchor.py)
 
+### 3.12 Flex 内容自动长度
+
+`AutoLength=1` 控制 Flex 的交叉轴。行方向按内容增高，列方向按内容增宽。转换器核对 INI 默认值、源容器尺寸和直属子项矩形，再写入 DX 原生 `cc.Layout` 的 `Grid + CONTAINER`。负内边距按旧端 Yoga 规则取零。高度从上边缘变化，宽度从左边缘变化。普通单行 `HandleType=3` 另按 Item 的 `AutoSize` 规则判断，省略宽、高和 `AutoSize` 时等同于显式开启。
+
+支持 `FlexHandle`、`WndFlexContainer` 以及布局可独立确定的 `WndList`、`WndTreeList`。多层树的展开关系、树节点专用缩进、增长轴的尺寸挂靠、滚动内容接管、逐项伸缩及无法匹配源矩形的配置保留静态结果，原因写入 `container_mapping_requires_decision`。列表的选择和数据绑定仍需由业务实现。
+
+DX 在最后一个活动子项隐藏后会跳过布局。自动长度容器在原有子项之后保留一个始终活动、尺寸为零、没有组件的内部节点 `__LayoutEmpty`，使空内容能收回到内边距。重名时自动选用空闲名称。`visualBindings.<容器>.layoutArrangement` 记录增长轴、内部节点名、源字段和初始几何偏差。按子项数量遍历时应识别该内部节点。
+
+`Wrap=0` 只在 INI 可证明现有子项始终属于同一行或列时启用。单个子项可以超出主轴；多项须计入全部初始隐藏项和主轴外边距，确认固定尺寸之和能放下。其余情况保留旧端单行或单列的初始矩形。报告的 `singleBandChildren` 列出据以判定的子项；运行时追加子项或修改多个子项的主轴尺寸，需要重新核对这项条件。
+
 ## 4. 多语言扩展与现有映射回归
 
 **富文本与五表限制。** [词条解析](../ini_to_prefab/hd_localization.py)处理公共表、根节点私表以及目标 TXT 优先、KBT 后备的规则。普通文字绑定到实际显示的 Label。启用富文本、词条的 `<text>…</text>` 分段可验证且尺寸模式可映射时，生成 `cc.RichText + cc.Localization`。支持分段文字、换行、引号、`<KEY …>` 和可用同一 TTF 表达的字号与颜色。分段含未知属性、不匹配的字体、描边或阴影时保留静态文字并告警。输入框和占位文字沿用静态文案。见[富文本映射](../ini_to_prefab/hd_rich_text.py)。

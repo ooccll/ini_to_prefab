@@ -86,7 +86,7 @@ def arranged_flex(*, container_type, justify, wrap, bounds, vertical=False, capa
                     **({'Wrap': str(wrap)} if wrap is not None else {}),
                     'FlexDirection': '0' if vertical else '2', **(container_fields or {})},
     }
-    item_type = 'WndButton' if container_type == 'WndFlexContainer' else 'Image'
+    item_type = 'WndButton' if container_type.startswith('Wnd') else 'Image'
     rects = {name: dict(zip(('x', 'y', 'w', 'h'), box))
              for name, box in zip(('Options', *(f'Item{i}' for i in range(1, len(bounds)))), bounds)}
     for name, rect in rects.items():
@@ -136,6 +136,45 @@ def test_empty_auto_length_retains_padding_and_can_reflow():
     assert layouts[0]['_resize'] == 1 and binding['layoutArrangement']['autoLengthAxis'] == 'height'
 
 
+@pytest.mark.parametrize('kind', ['FlexHandle', 'WndFlexContainer', 'WndList', 'WndTreeList'])
+def test_column_auto_length_computes_width_and_preserves_height(kind):
+    bounds = [(0, 0, 65, 50), (0, 0, 40, 30), (40, 0, 25, 30)]
+    layouts, _, binding = arranged_flex(container_type=kind, justify=0, wrap=1, vertical=True, bounds=bounds,
+                                         container_fields={'AutoLength': '1'})
+    layout, = layouts
+    assert (layout['_N$startAxis'], layout['_resize'], layout['_N$horizontalDirection']) == (1, 1, 2)
+    assert binding['layoutArrangement']['autoLengthAxis'] == 'width'
+
+
+@pytest.mark.parametrize('extent', [30, 81])
+def test_single_no_wrap_overflow_remains_one_column(extent):
+    layouts, _, binding = arranged_flex(container_type='WndList', justify=0, wrap=0, vertical=True,
+        bounds=[(0, 0, 40, 50), (0, 0, 40, extent)], container_fields={'AutoLength': '1'})
+    assert len(layouts) == 1
+    assert binding['layoutArrangement']['singleBandChildren'] == ['Item1']
+
+
+@pytest.mark.parametrize('second,expected', [(20, True), (21, False)])
+def test_nowrap_checks_all_declared_children_even_when_hidden(second, expected):
+    layouts, warnings, _ = arranged_flex(container_type='WndList', justify=0, wrap=0, vertical=True,
+        bounds=[(0, 0, 40, 50), (0, 0, 40, 30), (0, 30, 20, second)],
+        child_fields={'Item2': {'LockShowAndHide': '1'}}, container_fields={'AutoLength': '1'})
+    assert bool(layouts) == expected
+    if not expected:
+        assert any('Wrap=0' in w.get('reason', '') for w in warnings)
+
+
+@pytest.mark.parametrize('level,mapped', [(0, True), (1, False)])
+def test_tree_list_only_maps_independent_levels(level, mapped):
+    fields = {k: {'._WndType': 'WndTreeNode', 'Level': str(v)} for k, v in [('Item1', 0), ('Item2', level)]}
+    layouts, warnings, _ = arranged_flex(container_type='WndTreeList', justify=0, wrap=1, vertical=True,
+        bounds=[(0, 0, 40, 50), (0, 0, 40, 20), (0, 20, 40, 20)],
+        container_fields={'AutoLength': '1'}, child_fields=fields)
+    assert bool(layouts) == mapped
+    if not mapped:
+        assert any(w.get('treeNodes', {}).get('Item2') == {'Level': '1'} for w in warnings)
+
+
 @pytest.mark.parametrize('fields,reason', [
     ({'StretchAnchorDst': 'Root', 'StretchAnchorArgs': 'false,0,true,0'}, '尺寸挂靠'),
     ({'PivotRotate': '.5'}, '轴心'), ({'FlexMaxHeight': '10'}, '尺寸限制'),
@@ -146,6 +185,22 @@ def test_auto_length_conflicts_preserve_source(fields, reason):
     assert not layouts
     conflict, = (w for w in warnings if w.get('node') == 'Options' and 'source' in w)
     assert reason in conflict['reason'] and fields.items() <= conflict['source'].items()
+
+
+def test_inferred_scroll_content_keeps_scrollview_size_authority():
+    sections = {
+        'View': {'._WndType': 'WndScroll', 'Width': '100', 'Height': '50'},
+        'Items': {'._WndType': 'WndFlexContainer', '._Parent': 'View',
+                  'AutoLength': '1', 'Width': '100', 'Height': '20'},
+    }
+    report = {'warnings': []}
+    builder = PrefabBuilder('View', sections, report, None, visual_assets={'hdCapabilities': {
+        'layoutArrangement': True, 'layoutAutoLength': True}})
+    objects = builder.build()
+    scroll, = (o for o in objects if o['__type__'] == 'cc.ScrollView')
+    assert scroll['_N$content'] == {'__id__': builder.node_ids['Items']}
+    assert all(o['__type__'] != 'cc.Layout' for o in objects)
+    assert any('ScrollView' in w.get('reason', '') and w.get('node') == 'Items' for w in report['warnings'])
 
 
 @pytest.mark.parametrize(('container_type', 'justify', 'wrap', 'vertical', 'bounds', 'expected', 'delta'), [

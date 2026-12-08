@@ -180,6 +180,42 @@ def native_nodes(tree):
         yield from native_nodes(child)
 
 
+@pytest.mark.skipif(not (DX / 'packages/creator-luacpp-support/bin/flatc.exe').is_file()
+                    or not shutil.which('node'), reason='requires installed DX exporter')
+def test_auto_length_lists_round_trip_with_empty_markers(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    client = tmp_path / 'client'
+    scheme = client / 'ui/Scheme/Elem'
+    scheme.mkdir(parents=True)
+    for filename in ('Font.ini', 'fontlist.ini'):
+        (scheme / filename).write_text('[0]\n', encoding='ascii')
+    ini = client / 'AutoLength.ini'
+    sections = {'Root': {'._WndType': 'WndFrame', 'Width': 400, 'Height': 400}}
+    for name, kind, child_kind in [('Rows', 'WndList', 'WndListNode'), ('Columns', 'WndTreeList', 'WndTreeNode')]:
+        sections[name] = {'._Parent': 'Root', '._WndType': kind, 'Width': 50, 'Height': 45, 'AutoLength': 1,
+                          'FlexDirection': 2 if name == 'Rows' else 0, 'Wrap': 1}
+        for suffix in ('A', '__LayoutEmpty'):
+            # An existing source node can have the same name as the internal marker.
+            child = suffix if name == 'Rows' and suffix.startswith('_') else name + suffix
+            sections[child] = {'._Parent': name, '._WndType': child_kind, 'Width': 30, 'Height': 25}
+    batch = '\n'.join(f'set {name} {key} {value}' for name, cfg in sections.items() for key, value in cfg.items())
+    subprocess.run([tool('ini_tool'), 'batch', ini, '-', '--input-encoding', 'utf8'],
+                   input=batch.encode('utf8'), capture_output=True, check=True)
+    result = pipeline.automatic_convert(ini, client_root=client, imported_font_root=DEFAULT_ASSETS_ROOT / 'Fonts',
+                                        out_root=tmp_path / 'package', lua_paths=[])
+    assert result.ok, result.report.get('error')
+    export = subprocess.run(['node', Path(__file__).with_name('verify_hd_export.js'), result.prefab_path, DX],
+                            capture_output=True, encoding='utf8', check=True, timeout=90)
+    nodes = {n['object']['node']['name']: n for n in native_nodes(json.loads(export.stdout)['root'])
+             if n['object_type'] == 'Layout'}
+    for name, axis, marker in [('Rows', 0, '__LayoutEmpty_'), ('Columns', 1, '__LayoutEmpty')]:
+        n = nodes[name]
+        assert n['object']['layoutType'] == 'Grid' and n['object']['resizeMode'] == 'Container'
+        assert n['object'].get('startAxis', 0) == axis
+        assert n['children'][-1]['object']['name'] == marker
+        assert result.report['visualBindings'][name]['layoutArrangement']['emptyLayoutNode'] == marker
+
+
 @pytest.mark.parametrize(('caps', 'carrier'), [
     ({'globalAlpha': True, 'globalAlphaLegacyWidget': False}, 'cc.FollowGlobalUIAlpha'),
     ({'globalAlpha': True}, 'cc.Widget'),
