@@ -235,6 +235,7 @@ verifyEqualRow([[-12.5, 35, 25, 20], [12.5, 25, 25, 40]]);
 // The two FiltersCommon checkboxes occupy 134 x 32 each, including margins.
 const filter = new SceneNode('FilterItems', 268, 24, root);
 const checks = [new SceneNode('Check', 130, 24, filter), new SceneNode('Radio', 130, 24, filter)];
+new SceneNode('__LayoutEmpty', 0, 0, filter);
 for (const child of checks) child.addComponent(CellMargin, {marginRight: 4, marginBottom: 8});
 const auto = filter.addComponent(Layout, {
     type: Layout.Type.GRID, resizeMode: Layout.ResizeMode.CONTAINER,
@@ -252,4 +253,8 @@ checks[1].setActive(false);
 verifyFilter(267, 32, [[0, 0]]);
 checks[1].setActive(true);
 verifyFilter(267, 64, [[0, 0], [0, -32]]);
+checks.forEach(cell => cell.setActive(false));
+verifyFilter(267, 0, []);
+checks[0].setActive(true);
+verifyFilter(267, 32, [[0, 0]]);
 console.log('DX Creator Flex layout checks passed');

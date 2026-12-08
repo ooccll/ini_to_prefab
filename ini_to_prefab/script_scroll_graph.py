@@ -3,7 +3,7 @@
 import math
 from dataclasses import dataclass
 
-from .core import _bool, _color, _file_id, _size, _trs, _vec2, _vec3
+from .core import _bool, _vec2
 from .hd_scroll_motion import _transform_ok
 from .hd_scrollbars import _button_component, _children, _component_ids, _parent
 from .item_events import event_mask
@@ -38,21 +38,6 @@ def _node_path(builder, node):
         names.append(builder.objects[node]['_name'])
         node = _parent(builder, node)
     return '/'.join(reversed(names))
-
-
-def _internal_node(builder, owner, name, role, parent, width, height, x, y):
-    node = {'__type__': 'cc.Node', '_name': name, '_objFlags': 0, '_id': '',
-            '_migrationOrigin': {'kind': 'internal', 'owner': owner, 'role': role},
-            '_parent': _ref(parent), '_children': [], '_active': True, '_components': [],
-            '_opacity': 255, '_color': _color(255, 255, 255),
-            '_contentSize': _size(width, height), '_anchorPoint': _vec2(0, 0),
-            '_trs': _trs(x, y), '_eulerAngles': _vec3(0, 0, 0), '_skewX': 0, '_skewY': 0,
-            '_is3DNode': False, '_groupIndex': 0, 'groupIndex': 0}
-    index = builder.add(node)
-    node['_prefab'] = _ref(builder.add({'__type__': 'cc.PrefabInfo', 'root': builder.objects[0]['data'],
-                                        'asset': _ref(0), 'fileId': _file_id(), 'sync': False}))
-    builder.objects[parent]['_children'].append(_ref(index))
-    return index
 
 
 def _move(builder, node, parent, dx, dy):
@@ -198,7 +183,7 @@ def _apply(builder, match, plan):
             if obj['_active']:
                 child_bottom = obj['_trs']['array'][1] - obj['_anchorPoint']['y'] * obj['_contentSize']['height']
                 content_height = max(content_height, top - child_bottom)
-    view = _internal_node(builder, handle, plan.view_name, 'script-scroll-view', hid, width, height, left, bottom)
+    view = builder.add_internal_node(handle, plan.view_name, 'script-scroll-view', hid, width, height, left, bottom)
     scale_x = plan.view_scale_x
     builder.objects[view]['_trs']['array'][7] = scale_x
     # KGUI clips the Handle's items. A sibling track can sit outside that rect.
@@ -206,7 +191,7 @@ def _apply(builder, match, plan):
     viewport = view
     mask_node = hid
     if plan.clip_node_name:
-        viewport = _internal_node(builder, handle, plan.clip_node_name, 'script-scroll-viewport',
+        viewport = builder.add_internal_node(handle, plan.clip_node_name, 'script-scroll-viewport',
                                   view, width / scale_x, height, 0, 0)
         fill = builder._content_widget(viewport, stretch_width=scale_x == 1)
         builder.objects[viewport]['_components'].append(_ref(fill))
@@ -219,7 +204,7 @@ def _apply(builder, match, plan):
         mask_id = builder._mask(handle, mask_node, {})
         builder.objects[mask_node]['_components'].append(_ref(mask_id))
     content_y = height - content_height
-    content = _internal_node(builder, handle, plan.content_name, 'script-scroll-content',
+    content = builder.add_internal_node(handle, plan.content_name, 'script-scroll-content',
                              viewport, width, content_height, 0, content_y)
     for i in items:
         _move(builder, i, content, -left, -bottom - content_y)

@@ -193,9 +193,12 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
             raise ValueError('当前自动高度映射需要横向正排并换行')
         if justify not in (0, 1):
             raise ValueError('自动长度暂不支持该主轴间距')
-        if cfg.get('StretchAnchorDst') or any(float(cfg.get(key, default)) != default for key, default in (
+        size_anchor = builder.size_anchors.get(name)
+        if cfg.get('StretchAnchorDst') and (size_anchor is None or size_anchor.offsets[1] is not None):
+            raise ValueError('容器高度使用尺寸挂靠，或尺寸目标无法静态解析')
+        if any(float(cfg.get(key, default)) != default for key, default in (
                 ('PivotX', .5), ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0))):
-            raise ValueError('自动长度与容器尺寸挂靠或变换需要分别核对')
+            raise ValueError('容器的轴心或变换与自动长度的起始边冲突')
         if builder.sections.get(cfg.get('._Parent'), {}).get('._WndType') in FLEX_TYPES:
             raise ValueError('嵌套 Flex 的尺寸由外层排版计算')
     equal_children = _equal_flex_children(builder, children, horizontal, wrap, cell_margins)
@@ -234,7 +237,8 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
 
 def _flex_source(cfg):
     return {k: v for k, v in cfg.items() if k in ROW_DEFAULTS or k.startswith('Flex')
-            or k in {'Width', 'Height', 'AutoSize', 'AspectRatio'}}
+            or k in {'Width', 'Height', 'AutoSize', 'AspectRatio', 'StretchAnchorDst', 'StretchAnchorArgs'}
+            or k.startswith('Pivot')}
 
 
 def flex_row_grids(builder):
@@ -243,6 +247,9 @@ def flex_row_grids(builder):
     grids = {}
     scroll_layouts = {spec.get('content') for spec in builder.scroll_specs.values()
                       if spec.get('layout', 'none') != 'none'}
+    scroll_contents = {spec.get('content') for spec in builder.scroll_specs.values()}
+    scroll_contents.update(cfg[key] for cfg in builder.sections.values() if cfg.get('._WndType') == 'WndScroll'
+                           for key in ('ScrollContainer', 'ScrollHandle') if cfg.get(key))
     capabilities = builder.visual_assets.get('hdCapabilities', {})
     supports_arrangement = capabilities.get('layoutArrangement')
     supports_margins = capabilities.get('layoutCellMargin')
@@ -279,6 +286,8 @@ def flex_row_grids(builder):
             cell_margins = parsed_margins if supports_margins else None
             if name in scroll_layouts:
                 raise ValueError('滚动内容使用显式指定的 Layout')
+            if auto_length and name in scroll_contents:
+                raise ValueError('滚动内容尺寸由 ScrollView 内部容器接管')
             if justify not in {0, 1, 4}:
                 raise ValueError(f'JustifyContent={justify:g} 缺少等价的 DX Layout 主轴对齐方式')
             if cell_margins and justify == 4:
@@ -349,7 +358,8 @@ def pin_auto_length_origins(builder):
         options = grid.get('_layoutOptions', {})
         if options.get('resize') != 1:
             continue
-        node = builder.objects[builder.node_ids[name]]
+        node_id = builder.node_ids[name]
+        node = builder.objects[node_id]
         anchor = node['_anchorPoint']
         size = node['_contentSize']
         offset = (1 - anchor['y']) * size['height']
@@ -357,3 +367,9 @@ def pin_auto_length_origins(builder):
         node['_trs']['array'][1] += offset
         for ref in node['_children']:
             builder.objects[ref['__id__']]['_trs']['array'][1] -= offset
+        # Creator skips updateLayout when every child is inactive. A zero-sized
+        # trailing node keeps the empty band measurable without moving real cells.
+        marker = builder.internal_child_name(node_id, '__LayoutEmpty')
+        builder.add_internal_node(name, marker, 'layout-empty', node_id, 0, 0, 0, 0)
+        builder.visual_bindings[name]['layoutArrangement'].update(
+            autoLengthAxis='height', emptyLayoutNode=marker)

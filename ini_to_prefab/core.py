@@ -541,6 +541,20 @@ class PrefabBuilder:
         self.objects.append(obj)
         return len(self.objects) - 1
 
+    def add_internal_node(self, owner, name, role, parent, width, height, x, y):
+        node = {'__type__': 'cc.Node', '_name': name, '_objFlags': 0, '_id': '',
+                '_migrationOrigin': {'kind': 'internal', 'owner': owner, 'role': role},
+                '_parent': {'__id__': parent}, '_children': [], '_active': True, '_components': [],
+                '_opacity': 255, '_color': _color(255, 255, 255), '_contentSize': _size(width, height),
+                '_anchorPoint': _vec2(0, 0), '_trs': _trs(x, y), '_eulerAngles': _vec3(0, 0, 0),
+                '_skewX': 0, '_skewY': 0, '_is3DNode': False, '_groupIndex': 0, 'groupIndex': 0}
+        index = self.add(node)
+        info = self.add({'__type__': 'cc.PrefabInfo', 'root': self.objects[0]['data'], 'asset': {'__id__': 0},
+                         'fileId': _file_id(), 'sync': False})
+        node['_prefab'] = {'__id__': info}
+        self.objects[parent]['_children'].append({'__id__': index})
+        return index
+
     def internal_child_name(self, parent_id: int, preferred: str, *, ignore_case=False) -> str:
         parent = self.objects[parent_id]
         siblings = [self.objects[ref['__id__']]['_name'] for ref in parent['_children']]

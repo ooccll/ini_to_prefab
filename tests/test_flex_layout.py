@@ -127,6 +127,25 @@ def test_auto_length_wrap_measures_container_height(kind):
     assert (layout['_N$layoutType'], layout['_N$startAxis'], layout['_resize']) == (3, 0, 1)
     assert layout['_N$paddingBottom'] == 0
     assert bindings['layoutArrangement']['maxInitialOffset'] == 0
+    assert bindings['layoutArrangement']['emptyLayoutNode'] == '__LayoutEmpty'
+
+
+def test_empty_auto_length_retains_padding_and_can_reflow():
+    layouts, _, binding = arranged_flex(container_type='WndFlexContainer', justify=0, wrap=1,
+        bounds=[(0, 0, 100, 7)], container_fields={'AutoLength': '1', 'FlexPaddingBottom': '7'})
+    assert layouts[0]['_resize'] == 1 and binding['layoutArrangement']['autoLengthAxis'] == 'height'
+
+
+@pytest.mark.parametrize('fields,reason', [
+    ({'StretchAnchorDst': 'Root', 'StretchAnchorArgs': 'false,0,true,0'}, '尺寸挂靠'),
+    ({'PivotRotate': '.5'}, '轴心'), ({'FlexMaxHeight': '10'}, '尺寸限制'),
+])
+def test_auto_length_conflicts_preserve_source(fields, reason):
+    layouts, warnings, _ = arranged_flex(container_type='WndFlexContainer', justify=0, wrap=1,
+        bounds=[(0, 0, 100, 20), (0, 0, 50, 20)], container_fields={'AutoLength': '1', **fields})
+    assert not layouts
+    conflict, = (w for w in warnings if w.get('node') == 'Options' and 'source' in w)
+    assert reason in conflict['reason'] and fields.items() <= conflict['source'].items()
 
 
 @pytest.mark.parametrize(('container_type', 'justify', 'wrap', 'vertical', 'bounds', 'expected', 'delta'), [
