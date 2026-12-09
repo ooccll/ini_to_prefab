@@ -73,6 +73,7 @@ def test_inset_window_container_keeps_initial_row_position_and_binds_scrollbar(b
     assert row['_trs']['array'][1] == source_row['_trs']['array'][1] + source_content['_trs']['array'][1]
     assert (layout['_N$paddingTop'], layout['_N$paddingBottom']) == (base_top + 7, base_bottom + 12)
     assert (layout['_resize'], layout['_N$layoutType']) == (0, 3)
+    assert layout['_N$startAxis'] == 1
     assert scroll['content'] == scroll['_N$content'] == {'__id__': content_id}
     assert scroll['showScrollBar'] and scroll['vertical'] and not scroll['horizontal']
     assert not scroll['cancelInnerEvents']
@@ -88,10 +89,23 @@ def test_inset_window_container_keeps_initial_row_position_and_binds_scrollbar(b
     assert [a + b for a, b in zip(arrow_position, track_position)] == source_position
     binding = builder.visual_bindings['Track']['nativeScrollbar']
     assert binding['contentPadding'] == {'top': 7, 'bottom': 12, 'sourceHeight': 175, 'targetHeight': 194}
+    assert binding['contentStartAxis'] == 'VERTICAL'
     assert binding['references']['incrementButton'] == 'ArrowNext'
     assert binding['reparentedArrows'] == [{'node': 'ArrowNext', 'sourceParent': 'Scroll', 'targetParent': 'Track'}]
     assert any(w['code'] == 'native_scrollbar_partial' and w['node'] == 'Track' for w in report['warnings'])
     assert not any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
+
+
+@pytest.mark.parametrize(('row_widths', 'start_axis'), [([121] * 5, 1), ([35, 35], 0), ([121] * 6, 0)],
+                         ids=['single-column', 'multiple-columns', 'exceeds-column-height'])
+def test_inset_grid_switches_axis_only_for_oversized_rows_that_fit_in_one_column(row_widths, start_axis):
+    sections = inset_scene()
+    sections['Row']['Width'] = str(row_widths[0])
+    for index, width in enumerate(row_widths[1:], start=1):
+        sections[f'Row{index}'] = dict(sections['Row'], Width=str(width))
+    _, objects, _ = build_hd(sections, layout_arrangement=True)
+    layout, = [obj for obj in objects if obj['__type__'] == 'cc.Layout']
+    assert layout['_N$startAxis'] == start_axis
 
 
 @pytest.mark.parametrize('content_overrides', [{'ContainerType': '0'}, {'Width': '102'}, {'Height': '188'}],

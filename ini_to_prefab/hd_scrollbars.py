@@ -125,15 +125,31 @@ def _inset_layout(builder, owner_id, content_id, content_name):
             or layout.get('_N$verticalDirection') != 1 or layout_type not in (2, 3)
             or (layout_type == 3 and layout.get('_N$startAxis') != 0)):
         return None
+    child_sizes = []
     for child_id in _children(builder, content_id):
         child = builder.objects[child_id]
+        child_sizes.append(child['_contentSize'])
         if not child['_active']:
             continue
         edges = (_local_edge(child, content, True), _local_edge(child, content, True, leading=False))
         if (not _transform_ok(child) or _component_ids(builder, child_id, 'cc.Widget')
                 or any(not math.isfinite(edge) or (edge < 0 and not _same(edge, 0)) for edge in edges)):
             return None
-    return {'layout': layouts[0], 'top': top, 'bottom': max(0, bottom), 'sourceHeight': height}
+    # KGUI's left-to-right flow puts each oversized window on its own row.
+    # Creator's horizontal Grid skips positioning windows wider than the available width.
+    row_width_limit = max(width, width - layout['_N$paddingLeft'] - layout['_N$paddingRight'])
+    grid_height = height - layout['_N$paddingTop'] - layout['_N$paddingBottom']
+    spacing_y = layout['_N$spacingY']
+    vertical_grid = (
+        layout_type == 3 and _ini_int(cfg, 'ContainerType') == 1
+        and not any(_ini_int(cfg, key) for key in ('HAlign', 'VAlign'))
+        and bool(child_sizes) and spacing_y >= 0
+        and all(math.isfinite(size['width']) and size['width'] > row_width_limit
+                and size['height'] > 0 for size in child_sizes)
+        and sum(size['height'] for size in child_sizes) + spacing_y * (len(child_sizes) - 1) <= grid_height
+    )
+    return {'layout': layouts[0], 'top': top, 'bottom': max(0, bottom), 'sourceHeight': height,
+            'verticalGrid': vertical_grid}
 
 
 def _apply_inset_layout(builder, candidate):
@@ -152,6 +168,8 @@ def _apply_inset_layout(builder, candidate):
     layout['_layoutSize']['height'] = height
     layout['_N$paddingTop'] += inset['top']
     layout['_N$paddingBottom'] += inset['bottom']
+    if inset['verticalGrid']:
+        layout['_N$startAxis'] = 1  # cc.Layout.AxisDirection.VERTICAL
     return {'top': inset['top'], 'bottom': inset['bottom'], 'sourceHeight': inset['sourceHeight'],
             'targetHeight': height}
 
@@ -370,6 +388,9 @@ def _bind(builder, candidate, arrow_uses):
                                        'targetParent': track} for i in before + after]
     if candidate['contentInset']:
         binding['contentPadding'] = _apply_inset_layout(builder, candidate)
+        if candidate['contentInset']['verticalGrid']:
+            binding['contentStartAxis'] = 'VERTICAL'
+            limitations.append('超宽条目采用纵向 Grid，动态插入的条目超出可用高度时，目标界面需调整滚动内容高度以保持单列')
         # Match the existing scripted scroll mapping. Creator otherwise cancels
         # touch movement on the linked thumb after crossing its drag threshold.
         scroll['cancelInnerEvents'] = False
