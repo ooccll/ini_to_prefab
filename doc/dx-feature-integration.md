@@ -154,6 +154,8 @@ DX r7137 为现有 `cc.Widget` 增加两个独立的全屏目标。转换器分�
 
 横向换行的 `WndFlexContainer` 支持像 `MessageBox.ini` 一样由正文带动增高。转换器识别源 Lua 先对初始为空的 `HandleType=3` 执行内容测高和挂靠刷新，再重排外层 Flex 的调用。正文 Handle 保留用于折行的初始宽度，生成按内容增高的 Grid。它的父窗口通过仅绑定宽高的 Widget 跟随正文，外层 Grid 管理子窗口位置，并保留子项外边距。报告通过 `contentSizeFollowers` 和 `scriptHeightEvidence` 记录节点关系与脚本来源。
 
+`MessageBox_Prop.ini` 的 `Handle_Message` 同时使用 `HAlign=1` 和脚本测高。转换后，Grid 按 500 像素初始宽度逐行居中，行距为 1，`Resize Mode=CONTAINER` 随内容调整高度。`WndFlexContainer_Msg` 同样使用自动增高的 Grid。道具窗口 `Wnd_MsgBox` 的源快照为 367 × 0，首次刷新时其 Widget 跟随直属 `Handle_BoxList` 的固定尺寸 500 × 45。报告的 `hd_size_widget_initial_mismatch` 同时记录这两个尺寸，便于核对刷新后的排版。
+
 已有正文的 `MessageBox_SkipAnimation.ini` 使用 INI 声明的 Handle 尺寸。转换器核对 `Wnd_Msg` 和其直属 `Handle_Message` 的尺寸后，把宽高跟随交给 Widget，把子窗口位置交给外层 Flex 的自动增高 Grid。占位窗口按源显隐参与重排。外层居中 Grid 的单个子项超出容器 1 像素时，DX 从起始边排版，报告 `hd_layout_initial_offset` 记录与源位置的差异。
 
 `HandleType=3` 的普通矩形子项用横向 Grid 换行，按每行最高项确定行高。可独占整行的纯文本可用自动增高 Label，其宽度通过原生 Widget 跟随 Handle，源文字度量差异记入 `handle_inline_text_row_partial`。共用一行的旧端富文本、不同高度子项的行内居中以及其它无法用现有字段表达的规则保留源事实和告警。

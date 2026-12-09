@@ -210,13 +210,17 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
         elif horizontal and cfg['._WndType'] == 'WndFlexContainer':
             content_grids = _script_content_grids(builder, name, children)
             size_followers.update(content_grids)
+    facts = (builder.layout_facts or {}).get('nodes', {})
     if cfg['._WndType'] == 'WndFlexContainer':
-        size_followers.update(_measured_window_size_followers(builder, children))
+        row_width = 0
+        if auto_length and horizontal and wrap:
+            bounds = facts.get(name, {}).get('rect') or {}
+            row_width = bounds.get('w', 0) - padding['PaddingLeft'] - padding['PaddingRight']
+        size_followers.update(_measured_window_size_followers(builder, children, row_width, cell_margins or {}))
     equal_children = _equal_flex_children(builder, children, horizontal, wrap, cell_margins)
     fields = ('AspectRatio', *SIZE_LIMITS) if equal_children else ITEM_SIZE_FIELDS
     if cell_margins is None:
         fields = (*fields, *MARGIN_FIELDS)
-    facts = (builder.layout_facts or {}).get('nodes', {})
     for child in children:
         item = builder.sections[child]
         if cfg['._WndType'] != 'FlexHandle' and not item.get('._WndType', '').startswith('Wnd'):
@@ -247,7 +251,7 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
     return {**padding, '_layoutOptions': options}, max_delta, content_grids
 
 
-def _measured_window_size_followers(builder, children):
+def _measured_window_size_followers(builder, children, row_width, margins):
     facts = (builder.layout_facts or {}).get('nodes', {})
     for child in children:
         binding = builder.size_anchors.get(child)
@@ -261,6 +265,25 @@ def _measured_window_size_followers(builder, children):
             continue
         if all(offset is None or abs(bounds[axis] - max(0, target_rect[axis] + offset)) <= .5
                for axis, offset in zip(('w', 'h'), binding.offsets)):
+            yield child
+            continue
+        # A zero-height window may still have its pre-anchor size in the Flex snapshot.
+        # Its populated, fixed-size Handle supplies both dimensions on the first Widget refresh.
+        handle = binding.target
+        layout = builder.layout_arrangements.get(handle) or {}
+        edges = margins.get(child, {})
+        available = row_width - edges.get('Left', 0) - edges.get('Right', 0)
+        if (bounds['h'] != 0 or binding.offsets != (0, 0) or not 0 < target_rect['w'] <= available
+                or target_rect['h'] <= 0 or builder.sections[handle].get('._WndType') != 'Handle'
+                or not builder.children.get(handle) or layout.get('resize') != 0):
+            continue
+        sources = target.get('sources', {})
+        if all(sources.get(field, {}).get('known') and sources[field].get('source') == 'declared'
+               for field in ('width', 'height')):
+            builder.report['warnings'].append({'code': 'hd_size_widget_initial_mismatch', 'node': child,
+                'target': handle, 'sourceSize': [bounds['w'], bounds['h']],
+                'targetSize': [target_rect['w'], target_rect['h']],
+                'reason': '源快照中的窗口仍为零高度，首次尺寸挂靠刷新时将跟随直属 Handle 的宽高。'})
             yield child
 
 
@@ -283,9 +306,11 @@ def _script_content_grids(builder, name, children):
         _check_handle(builder, handle, cfg, ())
         if any(cfg.get(key) for key in ('AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs')):
             raise ValueError(f'{handle} 有独立的挂靠，无法按正文高度调整')
-        if builder._layout_resize(cfg) or any(float(cfg.get(key, default)) != default for key, default in (
-                ('HAlign', 0), ('VAlign', 0), ('ContentVAlign', 0), ('SpacingX', 0), ('PixelScroll', 0), ('IntPos', 0),
-                ('PivotX', .5), ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0))):
+        horizontal_align = float(cfg.get('HAlign', 0))
+        defaults = (('VAlign', 0), ('ContentVAlign', 0), ('SpacingX', 0), ('PixelScroll', 0), ('IntPos', 0),
+                    ('PivotX', .5), ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0))
+        if (builder._layout_resize(cfg) or horizontal_align not in (0, 1)
+                or any(float(cfg.get(key, default)) != default for key, default in defaults)):
             raise ValueError(f'{handle} 使用了当前正文 Grid 无法保持的排列或变换')
         if _source_float(cfg.get('Width', 0), f'{handle}.Width') <= 0:
             raise ValueError(f'{handle} 需要用于文本换行的初始宽度')
@@ -297,7 +322,7 @@ def _script_content_grids(builder, name, children):
         # Match the script's height-only measurement, keeping the design width
         # available for text wrapping. CENTER selects DX's Grid band measurement.
         options = {'layout_type': 3, 'start_axis': 0, 'resize': 1, 'vertical_direction': 2,
-                   'spacing_x': 0, 'spacing_y': spacing_y}
+                   'horizontal_direction': 2 if horizontal_align == 1 else 0, 'spacing_x': 0, 'spacing_y': spacing_y}
         content_grids[child] = (handle, {**padding, '_layoutOptions': options})
     return content_grids
 
