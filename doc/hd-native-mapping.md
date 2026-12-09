@@ -101,6 +101,8 @@ DX r6191 的五态字体字段写在 `cc.Toggle`，仅支持旧字段的 DX 写�
 
 ## 交互滚动条
 
+布局报告的裁剪链同时包含源遮罩和滚动内容关系。`WndScroll` 的 `ScrollContainer` 绑定保留给 `cc.ScrollView`，源内容容器启用 `DrawStyle` 遮罩时只在该容器生成矩形 `cc.Mask`，使轨道和方向按钮处于列表遮罩范围之外。
+
 HD 导出器要求轨道是 ScrollView 的直接子节点，滑块及绑定的方向按钮属于这条轨道。源 `AutoResizeSlideButton=0` 可使用固定长度滑块。纵向的上、下按钮和横向的左、右按钮分别绑定到 `decrementButton`、`incrementButton`。名字唯一、同属一个 ScrollView 且能保留定位和显隐的同级按钮会移入轨道。报告 `visualBindings.<轨道>.nativeScrollbar.reparentedArrows` 记录父节点变化，`references` 记录轨道内路径，供重写 Lua 时查阅。
 
 HD 自动调整滑块长度时，随滑块拉伸的背景图在 Creator 中通过 Widget 沿滚动轴跟随。HD 导出器按初始尺寸导出这个 Widget。旧版仅同步显示的滚动条直接移动滑块贴图，按钮的点击矩形保留在原处。这些限制记录在滚动条的转换报告中。

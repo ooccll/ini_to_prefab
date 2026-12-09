@@ -136,6 +136,43 @@ def test_probe_records_page_and_visibility_state_without_editing_source(monkeypa
     assert not (tmp_path/'root.ini').exists()
 
 
+@pytest.mark.parametrize('draw_style', ['0', '1'])
+@pytest.mark.parametrize('locked', ['0', '1'])
+def test_scroll_content_clip_chain_does_not_mask_the_scroll_window(tmp_path, draw_style, locked):
+    source = OrderedDict({
+        'Root': {'._WndType': 'WndFrame', 'Width': '200', 'Height': '160'},
+        'Scroll': {'._WndType': 'WndScroll', '._Parent': 'Root', 'Width': '100', 'Height': '100',
+                   'ScrollContainer': 'List', 'LockShowAndHide': locked},
+        'List': {'._WndType': 'WndContainer', '._Parent': 'Scroll', 'Top': '7',
+                 'Width': '100', 'Height': '85', 'DrawStyle': draw_style},
+        'Row': {'._WndType': 'WndWindow', '._Parent': 'List', 'Width': '100', 'Height': '20'},
+        'Arrow': {'._WndType': 'WndButton', '._Parent': 'Scroll', 'Top': '-4', 'Width': '15', 'Height': '10'},
+    })
+    ini = tmp_path / 'ui' / 'Config' / 'Default' / 'Root.ini'
+    ini.parent.mkdir(parents=True)
+    lines = []
+    for name, fields in source.items():
+        lines.append(f'[{name}]')
+        lines.extend(f'{key}={value}' for key, value in fields.items())
+    ini.write_text('\n'.join(lines) + '\n', encoding='ascii')
+
+    layout = collect_layout(ini, source, probe_hidden=True)
+    expected_mask_nodes = ['List'] if draw_style == '1' else []
+    assert layout['nodes']['Row']['visibility']['clipChain'] == ['Scroll', *expected_mask_nodes]
+    assert layout['nodes']['Row']['snapshot'] == int(locked)
+    assert layout['clipOwners'] == expected_mask_nodes
+
+    saved_layout = dict(layout, clipOwners=['Scroll', *expected_mask_nodes])
+    for layout_facts in (layout, saved_layout, None):
+        builder = PrefabBuilder('Root', source, {'warnings': [], 'errors': []}, Resolver(), layout_facts=layout_facts)
+        objects = builder.build()
+        assert [objects[component['node']['__id__']]['_name'] for component in objects
+                if component['__type__'] == 'cc.Mask'] == expected_mask_nodes
+        scroll = next(component for component in objects if component['__type__'] == 'cc.ScrollView')
+        assert scroll['_N$content'] == {'__id__': builder.node_ids['List']}
+        assert objects[builder.node_ids['Arrow']]['_parent'] == {'__id__': builder.node_ids['Scroll']}
+
+
 @pytest.mark.parametrize('show_all', ['0', '1'])
 def test_label_show_all_size_changes_are_reported_after_refresh(tmp_path, show_all):
     report={'warnings':[],'errors':[]}

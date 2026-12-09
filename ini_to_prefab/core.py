@@ -1750,8 +1750,19 @@ class PrefabBuilder:
             if content.get("_parent") != {"__id__": node_id}:
                 self.report["warnings"].append({"code": "scroll_nested_viewport_review", "node": name, "content": content_name})
             elif not self.layout_facts:
-                mask = self._mask(name, node_id, {})
-                self.objects[node_id]["_components"].append({"__id__": mask})
+                mask_owner, mask_node_id = name, node_id
+                owner_cfg = self.sections[name]
+                if owner_cfg.get("._WndType") == "WndScroll" and owner_cfg.get("ScrollContainer") == content_name:
+                    content_cfg = self.sections[content_name]
+                    container_types = {"WndContainer", "WndList", "WndTreeList", "WndFlexContainer"}
+                    if content_cfg.get("._WndType") in container_types and _int(content_cfg.get("DrawStyle")) & 1:
+                        mask_owner, mask_node_id = content_name, content_id
+                    else:
+                        mask_node_id = None
+                if mask_node_id is not None:
+                    components = self.objects[mask_node_id]["_components"]
+                    if self._component_for_node([ref["__id__"] for ref in components], "cc.Mask") is None:
+                        components.append({"__id__": self._mask(mask_owner, mask_node_id, {})})
             layout = spec.get("layout", "none")
             if layout != "none":
                 if layout not in {"horizontal", "vertical"}: raise ValueError("unsupported explicit scroll layout")
@@ -1780,6 +1791,9 @@ class PrefabBuilder:
             for name in self.layout_facts["clipOwners"]:
                 node_id=self.node_ids.get(name)
                 if node_id is None:continue
+                # Saved audits may list WndScroll here from a content clip relation.
+                if self.sections[name].get("._WndType") == "WndScroll":
+                    continue
                 node=self.objects[node_id]
                 types={self.objects[r["__id__"]]["__type__"] for r in node["_components"]}
                 if "cc.Mask" in types:continue

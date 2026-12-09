@@ -103,12 +103,16 @@ def collect_layout(ini: Path, sections: dict, *, probe_hidden=False, workers=DEF
         status=node['layoutStatus']
         if status=='final' and parent in sections and (not parent_node or parent_node['layoutStatus']!='final'):
             status='parent-not-final'
-        clips.update(node.get('visibility',{}).get('clipChain',[]))
+        visibility = node.get('visibility', {})
+        # The renderer also lists scroll relationships in clipChain. An applied
+        # mask includes its own node and a measured clip rectangle.
+        if name in visibility.get('clipChain', ()) and visibility.get('clipRect') is not None:
+            clips.add(name)
         nodes[name]={'status':status,'rect':rect,'parentRect':parent_rect,'snapshot':sid,
-            'sources':node.get('layoutSources',{}),'visibility':node.get('visibility',{}),
+            'sources':node.get('layoutSources',{}),'visibility':visibility,
             'rawConstraints':{k:v for k,v in sections[name].items() if k in RAW_CONSTRAINT_KEYS}}
     return {'request':request,'probeHidden':probe_hidden,'snapshots':snapshots,'nodes':nodes,
-            'clipOwners':sorted(clips & sections.keys()),
+            'clipOwners':sorted(clips),
             'statusCounts':dict(Counter(n['status'] for n in nodes.values()))}
 
 
