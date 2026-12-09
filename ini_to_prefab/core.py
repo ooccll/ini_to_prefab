@@ -1659,7 +1659,8 @@ class PrefabBuilder:
         if parent_name:
             parent_cfg = self.sections.get(parent_name, {})
             parent_type = parent_cfg.get("._WndType", "")
-            if parent_name in self.flex_row_grids and not any(
+            owns_placement = parent_name in self.flex_row_grids or self.layout_arrangements.get(parent_name)
+            if owns_placement and not any(
                     cfg.get(key) for key in ('AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs')):
                 return None  # Grid owns placement; there is no source anchor to report.
             flow_parent = ((parent_type == "Handle" and _int(parent_cfg.get("HandleType")) != 0) or

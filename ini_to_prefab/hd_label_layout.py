@@ -230,6 +230,23 @@ def bind_label_writing_modes(builder):
     for name, cfg in builder.sections.items():
         if cfg.get('._WndType') != 'Text':
             continue
+        parent_layout = builder.visual_bindings.get(cfg.get('._Parent'), {}).get('layoutArrangement', {})
+        row_width = parent_layout.get('textRowWidths', {}).get(name)
+        if row_width is not None:
+            label_id = builder._component(name, 'cc.Label')
+            if label_id is not None:
+                label = builder.objects[label_id]
+                node = builder.objects[label['node']['__id__']]
+                size = node['_contentSize']
+                text_anchor = .5 if _int(cfg.get('HAlign')) == 1 else 0
+                node['_trs']['array'][0] += (node['_anchorPoint']['x'] - text_anchor) * (row_width - size['width'])
+                size['width'] = row_width
+                label.update({'_N$overflow': RESIZE_HEIGHT, '_enableWrapText': True})
+                builder.visual_bindings.setdefault(name, {})['labelWritingMode'] = {
+                    'mapped': True, 'overflow': 'ResizeHeight', 'rowWidth': row_width,
+                    'widthFollowsHandle': True,
+                }
+            continue
         if builder.visual_bindings.get(name, {}).get('richTextSize', {}).get('mapped') is False:
             continue  # Preserve the static RichText fallback box.
         metadata = facts.get(name, {}).get('text', {})

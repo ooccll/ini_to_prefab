@@ -201,6 +201,61 @@ def test_script_measured_handle_does_not_override_unverified_flex_rules(options)
                for w in report['warnings'])
 
 
+def test_auto_length_grid_accepts_a_measured_body_widget_and_populated_handle():
+    sections = {
+        'Root': {'._WndType': 'WndFrame'},
+        'Flow': {'._Parent': 'Root', '._WndType': 'WndFlexContainer', 'Width': '513', 'Height': '400',
+                 'AutoLength': '1', 'Wrap': '1', 'JustifyContent': '1'},
+        'Body': {'._Parent': 'Flow', '._WndType': 'WndWindow', 'Width': '514', 'Height': '100',
+                 'StretchAnchorDst': ',', 'StretchAnchorArgs': 'true,0,true,0', 'FlexMarginBottom': '20'},
+        'Handle': {'._Parent': 'Body', '._WndType': 'Handle', 'HandleType': '3', 'Width': '514', 'Height': '100',
+                   'HAlign': '1', 'ContentVAlign': '1', 'RowSpacing': '5', 'ExportToLua': 'bodyHandle'},
+        'Block': {'._Parent': 'Handle', '._WndType': 'Handle', 'HandleType': '3', 'Width': '514', 'Height': '70'},
+        'Caption': {'._Parent': 'Handle', '._WndType': 'Text', 'HAlign': '1', 'MultiLine': '1', 'OrgText': '1',
+                    '$Text': 'Caption', 'Width': '514', 'Height': '20'},
+        'Spacer': {'._Parent': 'Flow', '._WndType': 'WndContainer', 'LockShowAndHide': '1'},
+        'Options': {'._Parent': 'Flow', '._WndType': 'WndWindow'},
+    }
+    bounds = {'Root': (0, 0, 600, 300), 'Flow': (40, 50, 513, 168), 'Body': (39, 50, 514, 100),
+              'Handle': (39, 60, 514, 100), 'Block': (39, 64.5, 514, 70), 'Caption': (184, 139.5, 224, 16),
+              'Spacer': (39, 170, 514, 20), 'Options': (39, 170, 514, 48)}
+    rects = {name: dict(zip(('x', 'y', 'w', 'h'), box)) for name, box in bounds.items()}
+    facts = {name: {'status': 'final', 'snapshot': int(name == 'Spacer'), 'rect': rect,
+                    'parentRect': rects.get(sections[name].get('._Parent'))} for name, rect in rects.items()}
+    facts['Flow']['status'] = 'parent-not-final'
+    report = {'warnings': []}
+    capabilities = dict.fromkeys(('layoutArrangement', 'layoutAutoLength', 'layoutCellMargin', 'widgetSizeAnchor',
+                                  'labelResizeHeight'), True)
+    builder = PrefabBuilder('Root', sections, report, None,
+        layout_facts={'nodes': facts, 'snapshots': [{}], 'clipOwners': []},
+        visual_assets={'hdCapabilities': capabilities}, visual_facts={'nodes': {'Caption': {'text': {
+            'resolved': 'Caption', 'fontSize': 14, 'color': [255, 255, 255, 255], 'measurementKnown': True}}}},
+        script_handle_heights={'Handle': {'container': 'Flow'}})
+    objects = builder.build()
+    add_position_widgets(objects, sections, 'Root', report, flex_layouts=builder.flex_row_grids)
+    bind_size_widgets(objects, sections, report, builder.size_anchors)
+    nodes = {name: objects[index] for name, index in builder.node_ids.items()}
+    components = {name: {objects[ref['__id__']]['__type__']: objects[ref['__id__']]
+                         for ref in node['_components']} for name, node in nodes.items()}
+
+    assert components['Flow']['cc.Layout']['_resize'] == 1
+    assert builder.visual_bindings['Flow']['layoutArrangement']['maxInitialOffset'] == 1
+    assert any(w.get('node') == 'Flow' and w['code'] == 'hd_layout_initial_offset' for w in report['warnings'])
+    body = components['Body']['cc.Widget']
+    assert body['_alignFlags'] == 0 and body['sizeAnchorWidth'] and body['sizeAnchorHeight']
+    assert objects[body['sizeAnchorTarget']['__id__']] is nodes['Handle']
+    assert components['Body']['cc.LayoutCellMargin']['_N$marginBottom'] == 20
+    assert not nodes['Spacer']['_active']
+    assert components['Handle']['cc.Layout']['_resize'] == 0
+    assert components['Handle']['cc.Layout']['_N$spacingY'] == 5
+    assert components['Block']['cc.Layout']['_N$layoutType'] == 3
+    assert components['Caption']['cc.Label']['_N$overflow'] == 3
+    assert nodes['Caption']['_contentSize']['width'] == 514
+    caption = components['Caption']['cc.Widget']
+    assert caption['_alignFlags'] == 0 and caption['sizeAnchorWidth'] and not caption['sizeAnchorHeight']
+    assert objects[caption['sizeAnchorTarget']['__id__']] is nodes['Handle']
+
+
 def test_empty_auto_length_retains_padding_and_can_reflow():
     layouts, _, binding = arranged_flex(container_type='WndFlexContainer', justify=0, wrap=1,
         bounds=[(0, 0, 100, 7)], container_fields={'AutoLength': '1', 'FlexPaddingBottom': '7'})

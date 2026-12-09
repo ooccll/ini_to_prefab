@@ -154,6 +154,10 @@ DX r7137 为现有 `cc.Widget` 增加两个独立的全屏目标。转换器分�
 
 横向换行的 `WndFlexContainer` 支持像 `MessageBox.ini` 一样由正文带动增高。转换器识别源 Lua 先对初始为空的 `HandleType=3` 执行内容测高和挂靠刷新，再重排外层 Flex 的调用。正文 Handle 保留用于折行的初始宽度，生成按内容增高的 Grid。它的父窗口通过仅绑定宽高的 Widget 跟随正文，外层 Grid 管理子窗口位置，并保留子项外边距。报告通过 `contentSizeFollowers` 和 `scriptHeightEvidence` 记录节点关系与脚本来源。
 
+已有正文的 `MessageBox_SkipAnimation.ini` 使用 INI 声明的 Handle 尺寸。转换器核对 `Wnd_Msg` 和其直属 `Handle_Message` 的尺寸后，把宽高跟随交给 Widget，把子窗口位置交给外层 Flex 的自动增高 Grid。占位窗口按源显隐参与重排。外层居中 Grid 的单个子项超出容器 1 像素时，DX 从起始边排版，报告 `hd_layout_initial_offset` 记录与源位置的差异。
+
+`HandleType=3` 的普通矩形子项用横向 Grid 换行，按每行最高项确定行高。可独占整行的纯文本可用自动增高 Label，其宽度通过原生 Widget 跟随 Handle，源文字度量差异记入 `handle_inline_text_row_partial`。共用一行的旧端富文本、不同高度子项的行内居中以及其它无法用现有字段表达的规则保留源事实和告警。
+
 自动长度容器直接使用源子项参与布局。DX 在没有活动子项时跳过布局刷新，容器保留当前尺寸，子项重新激活后继续随内容调整。`visualBindings.<容器>.layoutArrangement` 记录增长轴、源字段和初始几何偏差。
 
 `Wrap=0` 只在 INI 可证明现有子项始终属于同一行或列时启用。单个子项可以超出主轴；多项须计入全部初始隐藏项和主轴外边距，确认固定尺寸之和能放下。其余情况保留旧端单行或单列的初始矩形。报告的 `singleBandChildren` 列出据以判定的子项；运行时追加子项或修改多个子项的主轴尺寸，需要重新核对这项条件。

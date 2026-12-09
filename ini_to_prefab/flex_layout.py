@@ -210,6 +210,8 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
         elif horizontal and cfg['._WndType'] == 'WndFlexContainer':
             content_grids = _script_content_grids(builder, name, children)
             size_followers.update(content_grids)
+    if cfg['._WndType'] == 'WndFlexContainer':
+        size_followers.update(_measured_window_size_followers(builder, children))
     equal_children = _equal_flex_children(builder, children, horizontal, wrap, cell_margins)
     fields = ('AspectRatio', *SIZE_LIMITS) if equal_children else ITEM_SIZE_FIELDS
     if cell_margins is None:
@@ -245,6 +247,23 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
     return {**padding, '_layoutOptions': options}, max_delta, content_grids
 
 
+def _measured_window_size_followers(builder, children):
+    facts = (builder.layout_facts or {}).get('nodes', {})
+    for child in children:
+        binding = builder.size_anchors.get(child)
+        if (not binding or builder.sections[child].get('._WndType') != 'WndWindow'
+                or builder.children.get(child) != [binding.target] or binding.target in builder.size_anchors):
+            continue
+        owner, target = facts.get(child, {}), facts.get(binding.target, {})
+        bounds, target_rect = owner.get('rect'), target.get('rect')
+        if (owner.get('status') != 'final' or target.get('status') != 'final' or not bounds or not target_rect
+                or target.get('parentRect') != bounds or target.get('snapshot') != owner.get('snapshot')):
+            continue
+        if all(offset is None or abs(bounds[axis] - max(0, target_rect[axis] + offset)) <= .5
+               for axis, offset in zip(('w', 'h'), binding.offsets)):
+            yield child
+
+
 def _script_content_grids(builder, name, children):
     from .hd_layout_arrangement import _check_handle
 
@@ -261,7 +280,7 @@ def _script_content_grids(builder, name, children):
         cfg = builder.sections[handle]
         if cfg.get('._WndType') != 'Handle' or builder.children.get(handle):
             continue
-        _check_handle(builder, cfg, ())
+        _check_handle(builder, handle, cfg, ())
         if any(cfg.get(key) for key in ('AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs')):
             raise ValueError(f'{handle} 有独立的挂靠，无法按正文高度调整')
         if builder._layout_resize(cfg) or any(float(cfg.get(key, default)) != default for key, default in (
@@ -399,8 +418,6 @@ def flex_row_grids(builder):
                     raise ValueError('目标工程缺少可导出的 Grid 自动长度排列')
                 grid, max_delta, content_grids = _arranged_flex(builder, name, cfg, children, justify, cell_margins,
                                                                 auto_length=True)
-                if max_delta is not None and max_delta > PIXEL_ROUNDING_TOLERANCE:
-                    raise ValueError(f'源矩形与自动长度 Layout 重排结果相差 {max_delta:g} 像素')
             elif row_grid or not supports_arrangement:
                 # Preserve the established row Grid path, including size-only Widgets on its cells.
                 if typ == 'WndFlexContainer' and parsed_margins and not supports_margins:
@@ -488,6 +505,7 @@ def pin_auto_length_origins(builder):
             builder.objects[ref['__id__']]['_trs']['array'][index] -= offset
         binding = builder.visual_bindings[name]['layoutArrangement']
         binding['autoLengthAxis'] = field
+        binding['keepsSizeWhileEmpty'] = True
         if float(builder.sections[name].get('Wrap', 1)) == 0:
             binding['singleBandChildren'] = list(builder.children.get(name, []))
             binding['singleBandLimit'] = '按 INI 声明的子项证明单行或单列；运行时追加或改变多项的主轴尺寸需重新核对。'
