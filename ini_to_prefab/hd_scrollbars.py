@@ -1,10 +1,11 @@
 """Bind authored legacy scrollbars to the installed HD ScrollView extension."""
 
+import math
 from collections import Counter
 
 from .button_image_layout import has_custom_button_image
 from .core import _bool
-from .hd_scroll_motion import _transform_ok, scrollbar_motion
+from .hd_scroll_motion import _ini_int, _local_edge, _same, _transform_ok, scrollbar_motion
 
 
 AXES = (
@@ -92,6 +93,69 @@ def _source_thumb(builder, track):
     return children[0]
 
 
+def _inset_layout(builder, owner_id, content_id, content_name):
+    """Find an existing Layout that can preserve the list's authored start in DX."""
+    owner, content = (builder.objects[i] for i in (owner_id, content_id))
+    top = _local_edge(content, owner, True)
+    bottom = _local_edge(content, owner, True, leading=False)
+    width = content['_contentSize']['width']
+    height = content['_contentSize']['height']
+    if (not all(math.isfinite(value) for value in (top, bottom, width, height))
+            or top <= 0 or _same(top, 0) or (bottom < 0 and not _same(bottom, 0))
+            or width <= 0 or height <= 0 or not _same(width, owner['_contentSize']['width'])
+            or not _same(_local_edge(content, owner, False), 0)):
+        return None
+    cfg = builder.sections[content_name]
+    position_keys = ('AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs')
+    if (any(cfg.get(key) for key in position_keys) or _component_ids(builder, content_id, 'cc.Widget')
+            or builder.size_anchors.get(content_name)
+            or any(builder.objects[i].get('_type') != 0 for i in _component_ids(builder, content_id, 'cc.Mask'))):
+        return None
+    target = {'__id__': content_id}
+    if any(obj.get('__type__') == 'cc.Widget' and obj.get('_enabled', True)
+           and (obj.get('_target') == target or obj.get('sizeAnchorTarget') == target)
+           for obj in builder.objects):
+        return None
+    layouts = _component_ids(builder, content_id, 'cc.Layout')
+    if len(layouts) != 1:
+        return None
+    layout = builder.objects[layouts[0]]
+    layout_type = layout.get('_N$layoutType')
+    if (not layout.get('_enabled', True) or layout.get('_resize') != 0
+            or layout.get('_N$verticalDirection') != 1 or layout_type not in (2, 3)
+            or (layout_type == 3 and layout.get('_N$startAxis') != 0)):
+        return None
+    for child_id in _children(builder, content_id):
+        child = builder.objects[child_id]
+        if not child['_active']:
+            continue
+        edges = (_local_edge(child, content, True), _local_edge(child, content, True, leading=False))
+        if (not _transform_ok(child) or _component_ids(builder, child_id, 'cc.Widget')
+                or any(not math.isfinite(edge) or (edge < 0 and not _same(edge, 0)) for edge in edges)):
+            return None
+    return {'layout': layouts[0], 'top': top, 'bottom': max(0, bottom), 'sourceHeight': height}
+
+
+def _apply_inset_layout(builder, candidate):
+    inset = candidate['contentInset']
+    content_id = candidate['contentId']
+    content = builder.objects[content_id]
+    owner = builder.objects[builder.node_ids[candidate['scroll']]]
+    height = owner['_contentSize']['height']
+    old_y = content['_trs']['array'][1]
+    y = (content['_anchorPoint']['y'] - owner['_anchorPoint']['y']) * height
+    content['_trs']['array'][1] = y
+    content['_contentSize']['height'] = height
+    for child_id in _children(builder, content_id):
+        builder.objects[child_id]['_trs']['array'][1] += old_y - y
+    layout = builder.objects[inset['layout']]
+    layout['_layoutSize']['height'] = height
+    layout['_N$paddingTop'] += inset['top']
+    layout['_N$paddingBottom'] += inset['bottom']
+    return {'top': inset['top'], 'bottom': inset['bottom'], 'sourceHeight': inset['sourceHeight'],
+            'targetHeight': height}
+
+
 def _candidate(builder, owner, track, axis, arrow_keys):
     owner_cfg = builder.sections[owner]
     if owner_cfg.get('._WndType') != 'WndScroll':
@@ -129,8 +193,14 @@ def _candidate(builder, owner, track, axis, arrow_keys):
     tid = builder.node_ids[thumb]
     hid = _button_component(builder, thumb)
     handle_path = _control_path(builder, tid, bid)
+    inset = None
+    if (axis == 'vertical' and not owner_cfg.get('HorScrollBar') and not _ini_int(cfg, 'AutoResizeSlideButton')
+            and builder.sections[content_name].get('._WndType') == 'WndContainer'
+            and builder.visual_assets['hdCapabilities'].get('layoutArrangement')):
+        inset = _inset_layout(builder, oid, content_id, content_name)
     attrs, limitations = scrollbar_motion(builder, owner, track, thumb, vertical=axis == 'vertical',
-                                         owner_id=oid, bar_id=bid, thumb_id=tid, content_id=content_id)
+                                          owner_id=oid, bar_id=bid, thumb_id=tid, content_id=content_id,
+                                          normalize_inset=inset is not None)
     arrows = [_source_arrow(builder, owner, owner_cfg.get(key, '')) for key in arrow_keys]
     if arrows[0] == arrows[1] or thumb in arrows:
         raise ValueError('The thumb and two source direction buttons need distinct controls')
@@ -139,7 +209,8 @@ def _candidate(builder, owner, track, axis, arrow_keys):
     return {'scroll': owner, 'track': track, 'axis': axis, 'arrowKeys': arrow_keys,
             'trackId': bid, 'scrollId': sid, 'thumb': thumb,
             'handle': hid, 'handlePath': handle_path, 'arrows': arrows,
-            'engine': attrs, 'limitations': list(limitations), 'noOverflow': no_overflow}
+            'engine': attrs, 'limitations': list(limitations), 'noOverflow': no_overflow,
+            'contentId': content_id, 'contentInset': inset}
 
 
 def _activate_when_content_grows(builder, candidate, arrows):
@@ -240,7 +311,8 @@ def _bind(builder, candidate, arrow_uses):
     references = {'handleButton': candidate['handlePath']}
     bound_arrows = []
     moved = set()
-    owner_children = _children(builder, builder.node_ids[owner])
+    owner_id = builder.node_ids[owner]
+    owner_children = _children(builder, owner_id)
     component = {'__type__': 'cc.Scrollbar', '_name': '', '_objFlags': 0,
                  '_enabled': True, '_id': '', 'node': {'__id__': bid},
                  '_N$direction': int(axis == 'vertical'), '_scrollView': {'__id__': sid},
@@ -257,6 +329,8 @@ def _bind(builder, candidate, arrow_uses):
             path, reparented = _place_on_track(builder, candidate, arrow)
         except ValueError as exc:
             limitations.append(f'{key}={arrow}: {exc}')
+            if _parent(builder, builder.node_ids[arrow]) == owner_id:
+                limitations.append(f'{key}={arrow}: DX 仅导出已绑定的轨道和滚动内容，此按钮保留在 Creator Prefab')
         else:
             component[field] = {'__id__': arrow_id}
             references[field] = path
@@ -296,6 +370,18 @@ def _bind(builder, candidate, arrow_uses):
     if moved:
         binding['reparentedArrows'] = [{'node': builder.objects[i]['_name'], 'sourceParent': owner,
                                        'targetParent': track} for i in before + after]
+    if candidate['contentInset']:
+        binding['contentPadding'] = _apply_inset_layout(builder, candidate)
+        # Match the existing scripted scroll mapping. Creator otherwise cancels
+        # touch movement on the linked thumb after crossing its drag threshold.
+        scroll['cancelInnerEvents'] = False
+        limitations.append('源裁剪区边距映射为随内容滚动的 Layout 留白，滚动中按外视口裁剪')
+        limitations.append('Creator 保留滑块拖动事件，列表按钮的拖动后点击行为需实测')
+        content_name = builder.sections[owner]['ScrollContainer']
+        if _bool(builder.sections[content_name].get('AlphaShap')):
+            limitations.append('旧滚动容器的三段渐隐遮罩保留为源配置，目标使用矩形裁剪')
+        if builder.lua_referenced_sections.intersection((owner, content_name)):
+            limitations.append('源 Lua 对滚动框和列表的尺寸控制需按目标 ScrollView 的内容尺寸处理')
     builder.visual_bindings.setdefault(track, {})['nativeScrollbar'] = binding
     if limitations:
         builder.report['warnings'].append({'code': 'native_scrollbar_partial', 'node': track,

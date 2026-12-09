@@ -32,10 +32,72 @@ def scene(vertical=True, *, implicit=False, external_arrow=False, **overrides):
     return sections
 
 
-def build_hd(sections, **kwargs):
+def build_hd(sections, *, layout_arrangement=False, **kwargs):
     return build(sections, visual_assets={
-        'hdCapabilities': {'interactiveScrollbar': True}, 'fonts': {}, 'images': {},
+        'hdCapabilities': {'interactiveScrollbar': True, 'layoutArrangement': layout_arrangement},
+        'fonts': {}, 'images': {},
     }, **kwargs)
+
+
+def inset_scene(content_overrides=None):
+    return scene(
+        external_arrow=True,
+        Scroll={'Width': '103', 'Height': '194', 'ScrollHandle': '', 'ScrollContainer': 'Content'},
+        Content={'._WndType': 'WndContainer', 'ContainerType': '1', 'Top': '7', 'Width': '103',
+                 'Height': '175', **(content_overrides or {})},
+        Track={'Left': '98', 'Top': '8', 'Width': '2', 'Height': '169'},
+        Thumb={'Left': '-3', 'Width': '7'},
+        Row={'._WndType': 'WndWindow', '._Parent': 'Content', 'Width': '121', 'Height': '35'},
+    )
+
+
+@pytest.mark.parametrize(('base_top', 'base_bottom'), [(0, 0), (3, 4)])
+def test_inset_window_container_keeps_initial_row_position_and_binds_scrollbar(base_top, base_bottom):
+    sections = inset_scene({'PaddingTop': str(base_top), 'PaddingBottom': str(base_bottom)})
+    baseline, before, _ = build_hd(sections)
+    builder, objects, report = build_hd(sections, layout_arrangement=True,
+                                        lua_referenced_sections={'ArrowNext'})
+    scroll_id, content_id = (builder.node_ids[name] for name in ('Scroll', 'Content'))
+    content = objects[content_id]
+    row = objects[builder.node_ids['Row']]
+    source_content = before[baseline.node_ids['Content']]
+    source_row = before[baseline.node_ids['Row']]
+    layout = next(o for o in objects if o['__type__'] == 'cc.Layout')
+    scroll = next(o for o in objects if o['__type__'] == 'cc.ScrollView')
+    bar = objects[scroll['_N$verticalScrollBar']['__id__']]
+
+    assert content['_parent'] == {'__id__': scroll_id}
+    assert row['_parent'] == {'__id__': content_id}
+    assert content['_contentSize'] == layout['_layoutSize'] == objects[scroll_id]['_contentSize']
+    assert content['_trs']['array'][:2] == [0, 0]
+    assert row['_trs']['array'][1] == source_row['_trs']['array'][1] + source_content['_trs']['array'][1]
+    assert (layout['_N$paddingTop'], layout['_N$paddingBottom']) == (base_top + 7, base_bottom + 12)
+    assert (layout['_resize'], layout['_N$layoutType']) == (0, 3)
+    assert scroll['content'] == scroll['_N$content'] == {'__id__': content_id}
+    assert scroll['showScrollBar'] and scroll['vertical'] and not scroll['horizontal']
+    assert not scroll['cancelInnerEvents']
+    assert bar['__type__'] == 'cc.Scrollbar' and bar['fixedHandleLength']
+    assert objects[bar['handleButton']['__id__']]['node'] == {'__id__': builder.node_ids['Thumb']}
+    assert 'decrementButton' in bar and 'incrementButton' not in bar
+    assert objects[builder.node_ids['ArrowNext']]['_parent'] == {'__id__': scroll_id}
+    binding = builder.visual_bindings['Track']['nativeScrollbar']
+    assert binding['contentPadding'] == {'top': 7, 'bottom': 12, 'sourceHeight': 175, 'targetHeight': 194}
+    assert any('ArrowNext' in reason and '保留在 Creator Prefab' in reason for reason in binding['limitations'])
+    assert any(w['code'] == 'native_scrollbar_partial' and w['node'] == 'Track' for w in report['warnings'])
+    assert not any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
+
+
+@pytest.mark.parametrize('content_overrides', [{'ContainerType': '0'}, {'Width': '102'}, {'Height': '188'}],
+                         ids=['without-layout', 'different-cross-width', 'extends-beyond-viewport'])
+def test_unsupported_inset_window_container_keeps_source_geometry(content_overrides):
+    builder, objects, report = build_hd(inset_scene(content_overrides), layout_arrangement=True)
+    content = objects[builder.node_ids['Content']]
+    scroll = next(o for o in objects if o['__type__'] == 'cc.ScrollView')
+    source_height = int(content_overrides.get('Height', '175'))
+    assert content['_contentSize']['height'] == source_height
+    assert content['_trs']['array'][1] == 194 / 2 - 7 - source_height / 2
+    assert not scroll['showScrollBar'] and '_N$verticalScrollBar' not in scroll
+    assert any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
 
 
 @pytest.mark.parametrize(('vertical', 'implicit', 'step'), [(True, False, 20), (False, True, 10)])

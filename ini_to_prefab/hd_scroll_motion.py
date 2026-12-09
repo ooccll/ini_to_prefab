@@ -38,7 +38,7 @@ def _local_edge(node, parent, direction, *, leading=True):
 
 
 def scrollbar_motion(builder, owner_name, bar_name, thumb_name, *,
-                     vertical, owner_id, bar_id, thumb_id, content_id):
+                     vertical, owner_id, bar_id, thumb_id, content_id, normalize_inset=False):
     """Return native scalar fields and observable differences for one validated axis."""
     owner, bar, thumb, content = (builder.objects[i] for i in (owner_id, bar_id, thumb_id, content_id))
     cfg, bar_cfg = builder.sections[owner_name], builder.sections[bar_name]
@@ -68,7 +68,7 @@ def scrollbar_motion(builder, owner_name, bar_name, thumb_name, *,
     overflow = max(0, extent - viewport)
     if fixed and track - handle < 1 - EPSILON:
         raise ValueError('Fixed scrollbar handle needs at least one pixel of track travel')
-    if not _same(_local_edge(content, owner, vertical), 0):
+    if not normalize_inset and not _same(_local_edge(content, owner, vertical), 0):
         raise ValueError('Source viewport content does not start at the scroll origin')
     if overflow and not _same(_local_edge(thumb, bar, vertical), 0):
         raise ValueError('Source scrollbar handle does not start at the leading edge')
