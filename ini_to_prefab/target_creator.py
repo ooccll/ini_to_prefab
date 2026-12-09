@@ -81,11 +81,13 @@ class HdCreator:
         from .hd_hit_area import prepare_hit_areas
         from .hd_localization import prepare_localization
         from .hd_rich_text import rich_scheme_ids
+        from .hd_shadow import prepare_shadow_fill
         from .hd_toggle_images import prepare_transparent_page_frame
         prepare_localization(self, self.manifest, client, sections_by_root)
         if scheme_ids:
             prepare_schemes(self, self.manifest, client, scheme_ids | rich_scheme_ids(self.manifest))
         prepare_hit_areas(self, self.manifest, client, sections_by_root)
+        prepare_shadow_fill(self, self.manifest, sections_by_root)
         prepare_transparent_page_frame(self, self.manifest, sections_by_root)
 
     def capabilities(self):

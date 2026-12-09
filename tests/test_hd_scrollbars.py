@@ -176,10 +176,43 @@ def test_locked_scroll_arrow_stays_hidden_at_its_source_path():
     assert arrow['_parent'] == {'__id__': builder.node_ids['Scroll']}
 
 
+def test_stale_slidebtn_preserves_the_unique_direct_runtime_thumb():
+    builder, objects, report = build_hd(scene(Track={'SlideBtn': 'Others'}))
+    track, = (obj for obj in objects if obj['__type__'] == 'cc.Scrollbar')
+    assert objects[track['handleButton']['__id__']]['node'] == {'__id__': builder.node_ids['Thumb']}
+    binding = builder.visual_bindings['Track']['nativeScrollbar']
+    assert binding['sourceSlideBtn'] == 'Others'
+    assert any(w['code'] == 'native_scrollbar_partial' and
+               any('SlideBtn=Others' in message for message in w['limitations'])
+               for w in report['warnings'])
+
+
+@pytest.mark.parametrize('locked_arrow', [False, True])
+def test_no_overflow_scroll_controls_use_visibility_before_hidden_probe(locked_arrow):
+    hidden = ('Track', 'ArrowPrev', 'ArrowNext')
+    sections = scene(external_arrow=True, Content={'Height': '80'},
+                     ArrowNext={'LockShowAndHide': str(int(locked_arrow))})
+    facts = {
+        'nodes': {name: {'status': 'runtime-unknown',
+                         'visibility': {'paintEligible': True, 'blockingAncestor': None}}
+                  for name in ('Root', *sections)},
+        'snapshots': [{'nodes': [
+            {'name': name, 'visibility': {
+                'paintEligible': False, 'blockingAncestor': name, 'reason': 'hidden-state',
+            }}
+            for name in hidden
+        ]}],
+        'clipOwners': [],
+    }
+    builder, objects, _ = build_hd(sections, layout_facts=facts)
+    assert all(objects[builder.node_ids[name]]['_active'] for name in ('Track', 'ArrowPrev'))
+    assert objects[builder.node_ids['ArrowNext']]['_active'] is not locked_arrow
+    assert any(obj['__type__'] == 'cc.Scrollbar' for obj in objects)
+
+
 @pytest.mark.parametrize(('overrides', 'cause'), [
     ({'Scroll': {'ScrollButtonDown': ''}}, 'both direction buttons'),
     ({'ArrowNext': {'._WndType': 'Image'}}, 'not a WndButton'),
-    ({'Track': {'SlideBtn': 'Others'}}, 'unambiguous direct WndButton'),
     ({'Track': {'Type': '0'}}, 'axis differs'),
     ({'Track': {'._Parent': 'Content'}}, 'direct WndNewScrollBar'),
     ({'Scroll': {'ScrollHandle': 'Track'}}, 'source handle or container type'),

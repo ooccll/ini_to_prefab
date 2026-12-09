@@ -28,6 +28,55 @@ def labels_in(objects):
     return {objects[obj['node']['__id__']]['_name']: obj for obj in objects if obj['__type__'] == 'cc.Label'}
 
 
+def test_explicit_single_line_auto_size_overrides_show_all_zero():
+    builder, objects, _ = build({
+        'Free': {'._WndType': 'Handle', '._Parent': 'Root', 'HandleType': '0', 'Width': '100', 'Height': '100'},
+        'Text': text_section(**{'._Parent': 'Free'}, AutoSize='1', ShowAll='0'),
+        'Fixed': text_section(**{'._Parent': 'Free'}, ShowAll='0'),
+    }, visual_assets={'hdCapabilities': {'labelResizeHeight': True}}, font_uuid=FONT_UUID)
+
+    labels = labels_in(objects)
+    assert labels['Text']['_N$overflow'] == 0
+    assert labels['Text']['_enableWrapText'] is False
+    assert labels['Fixed']['_N$overflow'] == 1
+    assert builder.visual_bindings['Text']['labelAutoSize']['mapped'] is True
+
+
+@pytest.mark.parametrize(('overrides', 'caps', 'font_uuid', 'target_name'), [
+    pytest.param({'MultiLine': '1'}, {'labelResizeHeight': True}, FONT_UUID, 'Caption', id='wrap-width-unchanged'),
+    pytest.param({'AnchorDst': 'Root', 'AnchorArgs': 'TOPLEFT,TOPLEFT,0,0'}, {'labelResizeHeight': True},
+                 FONT_UUID, 'Caption', id='position-anchor'),
+    pytest.param({'StretchAnchorDst': 'Root', 'StretchAnchorArgs': 'true,0,false,0'},
+                 {'labelResizeHeight': True, 'widgetSizeAnchor': True}, FONT_UUID, 'Caption', id='size-anchor'),
+    pytest.param({'EventID': '1'}, {'labelResizeHeight': True}, FONT_UUID, 'Caption__text', id='click-area'),
+    pytest.param({'$Text': '<text>text="保持源边界"</text>'}, {'labelResizeHeight': True},
+                 FONT_UUID, 'Caption', id='rich-markup'),
+    pytest.param({}, {'labelResizeHeight': True}, None, 'Caption', id='font-unavailable'),
+    pytest.param({}, {}, FONT_UUID, 'Caption', id='older-target'),
+])
+def test_unsupported_explicit_auto_size_retains_label_geometry(overrides, caps, font_uuid, target_name):
+    builder, objects, _ = build({'Caption': text_section(AutoSize='1', ShowAll='0', **overrides)},
+                                visual_assets={'hdCapabilities': caps}, font_uuid=font_uuid)
+    assert labels_in(objects)[target_name]['_N$overflow'] == 1
+    assert 'labelAutoSize' not in builder.visual_bindings.get('Caption', {})
+
+
+def test_explicit_auto_size_keeps_geometry_owned_by_parent_layout_or_anchor_user():
+    builder, objects, _ = build({
+        'Flow': {'._WndType': 'Handle', '._Parent': 'Root', 'HandleType': '3', 'Width': '100', 'Height': '100'},
+        'FlowText': text_section(**{'._Parent': 'Flow'}, AutoSize='1', ShowAll='0'),
+        'Pane': {'._WndType': 'WndWindow', '._Parent': 'Root', 'Width': '100', 'Height': '100'},
+        'Free': {'._WndType': 'Handle', '._Parent': 'Pane', 'HandleType': '0', 'Width': '100', 'Height': '100'},
+        'Target': text_section(**{'._Parent': 'Free'}, AutoSize='1', ShowAll='0'),
+        'Follower': {'._WndType': 'WndWindow', '._Parent': 'Root', 'AnchorDst': 'Pane,Target',
+                     'AnchorArgs': 'TOPLEFT,TOPLEFT,0,0'},
+    }, visual_assets={'hdCapabilities': {'labelResizeHeight': True}}, font_uuid=FONT_UUID)
+    labels = labels_in(objects)
+    for name in ('FlowText', 'Target'):
+        assert labels[name]['_N$overflow'] == 1
+        assert 'labelAutoSize' not in builder.visual_bindings.get(name, {})
+
+
 @pytest.mark.parametrize(('settings', 'expected_flags', 'overflow'), [
     pytest.param({'ShowAll': '0', 'AutoEtc': '1'}, (True, False), 1, id='ellipsis'),
     pytest.param({'ShowAll': '1', 'AutoEtc': '1'}, (False, False), 0, id='show-all-wins-over-ellipsis'),

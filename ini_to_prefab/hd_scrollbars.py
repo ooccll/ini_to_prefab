@@ -81,13 +81,13 @@ def _button_component(builder, name):
     return buttons[0]
 
 
-def _source_thumb(builder, track, cfg):
+def _source_thumb(builder, track):
     # LinkScroll binds a directly parented WndButton, with the last match
     # replacing earlier ones. Require a unique button rather than infer order
-    # across authored controls. A contradictory SlideBtn needs source review.
+    # across authored controls. KGUI does not use SlideBtn to choose it.
     children = [name for name in builder.children.get(track, ())
                 if builder.sections[name].get('._WndType') == 'WndButton']
-    if len(children) != 1 or (cfg.get('SlideBtn') and cfg['SlideBtn'] != children[0]):
+    if len(children) != 1:
         raise ValueError('Track must have one unambiguous direct WndButton thumb')
     return children[0]
 
@@ -125,7 +125,7 @@ def _candidate(builder, owner, track, axis, arrow_keys):
         if (sibling != track and other.get('._WndType') == 'WndNewScrollBar' and
                 bool(int(other.get('Type') or '0')) == (axis == 'vertical')):
             raise ValueError('Multiple direct source tracks compete for the same axis')
-    thumb = _source_thumb(builder, track, cfg)
+    thumb = _source_thumb(builder, track)
     tid = builder.node_ids[thumb]
     hid = _button_component(builder, thumb)
     handle_path = _control_path(builder, tid, bid)
@@ -151,8 +151,11 @@ def _activate_when_content_grows(builder, candidate, arrows):
     if _bool(builder.sections[candidate['track']].get('AutoHideSlideButton')):
         names.append(candidate['thumb'])
     for name in names:
-        visibility = (builder.layout_facts or {}).get('nodes', {}).get(name, {}).get('visibility', {})
-        if visibility.get('blockingAncestor') == name:
+        # Hidden-layout probes reveal controls to measure their geometry. Only
+        # the default snapshot still tells us that the source hid this node.
+        visibility = builder.base_visibility.get(name, {})
+        if (visibility.get('blockingAncestor') == name and visibility.get('reason') == 'hidden-state'
+                and not _bool(builder.sections[name].get('LockShowAndHide'))):
             builder.objects[builder.node_ids[name]]['_active'] = True
 
 
@@ -286,6 +289,10 @@ def _bind(builder, candidate, arrow_uses):
                'interactionMapped': True, 'references': references,
                'sourceArrows': dict(zip(candidate['arrowKeys'], candidate['arrows'])),
                **candidate['engine'], 'limitations': limitations}
+    declared_thumb = builder.sections[track].get('SlideBtn')
+    if declared_thumb and declared_thumb != candidate['thumb']:
+        binding['sourceSlideBtn'] = declared_thumb
+        limitations.append(f"INI SlideBtn={declared_thumb} 与 KGUI 实际绑定的直属按钮 {candidate['thumb']} 不同")
     if moved:
         binding['reparentedArrows'] = [{'node': builder.objects[i]['_name'], 'sourceParent': owner,
                                        'targetParent': track} for i in before + after]

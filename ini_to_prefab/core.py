@@ -500,6 +500,7 @@ class PrefabBuilder:
         self.image_records = {image_key(r['rawPath']): r for r in self.visual_assets.get('images', {}).values()
                               if r.get('rawPath')}
         self.control_groups = {}
+        self.control_transparent_origins = {}
         self._reported_missing_images = {
             (w['node'], image_key(w['image']), w.get('frame') if w['reason'] == 'frame_out_of_range' else None)
             for w in report['warnings'] if w['code'] == 'missing_image_reference'
@@ -715,6 +716,11 @@ class PrefabBuilder:
             label_id = self._label(name, node_id, cfg)
             component_ids.append(label_id)
             self.component_ids[name, self.objects[label_id]['__type__']] = label_id
+        elif typ == "Shadow":
+            from .hd_shadow import shadow_sprite
+            shadow = shadow_sprite(self, name, node_id, cfg)
+            if shadow is not None:
+                component_ids.append(shadow)
         elif typ == "WndEdit":
             edit_components, edit_children = self._editbox(name, node_id, cfg)
             component_ids.extend(edit_components)
@@ -943,12 +949,7 @@ class PrefabBuilder:
         self.sprite_targets[name]=owner_id
         if not has_sprite:
             return []
-        obj = {"__type__": "cc.Sprite", "_name": "", "_objFlags": 0, "node": {"__id__": owner_id},
-               "_enabled": True, "_materials": [{"__uuid__": SPRITE_MATERIAL_UUID}], "_srcBlendFactor": 770,
-               "_dstBlendFactor": 771, "_spriteFrame": self._frame_reference(data),
-               "_type": 1 if image_type in {10,11,12,17,18,19} else 0, "_sizeMode": 0,
-               "_fillType": 0, "_fillCenter": _vec2(0, 0), "_fillStart": 0, "_fillRange": 0,
-               "_isTrimmedMode": False, "_atlas": {"__uuid__": data["atlas_uuid"]} if data and data.get('atlas_uuid') else None, "_id": ""}
+        obj = self._sprite_object(owner_id, data, 1 if image_type in {10,11,12,17,18,19} else 0)
         if image_type in {1,2,3,4}:
             percent=max(0,min(1,_num(cfg.get('AnimatePercent',cfg.get('ImagePercent')),1)))
             obj.update(_type=3,_fillType=0 if image_type in {1,2} else 1,
@@ -1008,6 +1009,15 @@ class PrefabBuilder:
             self.objects[owner_id]["_components"].extend({"__id__": cid} for cid in component_ids)
             return []
         return component_ids
+
+    def _sprite_object(self, node_id: int, frame: dict | None, sprite_type: int = 0) -> dict:
+        return {"__type__": "cc.Sprite", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
+                "_enabled": True, "_materials": [{"__uuid__": SPRITE_MATERIAL_UUID}], "_srcBlendFactor": 770,
+                "_dstBlendFactor": 771, "_spriteFrame": self._frame_reference(frame),
+                "_type": sprite_type, "_sizeMode": 0, "_fillType": 0, "_fillCenter": _vec2(0, 0),
+                "_fillStart": 0, "_fillRange": 0, "_isTrimmedMode": False,
+                "_atlas": {"__uuid__": frame["atlas_uuid"]} if frame and frame.get("atlas_uuid") else None,
+                "_id": ""}
 
     def _background_blur_support(self, image_type: int, cfg: dict[str, str], data: dict | None,
                                  capabilities: dict) -> tuple[bool, str | None]:
@@ -1099,11 +1109,13 @@ class PrefabBuilder:
         if rich:
             self.text_effect_ids[node_id] = [self.add(localization)]
             return self.add(rich)
-        from .hd_label_layout import source_vertical
+        from .hd_label_layout import bind_explicit_label_auto_size, source_vertical
         has_markup = bool(metadata and re.search(r'<[^>]+>', text))
         special_layout = has_markup or source_vertical(self, cfg, metadata)
         if has_markup:
             self.report['warnings'].append({'code': 'text_special_layout_requires_adapter', 'node': name})
+        elif not special_layout and self.visual_bindings.get(name, {}).get('richTextSize', {}).get('mapped') is not False:
+            bind_explicit_label_auto_size(self, name, cfg, obj)
         if (cfg.get('._WndType') == 'Text' and self._layout_resize(cfg) and obj['_N$overflow'] == 0
                 and target_font and not special_layout and metadata.get('measurementKnown')
                 and metadata.get('resolved') == text):
@@ -1275,6 +1287,9 @@ class PrefabBuilder:
             component["_N$transition"]=2;component["transition"]=2
             fact=self.visual_facts["nodes"].get(name,{})
             image_type=int(fact.get("resource",{}).get("imageType",cfg.get("ImageType","0")))
+            from .hd_toggle_images import transparent_button_groups
+            transparent_groups = transparent_button_groups(self, cfg, states, image_type)
+            transparent_frame = self.visual_assets.get('transparentPageFrame')
             if checked is not None:
                 for field in ("_N$normalSprite", "_N$hoverSprite", "_N$pressedSprite", "_N$disabledSprite"):
                     component[field] = None
@@ -1282,7 +1297,10 @@ class PrefabBuilder:
             for state,field in [("normal","_N$normalSprite"),("hover","_N$hoverSprite"),("pressed","_N$pressedSprite"),("disabled","_N$disabledSprite")]:
                 frames=states.get(state)
                 if not frames:
-                    if state in states:self.report["warnings"].append({"code":"button_state_group_unresolved","node":name,"state":state})
+                    if state in transparent_groups:
+                        component[field] = {'__uuid__': transparent_frame['uuid']}
+                    elif state in states:
+                        self.report["warnings"].append({"code":"button_state_group_unresolved","node":name,"state":state})
                     continue
                 sequence=[]
                 first_reference = None
@@ -1300,6 +1318,16 @@ class PrefabBuilder:
             self.visual_bindings.setdefault(name, {}).update({"spriteStates":mapped,"targetNode":self.objects[self.sprite_targets.get(name,node_id)]["_name"],
                 "fontStates":{k:cfg[k] for k in ("NormalFont","MouseOverFont","MouseDownFont","DisableFont","UncheckFont","CheckFont") if k in cfg},
                 "sourceState":fact.get("state",{})})
+            if transparent_groups:
+                self.visual_bindings[name]['transparentButtonStates'] = {'groups': transparent_groups, **transparent_frame}
+                if 'normal' in transparent_groups:
+                    # DX exports the background Sprite as the normal state.
+                    # A disabled slot must never replace that base Sprite.
+                    target_node = self.objects[self.sprite_targets[name]]
+                    sprite_id = self._component_for_node([ref['__id__'] for ref in target_node['_components']], 'cc.Sprite')
+                    if sprite_id is not None:
+                        self.objects[sprite_id].update(_spriteFrame={'__uuid__': transparent_frame['uuid']},
+                                                       _atlas={'__uuid__': transparent_frame['atlasUuid']})
             if checked is not None:
                 self.visual_bindings[name]["targetState"] = dict(fact.get("state", {}), checked=checked)
             for state,frames in states.items():
@@ -1337,9 +1365,11 @@ class PrefabBuilder:
                 fields = [k for k in ('CheckAndEnable', 'UnCheckAndEnable', 'CheckAndDisable',
                           'UnCheckAndDisable', 'Checking', 'UnChecking') if k in cfg]
             elif typ == 'Text':
-                rich_size = self.visual_bindings.get(name, {}).get('richTextSize', {})
+                binding = self.visual_bindings.get(name, {})
+                rich_size = binding.get('richTextSize', {})
                 if (self.layout_facts and self._layout_resize(cfg) and
-                        cfg.get('._Parent') not in self.flex_row_grids and not rich_size.get('mapped')):
+                        cfg.get('._Parent') not in self.flex_row_grids and not rich_size.get('mapped')
+                        and not binding.get('labelAutoSize', {}).get('mapped')):
                     fields.append('AutoSize')
             elif typ == 'WndNewScrollBar' and not self.visual_bindings.get(name, {}).get('nativeScrollbar', {}).get('interactionMapped'):
                 fields = ['scrollbar interaction']
@@ -2389,7 +2419,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     if len(builder.node_ids) != len(sections): raise ValueError("source sections were omitted from output")
     runtime_keys = {"DataBinding", "ExportToLua", "RefPath", "RefNode", "MousePenetrable",
                     "FollowMouse", "FollowMouseOffset", "EnableClearZ", "PopupMethod", "StateCount", "ViewMutexKey"}
-    supported = {"WndFrame", "WndWindow", "WndContainer", "Handle", "Image", "Animate", "Text", "WndButton", "WndCheckBox",
+    supported = {"WndFrame", "WndWindow", "WndContainer", "Handle", "Image", "Animate", "Text", "Shadow", "WndButton", "WndCheckBox",
                  "WndPage", "WndPageSet", "WndEdit", "WndScroll", "WndList", "WndTreeList", "WndFlexContainer", "FlexHandle", "WndNewScrollBar", "Mask", "WndMask"}
     for name,cfg in sections.items():
         for key in sorted(runtime_keys & set(cfg)):

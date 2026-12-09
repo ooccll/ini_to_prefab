@@ -83,6 +83,8 @@ INI 的图片选项「通用透明度」对应 `Image.CommonAlpha`，默认关�
 
 竖排从 `Vertical` 或源字体定义判断，`VertLtoR` 控制列方向，`FontSpacing` 和 `RowSpacing` 分别控制列内字距和列距。字段写入已有的 `cc.Label`，制作面板由 `cc.LabelExt` 提供。固定框裁剪用 `Clamp`，`MultiLine` 控制是否换列。显式 `AutoSize` 的竖排或多行全显文字使用 `None`，按原有显式换行测量尺寸。
 
+横排单行普通文字同时声明 `AutoSize=1` 和 `ShowAll=0` 时，旧端先按文本测量尺寸。DX 使用 `cc.Label` 的 `None` 保持该行为，例如 `LoginRename.ini` 的两条改名提示。转换报告在 `labelAutoSize` 记录此映射。多行宽度、父布局、挂靠、交互热区及富文本约束仍按原规则处理。
+
 固定边长的 `ShowAll=1`、`MultiLine=1` 文字保留源换行限制。横排固定宽度、自动增高，竖排固定高度、自动扩宽。在保留静态位置的居中 Handle 中，如果横排文字独占一行、文字居中且声明宽度等于整行宽度，转换器保留该宽度和行中心，生成 `ResizeHeight` 并开启自动换行。例如 `Text_SkipAnimation_Comment` 的初始文案占 224 像素，换行宽度为 514 像素。父级仍按源快照放置各行。
 
 父级 Layout、同排子项、锚点或子节点依赖原文字框时，横排沿用先前的转换结果，竖排用 `Clamp` 保留原框和换列。竖排裁剪使用 DX 的字形度量和标点规则，负间距使用 DX 支持的零值。边界条件与无法等价的源设置写入 `visualBindings.<文字>.labelWritingMode` 和 `hd_label_writing_mode_partial`。
@@ -174,6 +176,8 @@ DX 在最后一个活动子项隐藏后会跳过布局。自动长度容器在�
 | 跨节点挂靠与尺寸跟随 | [位置依赖](../ini_to_prefab/hd_widget_graph.py)和[尺寸依赖](../ini_to_prefab/hd_size_widget_graph.py)已处理 `AnchorDst/AnchorArgs`、`StretchAnchorDst/StretchAnchorArgs`。回归兄弟、跨分支、父挂子孙、不同位置/尺寸目标、单轴增量和循环回退。用 `MacroSettingPanel` 的装饰跟随、`CoinShop_FaceSave` 的底板跟随验证调整目标尺寸后的结果。 |
 | 交互滚动条 | [hd_scrollbars.py](../ini_to_prefab/hd_scrollbars.py) 和[滚动步长](../ini_to_prefab/hd_scroll_motion.py)已有横/竖轨道、交互滑块、固定滑块、方向按钮和滚轮映射。回归拖滑块、点轨道翻页、点箭头与滚轮步长。覆盖 `AutoResizeSlideButton`、`ScrollButtonUp/Down/Left/Right` 和纵向 `SetpSize`（源键拼写），保留旧步数与像素距离不等价的报告。当前生成显式关闭自动隐藏。ScrollView/PageView 的 `innerContainerWidgetNodeId` 由 DX 导出器根据内容引用分配，验收最终引用与节点。 |
 | Sprite 实时背景模糊 | 已在实际绘图 Sprite 的 `cc.SpriteExt.bBackgroundBlur` 上处理 `ImageType=16/17/18/19`，分别为普通、九宫、横三宫、纵三宫。复核切片、缺帧回退、背景随场景变化，以及与 CommonAlpha 同时使用时的结果。[毛玻璃导出回归](../tests/test_hd_sliced_blur_export.py) |
+
+交互滚动条按 KGUI 的 `LinkScroll` 识别唯一直属 `WndButton` 滑块。以 `LoginRoleList.ini` 为例，`Scroll_RoleList` 的实际滑块是 `Btn_RoleList`，声明的 `SlideBtn=Btn_MasterSplit` 保留在 `sourceSlideBtn` 中并记录告警。直属滑块不唯一时保留静态结果。没有初始溢出时，转换器按默认快照识别被隐藏的滚动条控件，由原生 ScrollView 在内容改变时管理显隐。
 
 **工程工作流。** DX 由 `creator-luacpp-support` 绑定同级引擎、校验 `JX3Native/ui` 目标、编译暂存产物并检查字体依赖。转换器沿用自己的[计划校验](../ini_to_prefab/planning.py)与[发布流程](../ini_to_prefab/publication.py)，验证其生成物能交给 DX。PNG 导出、帧动画表的 XLS/Lua 菜单以及 Inspector 上的颜色和引用管理均由 Creator 提供。兼容这些工具的交付物是可重开、可编辑、可再次导出的预制及资源引用。
 

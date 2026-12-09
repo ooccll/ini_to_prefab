@@ -152,7 +152,8 @@ def test_explicit_out_of_range_disabled_groups_do_not_substitute_group_zero():
     }
 
 
-def test_transparent_page_frame_resolves_to_staged_atlas_when_present(tmp_path):
+@pytest.mark.parametrize('control', ('page', 'button'))
+def test_transparent_page_frame_resolves_to_staged_atlas_when_present(tmp_path, control):
     asset_path = hd_toggle_images.TRANSPARENT_ATLAS
     frame_name = hd_toggle_images.TRANSPARENT_FRAME
 
@@ -179,9 +180,10 @@ def test_transparent_page_frame_resolves_to_staged_atlas_when_present(tmp_path):
     assets = tmp_path / 'package/project/assets'
     make_atlas(project / 'assets' / asset_path, 40)
     make_atlas(assets / asset_path, 50)
-    manifest = {'assetsRoot': str(assets), 'hdCapabilities': {'toggleImages': True}, 'inputs': []}
+    manifest = {'assetsRoot': str(assets), 'hdCapabilities': {'toggleImages': control == 'page'}, 'inputs': []}
     creator = HdCreator(project, manifest, None)
-    sections = {'Tabs': {'._WndType': 'WndPageSet', 'CheckBox_0': 'Remember'}}
+    sections = ({'Tabs': {'._WndType': 'WndPageSet', 'CheckBox_0': 'Remember'}} if control == 'page' else
+                {'Button': {'._WndType': 'WndButton', 'Image': IMAGE, 'DisableGroup': '999'}})
 
     hd_toggle_images.prepare_transparent_page_frame(creator, manifest, [sections])
 
@@ -191,6 +193,43 @@ def test_transparent_page_frame_resolves_to_staged_atlas_when_present(tmp_path):
     }
     assert len(creator.snapshots) == 5
     assert all(path.is_relative_to(assets.resolve()) for path in creator.snapshots)
+
+
+@pytest.mark.parametrize(('alpha', 'diced', 'key', 'group', 'mapped'), (
+    (0, False, 'DisableGroup', '999', True),
+    (0, False, 'NormalGroup', '999', True),
+    (255, False, 'DisableGroup', '999', False),
+    (0, True, 'DisableGroup', '999', False),
+    (255, True, 'DisableGroup', '-1', True),
+    (0, False, 'DisableGroup', '-2', False),
+))
+def test_button_uses_verified_transparency_for_out_of_range_groups(tmp_path, alpha, diced, key, group, mapped):
+    path = tmp_path / 'Source.tga'
+    Image.new('RGBA', (1, 1), (255, 255, 255, alpha)).save(path)
+    transparent = {'uuid': frame_uuid(72), 'atlasUuid': ATLAS_UUID,
+                   'asset': 'UIAtlas/UICommon/CommonPanel.plist@transparent'}
+    record = {'rawPath': IMAGE, 'sourceTextures': {str(path): sha256(path)},
+              'groups': {'0': [{'frame_index': 2, 'interval_ms': 0}]}}
+    cfg = {'._WndType': 'WndButton', '._Parent': 'Root', 'Image': IMAGE, 'Width': '20', 'Height': '16',
+           'NormalGroup': '0', 'DisableGroup': '0', 'ButtonDisable': '1', key: group}
+    resolver = Resolver()
+    resolver.source_uitex_is_diced = lambda image: diced
+    builder = PrefabBuilder('Root', {'Root': {'._WndType': 'WndFrame'}, 'Button': cfg}, {'warnings': []},
+                            resolver, visual_facts={'nodes': {}},
+                            visual_assets={'transparentPageFrame': transparent, 'images': {'atlas': record}})
+    objects = builder.build()
+    button = next(obj for obj in objects if obj['__type__'] == 'cc.Button')
+    background = objects[button['_N$target']['__id__']]
+    sprite = objects[background['_components'][0]['__id__']]
+
+    field = '_N$disabledSprite' if key == 'DisableGroup' else '_N$normalSprite'
+    assert button[field] == ({'__uuid__': transparent['uuid']} if mapped else None)
+    if key == 'DisableGroup':
+        assert sprite['_spriteFrame'] == {'__uuid__': frame_uuid(2)}
+    elif mapped:
+        assert sprite['_spriteFrame'] == {'__uuid__': transparent['uuid']}
+    assert ('transparentButtonStates' in builder.visual_bindings['Button']) is mapped
+    assert any(w['code'] == 'button_state_group_unresolved' for w in builder.report['warnings']) is not mapped
 
 
 @pytest.mark.parametrize(('page_tab', 'origin_alpha', 'diced', 'updates', 'disabled', 'mapped'), (

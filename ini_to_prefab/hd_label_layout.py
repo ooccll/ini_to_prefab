@@ -6,6 +6,7 @@ import re
 from .core import _int, _literal_text_flag, _num
 from .hd_anchor_geometry import resolve_anchor_target
 from .hd_fonts import make_label_extension
+from .item_events import MOUSE_EVENTS, event_mask
 
 
 NONE, CLAMP, RESIZE_HEIGHT, RESIZE_WIDTH = 0, 1, 3, 5
@@ -146,6 +147,22 @@ def text_resize_conflict(builder, name, cfg, label, axes, *, independent_row=Fal
     if not independent_row and builder.centered_layouts.get(cfg.get('._Parent'), {}).get('kind') == 'static':
         return '父级保留源居中布局的静态矩形'
     return None
+
+
+def bind_explicit_label_auto_size(builder, name, cfg, label):
+    """Keep size-to-text when a legacy single-line Text also declares ShowAll=0."""
+    if (not builder.visual_assets.get('hdCapabilities', {}).get('labelResizeHeight')
+            or cfg.get('._WndType') != 'Text' or not _literal_text_flag(cfg.get('AutoSize'))
+            or cfg.get('ShowAll') != '0'
+            or label['_N$overflow'] != CLAMP or label['_enableWrapText'] or _literal_text_flag(cfg.get('MultiLine'))
+            or has_rich_markup(cfg, label['_string']) or re.search(r'[\r\n]|\\[rn]', label['_string'])
+            or event_mask(cfg.get('EventID')) & MOUSE_EVENTS or not dx_label_font(builder, label)
+            or builder.children.get(name) or text_resize_conflict(builder, name, cfg, label, (0, 1))):
+        return
+    label['_N$overflow'] = NONE
+    builder.visual_bindings.setdefault(name, {})['labelAutoSize'] = {
+        'mapped': True, 'overflow': 'None', 'source': {'AutoSize': cfg['AutoSize'], 'ShowAll': cfg['ShowAll']},
+    }
 
 
 def _independent_centered_row(builder, name, cfg, width):

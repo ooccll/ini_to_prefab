@@ -22,6 +22,8 @@
 
 转换忽略 `WndButton` 的「标准帧」`Frame`。按钮背景使用独立图片或 UITex 状态组。仅靠 `Frame` 提供帧号的按钮仍会保留交互，且不会为该帧生成 `cc.Sprite`。
 
+普通按钮的组号 `-1` 跳过底图绘制，可用目标已有的透明帧表达。组号超过实际组数时，还须确认图为非分块普通模式，且源纹理左上角透明。例如 `LoginPassword/Btn_OK` 的 `DisableGroup=999` 使用透明禁用底图，并保留正常态底图和禁用字体。报告的 `transparentButtonStates` 记录对应组号和资源。
+
 HD 普通按钮在 `cc.Button` 上保存文字目标、四态字体及状态特效。旧 INI 的 `NormalFont`、`MouseOverFont`、`MouseDownFont`、`DisableFont` 分别对应常态、悬停、按下和禁用。旧客户端会修改按钮自身 Handle 里每个直接文字项，而 HD 按钮只有一个文字目标。因此，仅在能确定唯一文字项及其 TTF Label 时绑定。转换后可检查导出数据的 `transObject.labelTarget` 和 `fontSchemes`。
 
 `SfxNormal`、`SfxMouseOver`、`SfxMouseDown`、`SfxDisable` 的值是 Handle 内的特效项名称。特效文件仍由原来生成的 `cc.SFX` 持有。按钮通过节点引用指定每个状态使用的特效。目标不明确或缺少特效资源路径时，该槽留空并记录原因。旧客户端进入未配置状态时可能继续显示上一个特效，游戏端对空槽的播放表现需实机核对。
@@ -50,6 +52,10 @@ HD 转换器为以下四种 `ImageType` 启用 `cc.SpriteExt` 的「实时背景
 ## 物品格图标
 
 `Box` 保留节点和布局，图标由客户端在运行时设置。转换器跳过 Box 图标资源，在报告中保留源 `IconID`。普通 `Image` 的 `Image=FromIconID` 仍会解析并绑定图标。
+
+## 黑色矩形 Shadow
+
+源 `Shadow` 以黑色填充矩形时，转换器使用固定尺寸的 `cc.Sprite` 和 DX 已有的 `Texture/UItimate/UIMask/Null_Black.png`。绑定前检查纹理像素、SpriteFrame 和导出引用。尺寸和显隐沿用源节点，未声明的 `Alpha` 按源默认值 128。转换报告的 `shadowFill` 记录来源和资源，彩色填充及 Lua 绘图保留对应告警。
 
 ## 勾选框
 

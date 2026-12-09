@@ -11,7 +11,7 @@ from PIL import Image
 
 from .single_image import IMAGE_EXTENSIONS
 from .toolkit import sha256
-from .visual import control_animation_group, image_key
+from .visual import BUTTON_GROUP_KEYS, control_animation_group, image_key
 
 
 SLOTS = {
@@ -79,8 +79,11 @@ def _source_file(builder, image, record):
 
 
 def prepare_transparent_page_frame(hd, manifest, section_sets):
-    if not manifest['hdCapabilities'].get('toggleImages') or not any(
-        cfg.get('._WndType') == 'WndPageSet' and any(key.startswith('CheckBox_') for key in cfg)
+    toggles = manifest['hdCapabilities'].get('toggleImages')
+    if not any(
+        (toggles and cfg.get('._WndType') == 'WndPageSet' and any(key.startswith('CheckBox_') for key in cfg))
+        or (cfg.get('._WndType') == 'WndButton' and cfg.get('Image', '').casefold().endswith('.uitex')
+            and any(cfg.get(key) for key in BUTTON_GROUP_KEYS.values()))
         for sections in section_sets for cfg in sections.values()
     ):
         return
@@ -145,13 +148,47 @@ def _transparent_source_origin(builder, image, record):
         path, digest = next(iter(fingerprints.items()))
         raw = Path(path).read_bytes()
         if hashlib.sha256(raw).hexdigest() != digest:
-            raise RuntimeError(f'UITex texture changed while resolving check box image groups: {path}')
+            raise RuntimeError(f'UITex texture changed while resolving control image groups: {path}')
         with Image.open(BytesIO(raw)) as texture:
             transparent = texture.convert('RGBA').getpixel((0, 0))[3] == 0
     except (OSError, ValueError, CalledProcessError, TimeoutExpired):
         return False
     if transparent:
         builder.report.setdefault('resourceInputs', {})[path] = digest
+    return transparent
+
+
+def transparent_button_groups(builder, cfg, states, image_type):
+    """Find explicit states that KWndButton draws without an opaque background."""
+    from .core import _int
+
+    if (not builder.visual_assets.get('transparentPageFrame') or cfg.get('._WndType') != 'WndButton'
+            or image_type != 0 or _int(cfg.get('AnimateType')) != 0 or not any(states.values())):
+        return {}
+    image = cfg['Image']
+    groups, _ = builder._control_image_groups(image)
+    if not groups:
+        return {}
+    last_group = max(groups)
+    transparent = {}
+    candidates = {}
+    for state, key in BUTTON_GROUP_KEYS.items():
+        if state not in states or states[state]:
+            continue
+        group = control_animation_group(cfg, key, groups)['group']
+        if group == -1:
+            # KWndButton::OnPaint skips the image in this state.
+            transparent[state] = group
+        elif group is not None and group > last_group:
+            candidates[state] = group
+    if not candidates:
+        return transparent
+    asset = image_key(image)
+    cache = builder.control_transparent_origins
+    if asset not in cache:
+        cache[asset] = _transparent_source_origin(builder, image, builder.image_records.get(asset, {}))
+    if cache[asset]:
+        transparent.update(candidates)
     return transparent
 
 
