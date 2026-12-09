@@ -78,11 +78,18 @@ def test_inset_window_container_keeps_initial_row_position_and_binds_scrollbar(b
     assert not scroll['cancelInnerEvents']
     assert bar['__type__'] == 'cc.Scrollbar' and bar['fixedHandleLength']
     assert objects[bar['handleButton']['__id__']]['node'] == {'__id__': builder.node_ids['Thumb']}
-    assert 'decrementButton' in bar and 'incrementButton' not in bar
-    assert objects[builder.node_ids['ArrowNext']]['_parent'] == {'__id__': scroll_id}
+    assert 'decrementButton' in bar
+    next_id = builder.node_ids['ArrowNext']
+    assert objects[bar['incrementButton']['__id__']]['node'] == {'__id__': next_id}
+    assert objects[next_id]['_parent'] == {'__id__': builder.node_ids['Track']}
+    source_position = before[baseline.node_ids['ArrowNext']]['_trs']['array'][:2]
+    arrow_position = objects[next_id]['_trs']['array'][:2]
+    track_position = objects[builder.node_ids['Track']]['_trs']['array'][:2]
+    assert [a + b for a, b in zip(arrow_position, track_position)] == source_position
     binding = builder.visual_bindings['Track']['nativeScrollbar']
     assert binding['contentPadding'] == {'top': 7, 'bottom': 12, 'sourceHeight': 175, 'targetHeight': 194}
-    assert any('ArrowNext' in reason and '保留在 Creator Prefab' in reason for reason in binding['limitations'])
+    assert binding['references']['incrementButton'] == 'ArrowNext'
+    assert binding['reparentedArrows'] == [{'node': 'ArrowNext', 'sourceParent': 'Scroll', 'targetParent': 'Track'}]
     assert any(w['code'] == 'native_scrollbar_partial' and w['node'] == 'Track' for w in report['warnings'])
     assert not any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
 
@@ -219,14 +226,16 @@ def test_scroll_arrow_in_other_branch_preserves_hierarchy_and_reports_projection
     assert any(w['code'] == 'native_scrollbar_partial' for w in report['warnings'])
 
 
-def test_scroll_arrow_with_lua_referenced_descendant_preserves_path():
+def test_scroll_arrow_with_lua_referenced_descendant_moves_to_track():
     builder, objects, _ = build_hd(scene(external_arrow=True,
         ArrowLabel={'._WndType': 'Text', '._Parent': 'ArrowNext'}), lua_referenced_sections={'ArrowLabel'})
     track = next(o for o in objects if o['__type__'] == 'cc.Scrollbar')
-    assert 'incrementButton' not in track
-    assert objects[builder.node_ids['ArrowNext']]['_parent'] == {'__id__': builder.node_ids['Scroll']}
-    assert any('ArrowNext' in row and 'Lua reference' in row
-               for row in builder.visual_bindings['Track']['nativeScrollbar']['limitations'])
+    arrow_id, label_id = (builder.node_ids[name] for name in ('ArrowNext', 'ArrowLabel'))
+    assert objects[track['incrementButton']['__id__']]['node'] == {'__id__': arrow_id}
+    assert objects[arrow_id]['_parent'] == {'__id__': builder.node_ids['Track']}
+    assert objects[label_id]['_parent'] == {'__id__': arrow_id}
+    binding = builder.visual_bindings['Track']['nativeScrollbar']
+    assert binding['references']['incrementButton'] == 'ArrowNext'
 
 
 def test_locked_scroll_arrow_stays_hidden_at_its_source_path():

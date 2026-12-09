@@ -101,13 +101,13 @@ DX r6191 的五态字体字段写在 `cc.Toggle`，仅支持旧字段的 DX 写�
 
 ## 交互滚动条
 
-HD 导出器要求轨道是 ScrollView 的直接子节点，滑块及绑定的方向按钮属于这条轨道。源 `AutoResizeSlideButton=0` 可使用固定长度滑块。纵向的上、下按钮和横向的左、右按钮分别绑定到 `decrementButton`、`incrementButton`。名字唯一、同属一个 ScrollView 且能保留定位和显隐的同级按钮会移入轨道。报告 `visualBindings.<轨道>.nativeScrollbar.reparentedArrows` 记录父节点变化。
+HD 导出器要求轨道是 ScrollView 的直接子节点，滑块及绑定的方向按钮属于这条轨道。源 `AutoResizeSlideButton=0` 可使用固定长度滑块。纵向的上、下按钮和横向的左、右按钮分别绑定到 `decrementButton`、`incrementButton`。名字唯一、同属一个 ScrollView 且能保留定位和显隐的同级按钮会移入轨道。报告 `visualBindings.<轨道>.nativeScrollbar.reparentedArrows` 记录父节点变化，`references` 记录轨道内路径，供重写 Lua 时查阅。
 
 HD 自动调整滑块长度时，随滑块拉伸的背景图在 Creator 中通过 Widget 沿滚动轴跟随。HD 导出器按初始尺寸导出这个 Widget。旧版仅同步显示的滚动条直接移动滑块贴图，按钮的点击矩形保留在原处。这些限制记录在滚动条的转换报告中。
 
-旧 INI 的步数和目标引擎的滚动距离使用不同单位。目标轨道点击固定翻一屏，滑块拖动会连续移动。不同的翻页步长、离散拖动和惯性滚轮会记录在转换报告中。源隐藏、禁用、共享或路径受到已知 Lua 引用保护的按钮保留原结构和告警。零尺寸方向按钮保留尺寸，报告标明点击区域为空。
+旧 INI 的步数和目标引擎的滚动距离使用不同单位。目标轨道点击固定翻一屏，滑块拖动会连续移动。不同的翻页步长、离散拖动和惯性滚轮会记录在转换报告中。锁定显隐、禁用、共享或无法安全重挂的方向按钮保留原结构和告警。零尺寸方向按钮保留尺寸，报告标明点击区域为空。
 
-单轴竖向固定滑块的旧 `WndContainer` 若与视口同宽、完全在视口内且已有可导出的自上而下固定 Layout，转换器可将上下边距写为 Layout 留白。内容节点对齐视口并保留原节点路径和子项的初始位置，`nativeScrollbar.contentPadding` 记录源边距和内容高度。留白会随内容滚动，DX 按外视口裁剪。`SMPopupMenu.ini` 采用 7 和 12 像素留白，旧三段渐隐和 Lua 动态尺寸仍需按目标界面的裁剪与内容尺寸处理。因 Lua 路径保护而保留在 ScrollView 下的独立方向按钮会保留在 Creator Prefab 中，DX 导出器只带走已绑定的轨道和滚动内容。
+单轴竖向固定滑块的旧 `WndContainer` 若与视口同宽、完全在视口内且已有可导出的自上而下固定 Layout，转换器可将上下边距写为 Layout 留白。内容节点对齐视口并保留原节点路径和子项的初始位置，`nativeScrollbar.contentPadding` 记录源边距和内容高度。留白会随内容滚动，DX 按外视口裁剪。`SMPopupMenu.ini` 采用 7 和 12 像素留白，旧三段渐隐和 Lua 动态尺寸仍需按目标界面的裁剪与内容尺寸处理。`Btn_Up` 和 `Btn_Down` 都挂在 `ScrollBar_Operate` 下并参与 DX 导出。
 
 ### 由 Lua 联动的公告滚动框
 

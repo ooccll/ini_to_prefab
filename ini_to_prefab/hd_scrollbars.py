@@ -244,8 +244,6 @@ def _place_on_track(builder, candidate, arrow):
         raise ValueError('Control is outside the authored track and cannot be safely moved there')
     if any(builder.objects[c]['_name'] == arrow for c in _children(builder, track)):
         raise ValueError('Track already contains a control with this name')
-    if builder.lua_referenced_sections.intersection((arrow, *builder._subtree_names(arrow))):
-        raise ValueError('Existing Lua reference may depend on the authored control path')
 
     objects = builder.objects
     node, bar = objects[arrow_node_id], objects[track]
