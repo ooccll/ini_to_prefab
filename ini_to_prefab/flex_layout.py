@@ -486,12 +486,8 @@ def pin_auto_length_origins(builder):
         node['_trs']['array'][index] += offset
         for ref in node['_children']:
             builder.objects[ref['__id__']]['_trs']['array'][index] -= offset
-        # Creator skips updateLayout when every child is inactive. A zero-sized
-        # trailing node keeps the empty band measurable without moving real cells.
-        marker = builder.internal_child_name(node_id, '__LayoutEmpty', ignore_case=True)
-        builder.add_internal_node(name, marker, 'layout-empty', node_id, 0, 0, 0, 0)
         binding = builder.visual_bindings[name]['layoutArrangement']
-        binding.update(autoLengthAxis=field, emptyLayoutNode=marker)
+        binding['autoLengthAxis'] = field
         if float(builder.sections[name].get('Wrap', 1)) == 0:
             binding['singleBandChildren'] = list(builder.children.get(name, []))
             binding['singleBandLimit'] = '按 INI 声明的子项证明单行或单列；运行时追加或改变多项的主轴尺寸需重新核对。'

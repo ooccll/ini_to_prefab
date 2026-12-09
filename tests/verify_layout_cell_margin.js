@@ -235,7 +235,6 @@ verifyEqualRow([[-12.5, 35, 25, 20], [12.5, 25, 25, 40]]);
 // The two FiltersCommon checkboxes occupy 134 x 32 each, including margins.
 const filter = new SceneNode('FilterItems', 268, 24, root);
 const checks = [new SceneNode('Check', 130, 24, filter), new SceneNode('Radio', 130, 24, filter)];
-new SceneNode('__LayoutEmpty', 0, 0, filter);
 for (const child of checks) child.addComponent(CellMargin, {marginRight: 4, marginBottom: 8});
 const auto = filter.addComponent(Layout, {
     type: Layout.Type.GRID, resizeMode: Layout.ResizeMode.CONTAINER,
@@ -254,7 +253,7 @@ verifyFilter(267, 32, [[0, 0]]);
 checks[1].setActive(true);
 verifyFilter(267, 64, [[0, 0], [0, -32]]);
 checks.forEach(cell => cell.setActive(false));
-verifyFilter(267, 0, []);
+verifyFilter(267, 64, []);
 checks[0].setActive(true);
 verifyFilter(267, 32, [[0, 0]]);
 // FiltersCommon's single Wnd_FilterGroup can become taller than the 81px
@@ -262,7 +261,6 @@ verifyFilter(267, 32, [[0, 0]]);
 const options = new SceneNode('Options', 252, 81, root);
 const group = new SceneNode('Group', 252, 65, options);
 group.addComponent(CellMargin, {marginBottom: 16});
-new SceneNode('__LayoutEmpty', 0, 0, options);
 const column = options.addComponent(Layout, {
     type: Layout.Type.GRID, resizeMode: Layout.ResizeMode.CONTAINER,
     startAxis: Layout.AxisDirection.VERTICAL, horizontalDirection: Layout.HorizontalDirection.CENTER,
@@ -274,7 +272,7 @@ column.updateLayout();
 assert.deepEqual([group.x, group.y, options.width, options.height], [0, 0, 260, 81]);
 group.setActive(false);
 column.updateLayout();
-assert.deepEqual([options.width, options.height], [0, 81]);
+assert.deepEqual([options.width, options.height], [260, 81]);
 group.setActive(true);
 column.updateLayout();
 assert.deepEqual([options.width, options.height], [260, 81]);

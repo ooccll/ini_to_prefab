@@ -127,7 +127,7 @@ def test_auto_length_wrap_measures_container_height(kind):
     assert (layout['_N$layoutType'], layout['_N$startAxis'], layout['_resize']) == (3, 0, 1)
     assert layout['_N$paddingBottom'] == 0
     assert bindings['layoutArrangement']['maxInitialOffset'] == 0
-    assert bindings['layoutArrangement']['emptyLayoutNode'] == '__LayoutEmpty'
+    assert bindings['layoutArrangement']['autoLengthAxis'] == 'height'
 
 
 def build_script_measured_flex(*, has_script=True, body_fields=None):
@@ -166,14 +166,11 @@ def build_script_measured_flex(*, has_script=True, body_fields=None):
 
 def test_script_measured_handle_feeds_the_centered_auto_height_grid():
     nodes, components, objects, report, bindings = build_script_measured_flex()
-    for name in ('Flow', 'BodyHandle'):
+    for name, children in [('Flow', ['Body', 'Options']), ('BodyHandle', [])]:
         layout = components[name]['cc.Layout']
         assert (layout['_N$layoutType'], layout['_N$startAxis'], layout['_resize']) == (3, 0, 1)
         assert nodes[name]['_anchorPoint']['y'] == 1
-        empty, = (objects[ref['__id__']] for ref in nodes[name]['_children']
-                  if objects[ref['__id__']]['_name'] == '__LayoutEmpty')
-        assert empty['_active']
-        assert (empty['_contentSize']['width'], empty['_contentSize']['height']) == (0, 0)
+        assert [objects[ref['__id__']]['_name'] for ref in nodes[name]['_children']] == children
     assert components['Flow']['cc.Layout']['_N$horizontalDirection'] == 2
     assert components['BodyHandle']['cc.Layout']['_N$spacingY'] == 1
     assert nodes['BodyHandle']['_contentSize']['width'] == 500
