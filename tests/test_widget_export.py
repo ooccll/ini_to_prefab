@@ -499,7 +499,8 @@ def test_widgets_respect_disabled_meta_output(interface, tmp_path):
     assert len(list(result.prefab_path.parent.glob('Widget*.prefab'))) == 2
 
 
-def test_editor_note_points_at_published_widget_and_preserves_its_host(interface, tmp_path, tmp_path_factory, monkeypatch):
+@pytest.fixture
+def editor_note_conversion(interface, tmp_path, monkeypatch):
     from ini_to_prefab import pipeline
     from test_hd_frame_drag import hd_assets
     ini, client, manifest = interface
@@ -517,9 +518,30 @@ end
     (components / 'index.js').write_text("require('./CCNodeLoadPrefabEditorOnly')")
     (components / 'CCNodeLoadPrefabEditorOnly.js').write_text("name: 'cc.NodeLoadPrefab-EditorOnly' Flags.EditorOnly prefabPath:")
     (parser / 'ConvertFireToJson.js').write_text("'cc.NodeLoadPrefab-EditorOnly' owner._components.filter")
-    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path_factory.mktemp('notes'))
-    result = automatic_convert(ini, client_root=client, prefab_root=assets / 'Prefab/Custom/Bundles',
-                               atlas_output_root=assets / 'UIAtlas', dependency_report=manifest)
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    options = dict(client_root=client, prefab_root=assets / 'Prefab/Custom/Bundles',
+                   atlas_output_root=assets / 'UIAtlas')
+    return ini, manifest, assets, options
+
+
+NOTE_TYPE = 'cc.NodeLoadPrefab-EditorOnly'
+AUTHORED_WIDGET_PATH = 'Prefab/MessageBox/WidgetMessageBoxPropItem.prefab'
+
+
+def editor_note(prefab, node_name, expected):
+    match, = call_json('prefab_tool', 'find', prefab, '--comp', NOTE_TYPE)['matches']
+    assert match['name'] == node_name
+    owner = call_json('prefab_tool', 'info', prefab, '--id', match['id'])['object']
+    attached = [(ref['__id__'], call_json('prefab_tool', 'info', prefab, '--id', ref['__id__'])['object'])
+                for ref in owner['_components']]
+    (component_id, note), = [(index, item) for index, item in attached if item['__type__'] == NOTE_TYPE]
+    assert note['prefabPath'] == expected and note['_objFlags'] & 16
+    return match['id'], component_id
+
+
+def test_editor_note_points_at_published_widget_and_preserves_its_host(editor_note_conversion):
+    ini, manifest, assets, options = editor_note_conversion
+    result = automatic_convert(ini, dependency_report=manifest, **options)
     assert result.ok, result.report.get('error')
     widget, = result.report['widgets']
     expected = Path(widget['prefab']).relative_to(assets).as_posix()
@@ -527,14 +549,94 @@ end
     binding = result.report['visualBindings']['Handle_List']['nodeLoadPrefab']
     assert binding['status'] == 'mapped' and binding['prefabPath'] == expected
     assert len(binding['origins']) == 2
-    match, = call_json('prefab_tool', 'find', result.prefab_path, '--comp', 'cc.NodeLoadPrefab-EditorOnly')['matches']
-    assert match['name'] == 'Handle_List'
-    owner = call_json('prefab_tool', 'info', result.prefab_path, '--id', match['id'])['object']
-    attached = [call_json('prefab_tool', 'info', result.prefab_path, '--id', ref['__id__'])['object']
-                for ref in owner['_components']]
-    note, = [item for item in attached if item['__type__'] == 'cc.NodeLoadPrefab-EditorOnly']
-    assert note['prefabPath'] == expected and note['_objFlags'] & 16
-    assert not call_json('prefab_tool', 'find', widget['prefab'], '--comp', 'cc.NodeLoadPrefab-EditorOnly')['matches']
+    editor_note(result.prefab_path, 'Handle_List', expected)
+    assert not call_json('prefab_tool', 'find', widget['prefab'], '--comp', NOTE_TYPE)['matches']
+
+
+def write_authored_note_prefab(path, *, parent_name='WndList', duplicate=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    nodes = [{'key': 'root', 'name': 'AuthoredScreen', 'parent': None},
+             {'key': 'parent', 'name': parent_name, 'parent': 'root'},
+             {'key': 'list', 'name': 'Handle_List', 'parent': 'parent'}]
+    if duplicate:
+        nodes.append({'key': 'duplicate', 'name': 'Handle_List', 'parent': 'parent'})
+    graph = {'kind': 'prefab-create-plan', 'root': 'root', 'nodes': nodes,
+             'components': [{'key': 'note', 'type': NOTE_TYPE, 'node': 'list',
+                             'attrs': {'_objFlags': 16, 'prefabPath': AUTHORED_WIDGET_PATH}}]}
+    call_json('prefab_tool', 'create', path, '--plan', '-', '--force', '--allow-unknown', request=graph)
+
+
+def test_rebuild_preserves_authored_editor_note_without_dependency_manifest(editor_note_conversion, tmp_path):
+    ini, manifest, assets, options = editor_note_conversion
+    prefab = options['prefab_root'] / 'Screen.prefab'
+    write_authored_note_prefab(prefab)
+
+    result = automatic_convert(ini, **options)
+    assert result.ok, result.report.get('error')
+    assert result.prefab_path == prefab
+    node_id, _ = editor_note(prefab, 'Handle_List', AUTHORED_WIDGET_PATH)
+    binding = result.report['visualBindings']['Handle_List']['nodeLoadPrefab']
+    assert binding['source'] == 'existing_prefab' and binding['prefabPath'] == AUTHORED_WIDGET_PATH
+    # The generated fileId still identifies the same node after a Creator rename.
+    call_json('prefab_tool', 'set', prefab, '--id', node_id, '--attr', '_name', '--value', 'RenamedInCreator', '--force')
+    again = automatic_convert(ini, **options)
+    assert again.ok, again.report.get('error')
+    editor_note(prefab, 'Handle_List', AUTHORED_WIDGET_PATH)
+
+    package = automatic_convert(ini, client_root=options['client_root'], out_root=tmp_path / 'standalone')
+    assert package.ok, package.report.get('error')
+    assert not call_json('prefab_tool', 'find', package.prefab_path, '--comp', NOTE_TYPE)['matches']
+
+    # Converting with widgets changes the final main Prefab path to a grouped layout.
+    relocated = automatic_convert(ini, dependency_report=manifest, **options)
+    assert relocated.ok, relocated.report.get('error')
+    assert relocated.prefab_path == prefab.parent / 'Screen/Screen.prefab'
+    widget, = relocated.report['widgets']
+    editor_note(relocated.prefab_path, 'Handle_List', Path(widget['prefab']).relative_to(assets).as_posix())
+
+
+def test_existing_editor_note_has_priority_and_empty_note_uses_automatic_path(editor_note_conversion):
+    ini, manifest, assets, options = editor_note_conversion
+    result = automatic_convert(ini, dependency_report=manifest, **options)
+    assert result.ok, result.report.get('error')
+    prefab = result.prefab_path
+    widget, = result.report['widgets']
+    widget_prefab = Path(widget['prefab'])
+    inferred_path = widget_prefab.relative_to(assets).as_posix()
+    _, component_id = editor_note(prefab, 'Handle_List', inferred_path)
+    call_json('prefab_tool', 'set', prefab, '--id', component_id, '--attr', 'prefabPath', '--value', '""', '--force')
+    editor_note(prefab, 'Handle_List', '')
+
+    fallback = automatic_convert(ini, dependency_report=manifest, **options)
+    assert fallback.ok, fallback.report.get('error')
+    _, component_id = editor_note(prefab, 'Handle_List', inferred_path)
+    call_json('prefab_tool', 'set', prefab, '--id', component_id, '--attr', 'prefabPath',
+              '--value', json.dumps(AUTHORED_WIDGET_PATH), '--force')
+    call_json('prefab_tool', 'add-component', widget_prefab, '--node', widget['name'], '--type', NOTE_TYPE,
+              '--force', '--allow-unknown', '--set', '_objFlags=16',
+              '--set', f'prefabPath={json.dumps(AUTHORED_WIDGET_PATH)}')
+
+    result = automatic_convert(ini, dependency_report=manifest, **options)
+    assert result.ok, result.report.get('error')
+    editor_note(prefab, 'Handle_List', AUTHORED_WIDGET_PATH)
+    editor_note(widget_prefab, widget['name'], AUTHORED_WIDGET_PATH)
+    warning, = [item for item in result.report['warnings'] if item['code'] == 'node_load_prefab_existing_conflict']
+    assert warning['existingPrefabPath'] == warning['prefabPath'] == AUTHORED_WIDGET_PATH
+    assert warning['automaticPrefabPath'] == inferred_path
+
+
+@pytest.mark.parametrize(('parent_name', 'duplicate'), [('OtherBranch', False), ('WndList', True)])
+def test_editor_note_needs_a_unique_matching_node(editor_note_conversion, parent_name, duplicate):
+    ini, _, _, options = editor_note_conversion
+    prefab = options['prefab_root'] / 'Screen.prefab'
+    write_authored_note_prefab(prefab, parent_name=parent_name, duplicate=duplicate)
+
+    result = automatic_convert(ini, **options)
+    assert result.ok, result.report.get('error')
+    assert not call_json('prefab_tool', 'find', prefab, '--comp', NOTE_TYPE)['matches']
+    warning, = [item for item in result.report['warnings'] if item['code'] == 'node_load_prefab_existing_node_unmatched']
+    assert warning['existingNodePath'] == f'AuthoredScreen/{parent_name}/Handle_List'
+    assert warning['existingPrefabPath'] == AUTHORED_WIDGET_PATH and Path(warning['sourcePrefab']) == prefab
 
 
 def test_editor_note_reports_multiple_and_unresolved_targets(interface, tmp_path):

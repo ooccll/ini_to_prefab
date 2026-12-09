@@ -6,7 +6,7 @@ import re
 import uuid
 from pathlib import Path
 
-from .node_identity import source_node_ids
+from .node_identity import logical_node_key, source_node_ids
 from .toolkit import call_json, sha256, verify_tools
 from .report_io import ReportStore, write_report
 from .workspace import filesystem_path
@@ -188,16 +188,8 @@ def logical_identity(namespace: str, source_ini: Path, client_root: Path) -> str
 def symbolic_plan(objects: list[dict], identity: str) -> dict:
     from urllib.parse import quote
     keys = {0: 'prefab'}
-    def node_key(i):
-        obj=objects[i];origin=obj.get('_migrationOrigin')
-        if origin and origin['kind']=='source':return 'n/source/'+quote(origin['section'],safe='')
-        if origin and origin['kind']=='internal':return 'n/internal/'+quote(origin['owner'],safe='')+'/'+quote(origin['role'],safe='')
-        # Explicit generic graphs may lack source origins; use their full path, never the array index.
-        parent=obj.get('_parent')
-        prefix=node_key(parent['__id__']) if parent else 'n/path'
-        return prefix+'/'+quote(obj['_name'],safe='')
     for i,obj in enumerate(objects):
-        if obj.get('__type__')=='cc.Node':keys[i]=node_key(i)
+        if obj.get('__type__')=='cc.Node':keys[i]=logical_node_key(objects, i)
     occurrences={}
     for i,obj in enumerate(objects):
         typ=obj.get('__type__')

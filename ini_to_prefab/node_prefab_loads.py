@@ -1,6 +1,11 @@
-"""Map verified Widget load sites to the DX editor's single prefab-path annotation."""
+"""Preserve or infer the DX editor's single prefab-path annotation per node."""
 from collections import defaultdict
 from pathlib import Path
+
+from .node_identity import logical_node_key, match_prefab_nodes, prefab_object, source_section
+
+
+COMPONENT_TYPE = 'cc.NodeLoadPrefab-EditorOnly'
 
 
 def _file_key(path):
@@ -98,20 +103,64 @@ def collect_prefab_loads(main, widget_audits, sources, manifest, client, destina
         record(origin, None)
 
 
-def bind_prefab_loads(builder, audit):
-    builder.report['warnings'].extend(audit.get('nodeLoadPrefabWarnings', []))
-    for name, origins in audit.get('nodeLoadPrefabs', {}).items():
+def _existing_paths(builder, old, graph, source):
+    if not old or not any(obj.get('__type__') == COMPONENT_TYPE for obj in old):
+        return {}
+    old_paths, match = match_prefab_nodes(old, graph)
+    new_ids = {logical_node_key(builder.objects, index): index for index, obj in enumerate(builder.objects)
+               if obj.get('__type__') == 'cc.Node'}
+    root_name = old[old[0]['data']['__id__']]['_name']
+    entries = {}
+    for index, parts in old_paths.items():
+        candidates = set()
+        evidence = {'sourcePrefab': str(source), 'existingNodePath': '/'.join((root_name, *parts))}
+        for ref in old[index].get('_components', []):
+            component = prefab_object(old, ref['__id__'])
+            value = component.get('prefabPath')
+            if component.get('__type__') != COMPONENT_TYPE or not isinstance(value, str) or not value.strip():
+                continue
+            if component.get('node') == {'__id__': index}:
+                candidates.add(value)
+            else:
+                builder.report['warnings'].append(dict(code='node_load_prefab_existing_owner_mismatch',
+                                                       existingPrefabPath=value, **evidence))
+        if not candidates:
+            continue
+        if len(candidates) != 1:
+            builder.report['warnings'].append(dict(code='node_load_prefab_existing_component_ambiguous',
+                                                   candidates=sorted(candidates), **evidence))
+            continue
+        value, = candidates
+        if (key := match(index)) is None:
+            builder.report['warnings'].append(dict(code='node_load_prefab_existing_node_unmatched',
+                                                   existingPrefabPath=value, **evidence))
+            continue
+        entries[new_ids[key]] = dict(source='existing_prefab', existingPrefabPath=value, **evidence)
+    return entries
+
+
+def _review_covers(fact, suggestion):
+    return (fact['record_id'] == suggestion['record_id'] and fact['host_path'] == suggestion['host_path']
+            and _file_key(fact.get('host_ini', '')) == _file_key(suggestion.get('host_ini', ''))
+            and (not fact.get('target_ini') or _file_key(fact['target_ini']) == _file_key(suggestion['target_ini']))
+            and (not fact.get('target_node') or fact['target_node'] == suggestion['target_node']))
+
+
+def bind_prefab_loads(builder, audit, *, old=None, graph=None, source=None):
+    warnings = builder.report['warnings']
+    warnings.extend(audit.get('nodeLoadPrefabWarnings', []))
+    automatic = audit.get('nodeLoadPrefabs', {})
+    existing = {}
+    for index, evidence in _existing_paths(builder, old, graph, source).items():
+        name = source_section(builder.objects[index]) or logical_node_key(builder.objects, index)
+        existing[name] = (index, evidence)
+    for name in dict.fromkeys((*automatic, *existing)):
+        origins = automatic.get(name, [])
         targets = sorted({o['prefabPath'] for o in origins if o['prefabPath']})
         reviewed = [o for o in origins if o['source'] == 'reviewed_ai' and o['prefabPath']]
         # A reviewed call in one instance cannot resolve an unknown branch of
         # the same call in another instance of this Widget.
-        def covers(fact, suggestion):
-            return (fact['record_id'] == suggestion['record_id'] and fact['host_path'] == suggestion['host_path']
-                    and _file_key(fact.get('host_ini', '')) == _file_key(suggestion.get('host_ini', ''))
-                    and (not fact.get('target_ini') or _file_key(fact['target_ini']) == _file_key(suggestion['target_ini']))
-                    and (not fact.get('target_node') or fact['target_node'] == suggestion['target_node']))
-
-        unresolved = any(not o['prefabPath'] and not any(covers(o, suggestion) for suggestion in reviewed)
+        unresolved = any(not o['prefabPath'] and not any(_review_covers(o, suggestion) for suggestion in reviewed)
                          for o in origins)
         binding = {'candidates': targets, 'origins': origins}
         builder.visual_bindings.setdefault(name, {})['nodeLoadPrefab'] = binding
@@ -124,16 +173,30 @@ def bind_prefab_loads(builder, audit):
             status = 'legacy_manifest_needs_rescan'
         elif unresolved or not targets:
             status = 'target_unresolved'
-        elif not builder.visual_assets.get('hdCapabilities', {}).get('nodeLoadPrefabEditorOnly'):
-            status = 'component_unavailable'
         else:
-            node = builder.node_ids[name]
-            component = builder.add({'__type__': 'cc.NodeLoadPrefab-EditorOnly', '_name': '',
+            status = 'mapped'
+        path = targets[0] if status == 'mapped' else None
+        old_match = existing.get(name)
+        if old_match:
+            _, old_binding = old_match
+            if origins:
+                binding['automaticStatus'] = status
+            if path and path != old_binding['existingPrefabPath']:
+                warnings.append(dict(code='node_load_prefab_existing_conflict', node=name,
+                                     automaticPrefabPath=path, prefabPath=old_binding['existingPrefabPath'],
+                                     **old_binding))
+            binding.update(old_binding)
+            path = old_binding['existingPrefabPath']
+            status = 'mapped'
+        if path and not builder.visual_assets.get('hdCapabilities', {}).get('nodeLoadPrefabEditorOnly'):
+            status = 'component_unavailable'
+        if status == 'mapped':
+            node = old_match[0] if old_match else builder.node_ids[name]
+            component = builder.add({'__type__': COMPONENT_TYPE, '_name': '',
                                      '_objFlags': 16, 'node': {'__id__': node}, '_enabled': True,
-                                     'prefabPath': targets[0], '_id': ''})
+                                     'prefabPath': path, '_id': ''})
             builder.objects[node]['_components'].append({'__id__': component})
-            binding.update(status='mapped', prefabPath=targets[0])
+            binding.update(status=status, prefabPath=path)
             continue
         binding['status'] = status
-        builder.report['warnings'].append({'code': 'node_load_prefab_' + status, 'node': name,
-                                           'candidates': targets})
+        warnings.append({'code': 'node_load_prefab_' + status, 'node': name, 'candidates': targets})

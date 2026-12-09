@@ -246,13 +246,16 @@ def subtree_audit(audit, root):
 
 
 def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, namespace, store,
-                    generate_meta, host_ini=None, existing_dir=None, publication=None, progress=None, atlas_root=None):
+                    generate_meta, host_ini=None, existing_dir=None, previous_prefab=None,
+                    publication=None, progress=None, atlas_root=None):
     prefab = prefab_dir / (row['prefab_name'] + '.prefab')
-    existing = existing_dir / prefab.name if existing_dir else None
+    final_prefab = existing_dir / prefab.name if existing_dir else None
+    existing = previous_prefab or final_prefab
     options = ConversionOptions(Path(audit['input']), prefab_dir, client, atlas_root=atlas_root, visual_assets=visual,
                                 identity_namespace=namespace + '/widget/' + row['node'])
     plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=True,
-                                 animation_target_prefab=existing or prefab, existing_prefab=existing)
+                                 animation_target_prefab=existing or prefab, existing_prefab=existing,
+                                 prefab_path_source=final_prefab)
     for node in plan['graphPlan']['nodes']:
         if node['parent'] is None:
             node['name'] = row['prefab_name']

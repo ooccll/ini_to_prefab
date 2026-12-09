@@ -1,11 +1,10 @@
 """Carry authored Creator LuaBind settings into a newly generated symbolic graph."""
-from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from functools import cache
 from pathlib import Path
 from urllib.parse import unquote
 
-from .toolkit import call_json, sha256
+from .node_identity import match_prefab_nodes, prefab_object
+from .toolkit import call_json
 
 
 LUA_VALUE_TYPES = {'cc.LuaVariable', 'cc.LuaConstVariable', 'cc.LuaVariableTable'}
@@ -40,18 +39,15 @@ class LuaBindings:
                              for c in self.components]}
 
 
-def read_lua_bindings(prefab: Path | None, objects, identity, inputs):
-    if prefab is None or not prefab.is_file():
+def read_lua_bindings(prefab: Path | None, old, graph):
+    if not old or not any(obj.get('__type__') == 'cc.LuaBind' for obj in old):
         return None
-    inputs.append({'path': str(prefab.resolve()), 'sha256': sha256(prefab)})
-    if not call_json('prefab_tool', 'find', prefab, '--comp', 'cc.LuaBind')['count']:
-        return None
-    old = call_json('prefab_tool', 'info', prefab, '--id', 'all')['objects']
-    from .planning import symbolic_plan
     try:
-        merged, uuids = _remap_bindings(old, symbolic_plan(objects, identity))
+        merged, uuids = _remap_bindings(old, graph)
     except ValueError as exc:
         raise ValueError(f'{prefab}：{exc}') from exc
+    if not merged.components:
+        return None
     if uuids:
         refs = call_json('prefab_tool', 'uuid', prefab, '--resolve')['refs']
         merged.assets = {r['uuid']: r['asset'] for r in refs if r['uuid'] in uuids and r['asset'] != '(未找到)'}
@@ -61,74 +57,19 @@ def read_lua_bindings(prefab: Path | None, objects, identity, inputs):
     return merged
 
 
-def _object_at(objects, index):
-    if type(index) is not int or not 0 <= index < len(objects):
-        raise ValueError(f'LuaBind 包含无效对象引用 {index}')
-    return objects[index]
-
-
-def _node_matcher(old, graph):
-    root = old[0]['data']['__id__']
-    paths, file_ids, names = defaultdict(list), defaultdict(list), defaultdict(list)
-    new_paths = {}
-    for node in graph['nodes']:
-        key = node['key']
-        path = new_paths[node['parent']] + (node['name'],) if node['parent'] else ()
-        new_paths[key] = path
-        paths[path].append(key)
-        file_ids[node['fileId']].append(key)
-        names[node['name']].append(key)
-
-    old_nodes = {}
-    pending = [(root, ())]
-    while pending:
-        index, path = pending.pop()
-        old_nodes[index] = path
-        for child in reversed(old[index].get('_children', [])):
-            child_id = child['__id__']
-            pending.append((child_id, path + (old[child_id]['_name'],)))
-    old_names = Counter(old[i]['_name'] for i in old_nodes)
-    old_paths = Counter(old_nodes.values())
-    old_file_ids = {}
-    for i in old_nodes:
-        info = old[i].get('_prefab')
-        if info:
-            old_file_ids[i] = _object_at(old, info['__id__']).get('fileId')
-    file_id_counts = Counter(old_file_ids.values())
-    # Reserve known identities even if that old node has no bindings of its own.
-    matched = {keys[0]: i for i, fid in old_file_ids.items()
-               if file_id_counts[fid] == 1 and len(keys := file_ids.get(fid, ())) == 1}
-    matched[graph['root']] = root
-
-    @cache
-    def node_key(index):
-        node = _object_at(old, index)
-        if index not in old_nodes:
-            raise ValueError(f'LuaBind 引用了预制树以外的节点 {node["_name"]}')
-        path = old_nodes[index]
-        if index == root:
-            candidates = [graph['root']]
-        else:
-            file_id = old_file_ids.get(index)
-            candidates = file_ids.get(file_id) if file_id and file_id_counts[file_id] == 1 else None
-            if not candidates and old_paths[path] == 1:
-                candidates = paths.get(path)
-            if not candidates and old_names[node['_name']] == 1:
-                candidates = names.get(node['_name'])
-        if not candidates or len(candidates) != 1 or matched.setdefault(candidates[0], index) != index:
-            raise ValueError(f'LuaBind 无法唯一匹配旧节点：{"/".join((old[root]["_name"], *path))}')
-        return candidates[0]
-
-    return old_nodes, node_key
-
-
 def _remap_bindings(old, graph):
     result = LuaBindings()
-    old_nodes, match = _node_matcher(old, graph)
+    old_nodes, match = match_prefab_nodes(old, graph, allow_name_fallback=True)
     values, uuids = {}, set()
 
     def node_key(index):
+        if index not in old_nodes:
+            raise ValueError(f'LuaBind 引用了预制树以外的节点 {old[index]["_name"]}')
         key = match(index)
+        if key is None:
+            root = old[0]['data']['__id__']
+            path = '/'.join((old[root]['_name'], *old_nodes[index]))
+            raise ValueError(f'LuaBind 无法唯一匹配旧节点：{path}')
         # Both source nodes and generated child nodes carry their owning INI section.
         result.protected.add(unquote(key.split('/')[2]))
         return key
@@ -159,7 +100,7 @@ def _remap_bindings(old, graph):
         if '__id__' not in value:
             return {k: remap(v) for k, v in value.items()}
         index = value['__id__']
-        obj = _object_at(old, index)
+        obj = prefab_object(old, index)
         typ = obj['__type__']
         if typ == 'cc.Node':
             key = node_key(index)
@@ -172,7 +113,7 @@ def _remap_bindings(old, graph):
     bindings = []
     for index in old_nodes:
         for ref in old[index].get('_components', []):
-            bind = _object_at(old, ref['__id__'])
+            bind = prefab_object(old, ref['__id__'])
             if bind['__type__'] != 'cc.LuaBind':
                 continue
             if bind.get('node') != {'__id__': index}:

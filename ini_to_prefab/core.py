@@ -2333,7 +2333,7 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
 
 def create_migration_plan(options: ConversionOptions, audit: dict, decisions: dict | None = None, *,
                           automatic=False, preserve_hierarchy=False, animation_target_prefab: Path | None = None,
-                          existing_prefab: Path | None = None) -> dict:
+                          existing_prefab: Path | None = None, prefab_path_source: Path | None = None) -> dict:
     from .planning import check_snapshot, simplify, symbolic_plan, logical_identity
     from .automatic import lua_simplification_warnings
     from .animations import find_existing_clips
@@ -2421,8 +2421,14 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     builder.string_tables = {0: _load_string_table(options.client_root / 'ui/Scheme/Case/string.txt'),
                              1: _load_string_table(private_path) if private_path else {}}
     objects = builder.build()
+    from .node_identity import read_existing_prefab
     from .node_prefab_loads import bind_prefab_loads
-    bind_prefab_loads(builder, audit)
+    source_identity = logical_identity(options.identity_namespace, options.ini_path, options.client_root)
+    old_prefab = read_existing_prefab(existing_prefab, inputs)
+    old_path_prefab = (old_prefab if prefab_path_source == existing_prefab
+                       else read_existing_prefab(prefab_path_source, inputs))
+    match_graph = symbolic_plan(objects, source_identity) if old_prefab or old_path_prefab else None
+    bind_prefab_loads(builder, audit, old=old_path_prefab, graph=match_graph, source=prefab_path_source)
     control_properties = {name: {"sourceType": cfg["._WndType"], "attributes": cfg}
                           for name,cfg in sections.items() if cfg.get("._WndType") in {"WndButton", "WndCheckBox"}}
     for name, props in control_properties.items():
@@ -2465,8 +2471,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     if protected:
         audit = dict(audit, hdWidgetTargets=protected)
     from .lua_bind import read_lua_bindings
-    source_identity = logical_identity(options.identity_namespace, options.ini_path, options.client_root)
-    lua_bind = read_lua_bindings(existing_prefab, objects, source_identity, inputs)
+    lua_bind = read_lua_bindings(existing_prefab, old_prefab, match_graph)
     if lua_bind:
         audit = dict(audit, luaBindTargets=lua_bind.protected)
     if automatic:

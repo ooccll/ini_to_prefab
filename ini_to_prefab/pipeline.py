@@ -201,7 +201,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             animation_target = authoring_project / 'assets' / prefab.relative_to(assets)
         plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=preserve_hierarchy,
                                      animation_target_prefab=animation_target,
-                                     existing_prefab=previous_prefab or existing_prefab)
+                                     existing_prefab=previous_prefab or existing_prefab,
+                                     prefab_path_source=existing_prefab)
         if 'luaBindMerge' in plan:
             report['luaBindMerge'] = plan['luaBindMerge']
             if progress:
@@ -261,12 +262,11 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
                 if progress:
                     progress(f"动态模板：{row['source_path'].name} [{row['node']}] → {row['prefab_name']}.prefab")
                 existing_dir = existing_prefab.parent if existing_prefab else None
-                if previous_widgets and row['prefab_name'] in previous_widgets:
-                    existing_dir = previous_widgets[row['prefab_name']].parent
                 widget = generate_widget(row, selected, client=client, visual=visual, prefab_dir=prefab.parent,
                     report_dir=out_root / 'widget-reports' / row['prefab_name'], namespace=identity_namespace,
                     store=report_store, generate_meta=generate_prefab_meta,
-                    existing_dir=existing_dir, host_ini=ini,
+                    existing_dir=existing_dir, previous_prefab=(previous_widgets or {}).get(row['prefab_name']),
+                    host_ini=ini,
                     publication=publication, progress=progress, atlas_root=atlas_stage_root)
                 report['widgets'].append(widget)
             from .planning import check_snapshot
