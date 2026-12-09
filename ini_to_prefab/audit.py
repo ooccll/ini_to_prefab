@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .toolkit import read_ini, sha256
 
@@ -38,11 +38,35 @@ def graph_facts(sections: dict) -> dict:
     return {'roots': roots, 'missingParents': missing, 'cycles': cycles, 'children': children}
 
 
+def _layout_script_path(ini: Path, sections: dict) -> Path | None:
+    from .script_handle_height_evidence import height_candidates
+
+    if not any(height_candidates(sections)):
+        return None
+    roots = graph_facts(sections)['roots']
+    if len(roots) != 1:
+        return None
+    script = PureWindowsPath(sections[roots[0]].get('ScriptFile', '').strip())
+    if (script.anchor or len(script.parts) < 2 or script.parts[0].casefold() != 'ui'
+            or '..' in script.parts or script.suffix.casefold() != '.lua'):
+        return None
+    ui = next((p.resolve() for p in ini.parents if p.name.casefold() == 'ui'), None)
+    if ui is None:
+        return None
+    candidate = ui.joinpath(*script.parts[1:]).resolve()
+    return candidate if candidate.is_relative_to(ui) else None
+
+
 def lua_facts(ini: Path, sections: dict, explicit: list[Path]) -> dict:
     same = ini.with_suffix('.lua')
     files = [same] if same.is_file() else []
     files.extend(p.resolve() for p in explicit)
     searched = [str(same)]
+    if (declared := _layout_script_path(ini, sections)) is not None:
+        if declared != same:
+            searched.append(str(declared))
+        if declared.is_file():
+            files.append(declared)
     unresolved = []
     if not same.is_file() and not explicit:
         # Targeted searches only: same directory, then this client's ui/Script.
@@ -110,6 +134,7 @@ def audit_ini(path: Path, lua_paths: list[Path] | None = None, *, probe_hidden_l
     return {'kind': 'ini-migration-audit', 'input': str(path), 'sha256': sha256(path),
             'sectionCount': len(sections), 'typeCounts': dict(Counter(c.get('._WndType', '') for c in sections.values())),
             'sections': sections, 'graph': graph, 'layout': layout, 'visual':visual, 'references': references, 'lua': lua, 'scrolls': scrolls,
+            'scriptHandleHeights': script_handle_height_facts(sections, lua),
             'scriptScrolls': script_scroll_facts(sections, lua),
             'handleFacts': [{'section': n, 'parent': c.get('._Parent'), 'children': graph['children'][n],
                 'incomingReferences': [r for r in references if r['exactTarget'] == n],
@@ -125,6 +150,14 @@ def script_scroll_facts(sections: dict, lua: dict) -> dict:
                for entry in lua['files'])
     matches, warnings = detect_script_scrolls(sections, sources)
     return {'matches': matches, 'warnings': warnings}
+
+
+def script_handle_height_facts(sections: dict, lua: dict) -> dict:
+    from .script_handle_height_evidence import detect_script_handle_heights
+
+    sources = ((entry['path'], Path(entry['path']).read_text(encoding=entry.get('encoding', 'gb18030')))
+               for entry in lua['files'])
+    return detect_script_handle_heights(sections, sources)
 
 
 def discover_lua_facts(ini: Path, sections: dict, explicit: list[Path]) -> dict:

@@ -130,6 +130,80 @@ def test_auto_length_wrap_measures_container_height(kind):
     assert bindings['layoutArrangement']['emptyLayoutNode'] == '__LayoutEmpty'
 
 
+def build_script_measured_flex(*, has_script=True, body_fields=None):
+    sections = {
+        'Root': {'._WndType': 'WndFrame', 'Width': '500', 'Height': '120'},
+        'Card': {'._Parent': 'Root', '._WndType': 'WndWindow', 'Width': '500', 'Height': '120',
+                 'StretchAnchorDst': 'Flow', 'StretchAnchorArgs': 'true,0,true,20'},
+        'Flow': {'._Parent': 'Card', '._WndType': 'WndFlexContainer', 'Width': '500', 'Height': '400',
+                 'AutoLength': '1', 'FlexDirection': '2', 'Wrap': '1', 'JustifyContent': '1'},
+        'Body': {'._Parent': 'Flow', '._WndType': 'WndWindow', 'Width': '367', 'Height': '0',
+                 'StretchAnchorDst': ',', 'StretchAnchorArgs': 'true,0,true,0',
+                 'FlexMarginTop': '20', 'FlexMarginBottom': '18', **(body_fields or {})},
+        'BodyHandle': {'._Parent': 'Body', '._WndType': 'Handle', 'Width': '500', 'Height': '50',
+                       'HandleType': '3', 'RowSpacing': '1', 'ExportToLua': 'bodyHandle'},
+        'Options': {'._Parent': 'Flow', '._WndType': 'WndWindow', 'Width': '300', 'Height': '28'},
+    }
+    bounds = {'Root': (0, 0, 500, 120), 'Card': (0, 0, 500, 86), 'Flow': (0, 0, 500, 66),
+              'Body': (66, 20, 367, 0), 'BodyHandle': (66, 20, 500, 50), 'Options': (100, 38, 300, 28)}
+    rects = {name: dict(zip(('x', 'y', 'w', 'h'), box)) for name, box in bounds.items()}
+    facts = {name: {'status': 'final', 'snapshot': 0, 'rect': rect,
+                    'parentRect': rects.get(sections[name].get('._Parent'))} for name, rect in rects.items()}
+    report = {'warnings': []}
+    script = {'BodyHandle': {'container': 'Flow', 'file': 'Dialog.lua', 'function': 'UpdateLayout'}}
+    builder = PrefabBuilder('Root', sections, report, None, script_handle_heights=script if has_script else {},
+        layout_facts={'nodes': facts, 'snapshots': [{}], 'clipOwners': []},
+        visual_assets={'hdCapabilities': {'layoutArrangement': True, 'layoutAutoLength': True,
+                                         'layoutCellMargin': True, 'widgetSizeAnchor': True}})
+    objects = builder.build()
+    add_position_widgets(objects, sections, 'Root', report, flex_layouts=builder.flex_row_grids)
+    bind_size_widgets(objects, sections, report, builder.size_anchors)
+    nodes = {name: objects[index] for name, index in builder.node_ids.items()}
+    components = {name: {objects[ref['__id__']]['__type__']: objects[ref['__id__']]
+                         for ref in node['_components']} for name, node in nodes.items()}
+    return nodes, components, objects, report, builder.visual_bindings
+
+
+def test_script_measured_handle_feeds_the_centered_auto_height_grid():
+    nodes, components, objects, report, bindings = build_script_measured_flex()
+    for name in ('Flow', 'BodyHandle'):
+        layout = components[name]['cc.Layout']
+        assert (layout['_N$layoutType'], layout['_N$startAxis'], layout['_resize']) == (3, 0, 1)
+        assert nodes[name]['_anchorPoint']['y'] == 1
+        empty, = (objects[ref['__id__']] for ref in nodes[name]['_children']
+                  if objects[ref['__id__']]['_name'] == '__LayoutEmpty')
+        assert empty['_active']
+        assert (empty['_contentSize']['width'], empty['_contentSize']['height']) == (0, 0)
+    assert components['Flow']['cc.Layout']['_N$horizontalDirection'] == 2
+    assert components['BodyHandle']['cc.Layout']['_N$spacingY'] == 1
+    assert nodes['BodyHandle']['_contentSize']['width'] == 500
+    margin = components['Body']['cc.LayoutCellMargin']
+    assert (margin['_N$marginTop'], margin['_N$marginBottom']) == (20, 18)
+    assert bindings['Flow']['layoutCellMargin']['source'] == {
+        'Body': {'FlexMarginTop': '20', 'FlexMarginBottom': '18'},
+    }
+    body = components['Body']['cc.Widget']
+    assert body['_alignFlags'] == 0 and body['sizeAnchorWidth'] and body['sizeAnchorHeight']
+    assert objects[body['sizeAnchorTarget']['__id__']] is nodes['BodyHandle']
+    card = components['Card']['cc.Widget']
+    assert card['sizeAnchorHeightOffset'] == 20
+    assert objects[card['sizeAnchorTarget']['__id__']] is nodes['Flow']
+    assert not any(w['code'] == 'container_mapping_requires_decision' and w['node'] == 'Flow'
+                   for w in report['warnings'])
+
+
+@pytest.mark.parametrize('options', [
+    {'has_script': False},
+    {'body_fields': {'AnchorDst': 'Flow', 'AnchorArgs': 'TOPLEFT,TOPLEFT,0,0'}},
+])
+def test_script_measured_handle_does_not_override_unverified_flex_rules(options):
+    _, components, _, report, _ = build_script_measured_flex(**options)
+    assert 'cc.Layout' not in components['Flow']
+    assert components['BodyHandle']['cc.Layout']['_resize'] == 0
+    assert any(w['code'] == 'container_mapping_requires_decision' and w['node'] == 'Flow'
+               for w in report['warnings'])
+
+
 def test_empty_auto_length_retains_padding_and_can_reflow():
     layouts, _, binding = arranged_flex(container_type='WndFlexContainer', justify=0, wrap=1,
         bounds=[(0, 0, 100, 7)], container_fields={'AutoLength': '1', 'FlexPaddingBottom': '7'})

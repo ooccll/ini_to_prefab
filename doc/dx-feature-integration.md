@@ -150,6 +150,8 @@ DX r7137 为现有 `cc.Widget` 增加两个独立的全屏目标。转换器分�
 
 支持 `FlexHandle`、`WndFlexContainer` 以及布局可独立确定的 `WndList`、`WndTreeList`。多层树的展开关系、树节点专用缩进、增长轴的尺寸挂靠、滚动内容接管、逐项伸缩及无法匹配源矩形的配置保留静态结果，原因写入 `container_mapping_requires_decision`。列表的选择和数据绑定仍需由业务实现。
 
+横向换行的 `WndFlexContainer` 支持像 `MessageBox.ini` 一样由正文带动增高。转换器识别源 Lua 先对初始为空的 `HandleType=3` 执行内容测高和挂靠刷新，再重排外层 Flex 的调用。正文 Handle 保留用于折行的初始宽度，生成按内容增高的 Grid。它的父窗口通过仅绑定宽高的 Widget 跟随正文，外层 Grid 管理子窗口位置，并保留子项外边距。报告通过 `contentSizeFollowers` 和 `scriptHeightEvidence` 记录节点关系与脚本来源。
+
 DX 在最后一个活动子项隐藏后会跳过布局。自动长度容器在原有子项之后保留一个始终活动、尺寸为零、没有组件的内部节点 `__LayoutEmpty`，使空内容能收回到内边距。重名时自动选用空闲名称。`visualBindings.<容器>.layoutArrangement` 记录增长轴、内部节点名、源字段和初始几何偏差。按子项数量遍历时应识别该内部节点。
 
 `Wrap=0` 只在 INI 可证明现有子项始终属于同一行或列时启用。单个子项可以超出主轴；多项须计入全部初始隐藏项和主轴外边距，确认固定尺寸之和能放下。其余情况保留旧端单行或单列的初始矩形。报告的 `singleBandChildren` 列出据以判定的子项；运行时追加子项或修改多个子项的主轴尺寸，需要重新核对这项条件。

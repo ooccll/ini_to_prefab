@@ -21,7 +21,7 @@ def _rect(fact):
     return rect
 
 
-def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_cross=False, allow_size_child=None):
+def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_cross=False, size_followers=()):
     """Measure comparable initial positions. An empty flow has no measured offset."""
     facts = (builder.layout_facts or {}).get('nodes', {})
     owner = facts.get(name, {})
@@ -43,7 +43,7 @@ def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_
     active_children = []
     for child in builder.children.get(name, []):
         cfg = builder.sections[child]
-        if (cfg.get('AnchorArgs') or (cfg.get('StretchAnchorArgs') and child != allow_size_child)
+        if (cfg.get('AnchorArgs') or (cfg.get('StretchAnchorArgs') and child not in size_followers)
                 or any(_num(cfg.get(key), default) != default for key, default in (
                     ('PivotX', .5), ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0)))
                 or cfg.get('._WndType') in {'WndPage', 'TreeLeaf'}):

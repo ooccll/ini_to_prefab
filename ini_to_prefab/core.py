@@ -465,7 +465,7 @@ class PrefabBuilder:
                  scroll_specs: dict[str, dict] | None = None, font_uuid: str | None = None, layout_facts: dict | None = None, visual_facts: dict | None = None, visual_assets: dict | None = None,
                  string_tables: dict[int, dict[str, str]] | None = None,
                  lua_referenced_sections: set[str] | None = None,
-                 script_scrolls: list[dict] | None = None):
+                 script_scrolls: list[dict] | None = None, script_handle_heights: dict[str, dict] | None = None):
         self.root_name = root_name
         self.sections = sections
         self.report = report
@@ -478,6 +478,7 @@ class PrefabBuilder:
         self.colors = colors or {}
         self.scroll_specs = scroll_specs or {}
         self.script_scrolls = script_scrolls or []
+        self.script_handle_heights = script_handle_heights or {}
         self.font_uuid = font_uuid
         self.layout_facts = layout_facts
         base_snapshot = ((layout_facts or {}).get('snapshots') or [{}])[0]
@@ -2362,10 +2363,15 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         from .audit import script_scroll_facts
         script_scrolls = script_scroll_facts(sections, audit['lua'])
     report['warnings'].extend(script_scrolls['warnings'])
+    script_handle_heights = audit.get('scriptHandleHeights')
+    if script_handle_heights is None and visual_assets.get('hdCapabilities', {}).get('layoutAutoLength'):
+        from .audit import script_handle_height_facts
+        script_handle_heights = script_handle_height_facts(sections, audit['lua'])
     builder = PrefabBuilder(root, sections, report, resolver, _load_strings(options.client_root, sections[root]),
         _load_numeric_ini(elem / "Font.ini"), _load_numeric_ini(elem / "fontlist.ini"),
         _load_colors(elem / "Color.txt"), decisions.get("scrolls", {}), options.font_uuid, layout, visual, visual_assets,
-        lua_referenced_sections=lua_referenced_sections, script_scrolls=script_scrolls['matches'])
+        lua_referenced_sections=lua_referenced_sections, script_scrolls=script_scrolls['matches'],
+        script_handle_heights=script_handle_heights)
     private_table = sections[root].get('StringTable', '')
     private_path = options.client_root / private_table.replace('\\','/') if private_table else None
     builder.string_tables = {0: _load_string_table(options.client_root / 'ui/Scheme/Case/string.txt'),
