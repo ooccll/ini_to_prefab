@@ -152,9 +152,9 @@ DX r7137 为现有 `cc.Widget` 增加两个独立的全屏目标。转换器分�
 
 支持 `FlexHandle`、`WndFlexContainer` 以及布局可独立确定的 `WndList`、`WndTreeList`。多层树的展开关系、树节点专用缩进、增长轴的尺寸挂靠、滚动内容接管、逐项伸缩及无法匹配源矩形的配置保留静态结果，原因写入 `container_mapping_requires_decision`。列表的选择和数据绑定仍需由业务实现。
 
-横向换行的 `WndFlexContainer` 支持像 `MessageBox.ini` 一样由正文带动增高。转换器识别源 Lua 先对初始为空的 `HandleType=3` 执行内容测高和挂靠刷新，再重排外层 Flex 的调用。正文 Handle 保留用于折行的初始宽度，生成按内容增高的 Grid。它的父窗口通过仅绑定宽高的 Widget 跟随正文，外层 Grid 管理子窗口位置，并保留子项外边距。报告通过 `contentSizeFollowers` 和 `scriptHeightEvidence` 记录节点关系与脚本来源。
+`MessageBox_Prop.ini` 的外层 `WndFlexContainer_Msg` 通过 `AutoLength=1` 声明自动增高，生成 `Grid + CONTAINER`。`Handle_Message` 声明 500 × 50、`HAlign=1` 和 1 像素行距，按固定尺寸生成逐行居中的 `Grid + NONE`。子窗口依据 INI 的 `StretchAnchorDst` 跟随直属 Handle。窗口快照仍为零高度时，工具核对 Handle 的静态尺寸来源；报告 `hd_size_widget_initial_mismatch` 记录窗口与目标的尺寸。
 
-`MessageBox_Prop.ini` 的 `Handle_Message` 同时使用 `HAlign=1` 和脚本测高。转换后，Grid 按 500 像素初始宽度逐行居中，行距为 1，`Resize Mode=CONTAINER` 随内容调整高度。`WndFlexContainer_Msg` 同样使用自动增高的 Grid。道具窗口 `Wnd_MsgBox` 的源快照为 367 × 0，首次刷新时其 Widget 跟随直属 `Handle_BoxList` 的固定尺寸 500 × 45。报告的 `hd_size_widget_initial_mismatch` 同时记录这两个尺寸，便于核对刷新后的排版。
+普通布局只使用 INI 静态声明和引擎默认值。消息框脚本的正文测高、天气提示脚本设置的底边间距和面板高度均留给目标业务逻辑。滚动框的 Lua 绑定单独用于已支持的滚动结构和步长转换，见[登录公告滚动示例](hd-native-mapping.md#由-lua-联动的公告滚动框)。
 
 已有正文的 `MessageBox_SkipAnimation.ini` 使用 INI 声明的 Handle 尺寸。转换器核对 `Wnd_Msg` 和其直属 `Handle_Message` 的尺寸后，把宽高跟随交给 Widget，把子窗口位置交给外层 Flex 的自动增高 Grid。占位窗口按源显隐参与重排。外层居中 Grid 的单个子项超出容器 1 像素时，DX 从起始边排版，报告 `hd_layout_initial_offset` 记录与源位置的差异。
 

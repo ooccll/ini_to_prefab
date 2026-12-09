@@ -1,9 +1,12 @@
 from pathlib import Path
+import subprocess
 
 import pytest
 
-from ini_to_prefab.audit import lua_facts, script_handle_height_facts
+from ini_to_prefab.audit import audit_ini, lua_facts, script_handle_height_facts
+from ini_to_prefab.core import ConversionOptions, create_migration_plan
 from ini_to_prefab.script_handle_height_evidence import detect_script_handle_heights
+from ini_to_prefab.toolkit import tool
 
 
 SECTIONS = {
@@ -53,3 +56,26 @@ def test_unproven_resize_chain_is_not_evidence(source):
 
 def test_multiple_sources_with_matching_exports_are_ambiguous():
     assert detect_script_handle_heights(SECTIONS, [('Panel.lua', _script()), ('Other.lua', _script())]) == {}
+
+
+def test_script_resize_call_does_not_change_the_prefab_plan(tmp_path):
+    client = tmp_path / 'client'
+    ini = client / 'ui/Config/Default/Panel.ini'
+    ini.parent.mkdir(parents=True)
+    sections = {name: dict(cfg, Width='100', Height='40') for name, cfg in SECTIONS.items()}
+    sections['Body'].update(StretchAnchorDst=',', StretchAnchorArgs='true,0,true,0')
+    sections['Message']['HAlign'] = '1'
+    commands = '\n'.join(f'set {name} {key} {value}' for name, cfg in sections.items() for key, value in cfg.items())
+    subprocess.run([tool('ini_tool'), 'batch', ini, '-', '--input-encoding', 'utf8'],
+                   input=commands.encode(), capture_output=True, check=True)
+    caps = dict.fromkeys(('layoutAutoLength', 'layoutArrangement', 'widgetSizeAnchor'), True)
+    options = ConversionOptions(ini, tmp_path / 'output', client, visual_assets={
+        'hdCapabilities': caps, 'fonts': {}, 'inputs': [], 'unknowns': []})
+    static = create_migration_plan(options, audit_ini(ini))['graphPlan']
+    ini.with_suffix('.lua').write_text(_script(), encoding='ascii')
+    audit = audit_ini(ini)
+    assert 'Message' in audit['scriptHandleHeights']
+    assert create_migration_plan(options, audit)['graphPlan'] == static
+    names = {n['key']: n['name'] for n in static['nodes']}
+    modes = {names[c['node']]: c['attrs']['_resize'] for c in static['components'] if c['type'] == 'cc.Layout'}
+    assert modes == {'Flow': 1, 'Message': 0}

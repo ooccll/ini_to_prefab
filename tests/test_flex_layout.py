@@ -130,7 +130,7 @@ def test_auto_length_wrap_measures_container_height(kind):
     assert bindings['layoutArrangement']['autoLengthAxis'] == 'height'
 
 
-def build_script_measured_flex(*, has_script=True, body_fields=None, handle_align='0'):
+def build_fixed_body_flex(*, body_fields=None, handle_align='0', declared=True):
     sections = {
         'Root': {'._WndType': 'WndFrame', 'Width': '500', 'Height': '120'},
         'Card': {'._Parent': 'Root', '._WndType': 'WndWindow', 'Width': '500', 'Height': '120',
@@ -150,8 +150,9 @@ def build_script_measured_flex(*, has_script=True, body_fields=None, handle_alig
     facts = {name: {'status': 'final', 'snapshot': 0, 'rect': rect,
                     'parentRect': rects.get(sections[name].get('._Parent'))} for name, rect in rects.items()}
     report = {'warnings': []}
-    script = {'BodyHandle': {'container': 'Flow', 'file': 'Dialog.lua', 'function': 'UpdateLayout'}}
-    builder = PrefabBuilder('Root', sections, report, None, script_handle_heights=script if has_script else {},
+    if declared:
+        facts['BodyHandle']['sources'] = {key: {'known': True, 'source': 'declared'} for key in ('width', 'height')}
+    builder = PrefabBuilder('Root', sections, report, None,
         layout_facts={'nodes': facts, 'snapshots': [{}], 'clipOwners': []},
         visual_assets={'hdCapabilities': {'layoutArrangement': True, 'layoutAutoLength': True,
                                          'layoutCellMargin': True, 'widgetSizeAnchor': True}})
@@ -165,14 +166,17 @@ def build_script_measured_flex(*, has_script=True, body_fields=None, handle_alig
 
 
 @pytest.mark.parametrize(('handle_align', 'direction'), [('0', 0), ('1', 2)])
-def test_script_measured_handle_feeds_the_centered_auto_height_grid(handle_align, direction):
-    nodes, components, objects, report, bindings = build_script_measured_flex(handle_align=handle_align)
+def test_auto_length_flex_keeps_declared_handle_size(handle_align, direction):
+    nodes, components, objects, report, bindings = build_fixed_body_flex(handle_align=handle_align)
     for name, children in [('Flow', ['Body', 'Options']), ('BodyHandle', [])]:
         layout = components[name]['cc.Layout']
-        assert (layout['_N$layoutType'], layout['_N$startAxis'], layout['_resize']) == (3, 0, 1)
-        assert nodes[name]['_anchorPoint']['y'] == 1
+        assert (layout['_N$layoutType'], layout['_N$startAxis']) == (3, 0)
         assert [objects[ref['__id__']]['_name'] for ref in nodes[name]['_children']] == children
     assert components['Flow']['cc.Layout']['_N$horizontalDirection'] == 2
+    assert components['Flow']['cc.Layout']['_resize'] == 1
+    assert nodes['Flow']['_anchorPoint']['y'] == 1
+    assert components['BodyHandle']['cc.Layout']['_resize'] == 0
+    assert nodes['BodyHandle']['_contentSize']['height'] == 50
     assert components['BodyHandle']['cc.Layout']['_N$horizontalDirection'] == direction
     assert components['BodyHandle']['cc.Layout']['_N$spacingY'] == 1
     assert nodes['BodyHandle']['_contentSize']['width'] == 500
@@ -192,12 +196,12 @@ def test_script_measured_handle_feeds_the_centered_auto_height_grid(handle_align
 
 
 @pytest.mark.parametrize('options', [
-    {'has_script': False},
+    {'declared': False},
     {'handle_align': '2'},
     {'body_fields': {'AnchorDst': 'Flow', 'AnchorArgs': 'TOPLEFT,TOPLEFT,0,0'}},
 ])
-def test_script_measured_handle_does_not_override_unverified_flex_rules(options):
-    _, components, _, report, _ = build_script_measured_flex(**options)
+def test_fixed_body_does_not_override_unverified_flex_rules(options):
+    _, components, _, report, _ = build_fixed_body_flex(**options)
     assert 'cc.Layout' not in components['Flow']
     assert components['BodyHandle']['cc.Layout']['_resize'] == 0
     assert any(w['code'] == 'container_mapping_requires_decision' and w['node'] == 'Flow'

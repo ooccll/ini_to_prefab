@@ -190,7 +190,6 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
         raise ValueError('Layout 需要有限的非负内边距')
     horizontal = direction == 2
     size_followers = set()
-    content_grids = {}
     if auto_length:
         if justify not in (0, 1):
             raise ValueError('自动长度暂不支持该主轴间距')
@@ -207,9 +206,6 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
             size_child = _prove_single_band(builder, name, cfg, children, horizontal, padding, cell_margins)
             if size_child is not None:
                 size_followers.add(size_child)
-        elif horizontal and cfg['._WndType'] == 'WndFlexContainer':
-            content_grids = _script_content_grids(builder, name, children)
-            size_followers.update(content_grids)
     facts = (builder.layout_facts or {}).get('nodes', {})
     if cfg['._WndType'] == 'WndFlexContainer':
         row_width = 0
@@ -248,7 +244,7 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
         options['vertical_direction' if horizontal else 'horizontal_direction'] = 2
     max_delta = measure_layout_offset(builder, name, options, padding=padding, margins=cell_margins,
                                       pin_cross=not wrap and not auto_length, size_followers=size_followers)
-    return {**padding, '_layoutOptions': options}, max_delta, content_grids
+    return {**padding, '_layoutOptions': options}, max_delta
 
 
 def _measured_window_size_followers(builder, children, row_width, margins):
@@ -268,14 +264,17 @@ def _measured_window_size_followers(builder, children, row_width, margins):
             yield child
             continue
         # A zero-height window may still have its pre-anchor size in the Flex snapshot.
-        # Its populated, fixed-size Handle supplies both dimensions on the first Widget refresh.
+        # Its fixed-size Handle supplies both dimensions on the first Widget refresh.
         handle = binding.target
         layout = builder.layout_arrangements.get(handle) or {}
         edges = margins.get(child, {})
         available = row_width - edges.get('Left', 0) - edges.get('Right', 0)
-        if (bounds['h'] != 0 or binding.offsets != (0, 0) or not 0 < target_rect['w'] <= available
+        # If the window already has its target width, the normal Flex geometry
+        # check below accounts for it (including centered pixel rounding).
+        if (bounds['h'] != 0 or binding.offsets != (0, 0) or available <= 0 or target_rect['w'] <= 0
+                or (target_rect['w'] > available and target_rect['w'] != bounds['w'])
                 or target_rect['h'] <= 0 or builder.sections[handle].get('._WndType') != 'Handle'
-                or not builder.children.get(handle) or layout.get('resize') != 0):
+                or layout.get('resize') != 0):
             continue
         sources = target.get('sources', {})
         if all(sources.get(field, {}).get('known') and sources[field].get('source') == 'declared'
@@ -285,46 +284,6 @@ def _measured_window_size_followers(builder, children, row_width, margins):
                 'targetSize': [target_rect['w'], target_rect['h']],
                 'reason': '源快照中的窗口仍为零高度，首次尺寸挂靠刷新时将跟随直属 Handle 的宽高。'})
             yield child
-
-
-def _script_content_grids(builder, name, children):
-    from .hd_layout_arrangement import _check_handle
-
-    content_grids = {}
-    for child in children:
-        binding = builder.size_anchors.get(child)
-        if (not binding or binding.offsets != (0, 0)
-                or builder.sections[child].get('._WndType') != 'WndWindow'):
-            continue
-        handle = binding.target
-        evidence = builder.script_handle_heights.get(handle, {})
-        if evidence.get('container') != name or builder.children.get(child) != [handle]:
-            continue
-        cfg = builder.sections[handle]
-        if cfg.get('._WndType') != 'Handle' or builder.children.get(handle):
-            continue
-        _check_handle(builder, handle, cfg, ())
-        if any(cfg.get(key) for key in ('AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs')):
-            raise ValueError(f'{handle} 有独立的挂靠，无法按正文高度调整')
-        horizontal_align = float(cfg.get('HAlign', 0))
-        defaults = (('VAlign', 0), ('ContentVAlign', 0), ('SpacingX', 0), ('PixelScroll', 0), ('IntPos', 0),
-                    ('PivotX', .5), ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0))
-        if (builder._layout_resize(cfg) or horizontal_align not in (0, 1)
-                or any(float(cfg.get(key, default)) != default for key, default in defaults)):
-            raise ValueError(f'{handle} 使用了当前正文 Grid 无法保持的排列或变换')
-        if _source_float(cfg.get('Width', 0), f'{handle}.Width') <= 0:
-            raise ValueError(f'{handle} 需要用于文本换行的初始宽度')
-        spacing_y = _source_float(cfg.get('RowSpacing', 0), f'{handle}.RowSpacing')
-        padding = {'Padding' + edge: _source_float(cfg.get('Padding' + edge, 0), 'Padding' + edge)
-                   for edge in EDGES}
-        if spacing_y < 0 or any(value < 0 for value in padding.values()):
-            raise ValueError(f'{handle} 带有负间距或内边距')
-        # Match the script's height-only measurement, keeping the design width
-        # available for text wrapping. CENTER selects DX's Grid band measurement.
-        options = {'layout_type': 3, 'start_axis': 0, 'resize': 1, 'vertical_direction': 2,
-                   'horizontal_direction': 2 if horizontal_align == 1 else 0, 'spacing_x': 0, 'spacing_y': spacing_y}
-        content_grids[child] = (handle, {**padding, '_layoutOptions': options})
-    return content_grids
 
 
 def _prove_single_band(builder, name, cfg, children, horizontal, padding, margins):
@@ -378,7 +337,7 @@ def _flex_source(cfg):
 
 
 def flex_row_grids(builder):
-    from .hd_layout_arrangement import ARRANGEMENT_FIELDS, PIXEL_ROUNDING_TOLERANCE, record_arrangement
+    from .hd_layout_arrangement import PIXEL_ROUNDING_TOLERANCE, record_arrangement
 
     grids = {}
     scroll_layouts = {spec.get('content') for spec in builder.scroll_specs.values()
@@ -410,7 +369,6 @@ def flex_row_grids(builder):
             if any(key in item for key in ITEM_SIZE_FIELDS):
                 child_sizing[child] = {key: item[key] for key in (*ITEM_SIZE_FIELDS, 'Width', 'Height', 'AutoSize')
                                        if key in item}
-        content_grids = {}
         try:
             auto_flag = int(cfg.get('AutoLength', 0))
             if auto_flag not in (0, 1):
@@ -441,8 +399,7 @@ def flex_row_grids(builder):
             if auto_length:
                 if not supports_arrangement or not capabilities.get('layoutAutoLength'):
                     raise ValueError('目标工程缺少可导出的 Grid 自动长度排列')
-                grid, max_delta, content_grids = _arranged_flex(builder, name, cfg, children, justify, cell_margins,
-                                                                auto_length=True)
+                grid, max_delta = _arranged_flex(builder, name, cfg, children, justify, cell_margins, auto_length=True)
             elif row_grid or not supports_arrangement:
                 # Preserve the established row Grid path, including size-only Widgets on its cells.
                 if typ == 'WndFlexContainer' and parsed_margins and not supports_margins:
@@ -452,7 +409,7 @@ def flex_row_grids(builder):
             else:
                 if name in builder.scroll_specs:
                     raise ValueError('滚动组件使用独立的内容节点排列')
-                grid, max_delta, _ = _arranged_flex(builder, name, cfg, children, justify, cell_margins)
+                grid, max_delta = _arranged_flex(builder, name, cfg, children, justify, cell_margins)
                 if (max_delta is not None and max_delta > PIXEL_ROUNDING_TOLERANCE
                         and (cell_margins or justify == 0 or grid['_layoutOptions']['resize'] == 2)):
                     raise ValueError(f'源矩形与 Layout 重排结果相差 {max_delta:g} 像素')
@@ -472,16 +429,6 @@ def flex_row_grids(builder):
         grids[name] = grid
         if '_layoutOptions' in grid:
             record_arrangement(builder, name, _flex_source(cfg), grid['_layoutOptions'], max_delta)
-            if content_grids:
-                builder.visual_bindings[name]['layoutArrangement']['contentSizeFollowers'] = {
-                    child: handle for child, (handle, _) in content_grids.items()}
-                for handle, content_grid in content_grids.values():
-                    grids[handle] = content_grid
-                    handle_source = {key: builder.sections[handle][key] for key in ARRANGEMENT_FIELDS
-                                     if key in builder.sections[handle]}
-                    record_arrangement(builder, handle, handle_source, content_grid['_layoutOptions'], None)
-                    builder.visual_bindings[handle]['layoutArrangement']['scriptHeightEvidence'] = (
-                        builder.script_handle_heights[handle])
             if typ in LIST_TYPES:
                 builder.report['warnings'].append({'code': 'list_layout_only', 'node': name, 'type': typ,
                     'reason': 'Layout 处理当前直属节点的排列和尺寸；列表选择、数据绑定及树交互保留为源事实。'})
