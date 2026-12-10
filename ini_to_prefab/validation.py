@@ -120,7 +120,7 @@ def validate_renders(ini: Path, prefab: Path, output_root: Path, *, canvas: tupl
         report['structural']=call_json('prefab_tool','validate',str(prefab),'--force')
         report['stages'][stage]='success'
         stage='legacyRender'
-        report['legacyRender']=call_json('ini_render','render','--ini',str(ini),'--out',str(outputs['reference']))
+        report['legacyRender']=call_json('ini_render','render','--skip-layout-scripts','--ini',str(ini),'--out',str(outputs['reference']))
         if not outputs['reference'].is_file(): raise RuntimeError('legacy render did not write its output')
         report['stages'][stage]='success'
         stage='prefabRender'

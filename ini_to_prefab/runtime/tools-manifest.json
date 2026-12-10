@@ -6,9 +6,9 @@
       "bytes": 554496
     },
     "tools/ini/ini_render.exe": {
-      "sha256": "2995aaffd33256044347425dc8406622dc89e3178789939a0ea18cc0f81a7968",
+      "sha256": "5796b6f66b4afa5f59a8a40d5dbb2e610770d7cb2664d6150b9cde0e49d0f533",
       "source": "bundled runtime dependency",
-      "bytes": 2899456
+      "bytes": 2899968
     },
     "tools/prefab/prefab_tool.exe": {
       "sha256": "a78418d261728f9f74a347980b37c6c5b008eb85c204833e2bb78a558062fde5",

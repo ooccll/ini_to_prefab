@@ -47,7 +47,7 @@ def path_key(path: str | Path) -> str:
 
 
 def collect_visual(ini: Path, sections: dict) -> dict:
-    request={'ini':str(ini.resolve()),'select':{'all':[{'field':'name','op':'exists'}]},
+    request={'ini':str(ini.resolve()),'scanLayoutScripts':False,'select':{'all':[{'field':'name','op':'exists'}]},
              'include':['text','resource','state']}
     response=call_json('ini_render','query','--request','-',request=request)
     nodes={n['name']:{k:n[k] for k in ('text','resource','state') if k in n}

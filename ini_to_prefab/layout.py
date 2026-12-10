@@ -43,7 +43,7 @@ def _ordered_queries(query, states, workers):
 def collect_layout(ini: Path, sections: dict, *, probe_hidden=False, workers=DEFAULT_LAYOUT_WORKERS) -> dict:
     if type(workers) is not int or not 1 <= workers <= DEFAULT_LAYOUT_WORKERS:
         raise ValueError('layout workers must be an integer between 1 and 4')
-    request={'ini':str(ini.resolve()),'select':{'all':[{'field':'name','op':'exists'}]},
+    request={'ini':str(ini.resolve()),'scanLayoutScripts':False,'select':{'all':[{'field':'name','op':'exists'}]},
              'include':['layout','layoutSources','visibility']}
     def query(state):
         current=dict(request)
