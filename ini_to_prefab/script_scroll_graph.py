@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from .core import _bool, _vec2
 from .hd_scroll_motion import _transform_ok
-from .hd_scrollbars import _button_component, _children, _component_ids, _parent
+from .hd_scrollbars import _button_component, _children, _component_ids, _parent, arrow_state_limitations
 from .item_events import event_mask
 from .node_identity import available_child_name, source_section
 
@@ -93,8 +93,8 @@ def _prepare(builder, match):
     other_children = {builder.objects[i]['_name'] for i in _children(builder, tid) if i not in controls}
     if any(builder.objects[i]['_name'] in other_children for i in controls):
         raise ValueError('重挂后滚动按钮在轨道下的导出路径重名')
-    if any(_bool(builder.sections[name].get('LockShowAndHide')) for name in (track, *filter(None, fields.values()))):
-        raise ValueError('轨道或按钮有独立的锁定显隐约束')
+    if any(_bool(builder.sections[name].get('LockShowAndHide')) for name in (track, match['thumb'])):
+        raise ValueError('轨道或滑块有独立的锁定显隐约束')
     _check_siblings(builder, hid, tid, controls)
     items = _children(builder, hid)
     item_sections = {source_section(builder.objects[i]) for i in items}
@@ -261,6 +261,7 @@ def _apply(builder, match, plan):
                                        '_N$verticalScrollBar': _ref(bar_component), 'elastic': False,
                                        'showScrollBar': True, 'cancelInnerEvents': False})
     limitations = ['动态赋文、内容重测及方向键长按和边界状态由界面逻辑负责']
+    limitations.extend(arrow_state_limitations(builder, (match.get('decrement'), match.get('increment'))))
     if plan.native_clip:
         limitations.append('HD 原生 ScrollView 按自身矩形裁剪，超出该范围的轨道或按钮部分可能不可见')
     if not plan.bulletin and any(_component_ids(builder, i, kind) for i in items

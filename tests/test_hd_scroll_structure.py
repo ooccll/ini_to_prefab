@@ -117,11 +117,26 @@ def test_existing_typed_scroll_lua_variable_follows_component_only():
     assert nodes == {'host': 'n/source/Scroll', 'scroll': 'n/internal/Scroll/handle-scroll-view'}
 
 
-def test_disabled_arrows_remain_in_fixed_host_when_view_is_normalized():
-    b, objects, _ = build_hd(inset_handle(ArrowNext={'ButtonDisable': '1'}), layout_arrangement=True)
-    assert objects[b.node_ids['ArrowNext']]['_parent'] == {'__id__': b.node_ids['Scroll']}
+@pytest.mark.parametrize('vertical', [True, False])
+@pytest.mark.parametrize('state', [{'ButtonDisable': '1'}, {'LockShowAndHide': '1'}, {'Alpha': '0'},
+                                  {'ButtonDisable': '1', 'LockShowAndHide': '1', 'Alpha': '0'}])
+def test_arrow_state_does_not_prevent_binding_when_view_is_normalized(vertical, state):
+    sections = inset_handle(vertical=vertical, ArrowPrev=state, ArrowNext=state)
+    old_b, old, _ = build(sections)
+    b, objects, _ = build_hd(sections, layout_arrangement=True)
     bar, = [o for o in objects if o['__type__'] == 'cc.Scrollbar']
-    assert 'incrementButton' not in bar
+    for field, name in [('decrementButton', 'ArrowPrev'), ('incrementButton', 'ArrowNext')]:
+        button = objects[bar[field]['__id__']]
+        node = objects[b.node_ids[name]]
+        previous = old[old_b.node_ids[name]]
+        assert button['node'] == {'__id__': b.node_ids[name]}
+        assert node['_parent'] == {'__id__': b.node_ids['ArrowContainer' if name == 'ArrowPrev' else 'Track']}
+        assert node['_active'] == previous['_active']
+        assert node['_opacity'] == previous['_opacity']
+        assert button['_N$interactable'] is (state.get('ButtonDisable') != '1')
+        image = objects[button['_N$target']['__id__']]
+        assert image['_opacity'] == (0 if state.get('Alpha') == '0' else 255)
+        assert world(objects, b.node_ids[name]) == pytest.approx(world(old, old_b.node_ids[name]))
 
 
 @pytest.mark.parametrize('nested', [False, True])
@@ -138,8 +153,10 @@ def test_invalid_second_axis_is_atomic_only_when_structure_changes(nested):
 
 @pytest.mark.skipif(not DEFAULT_ASSETS_ROOT.is_dir() or not shutil.which('node'),
                     reason='requires the installed HD Creator project and Node.js')
-def test_normalized_scroll_background_layout_and_controls_survive_hd_export():
-    b, objects, _ = build_hd(inset_handle(), layout_arrangement=True)
+@pytest.mark.parametrize('special_state', [False, True])
+def test_normalized_scroll_background_layout_and_controls_survive_hd_export(special_state):
+    state = {'ButtonDisable': '1', 'LockShowAndHide': '1', 'Alpha': '0'} if special_state else {}
+    b, objects, _ = build_hd(inset_handle(ArrowPrev=state, ArrowNext=state), layout_arrangement=True)
     # Export the actual generated graph through the installed parser and FlatBuffers.
     result = subprocess.run(['node', str(Path(__file__).with_name('verify_hd_export.js')), '-',
                              str(DEFAULT_ASSETS_ROOT.parent)], input=json.dumps(objects),
@@ -154,6 +171,16 @@ def test_normalized_scroll_background_layout_and_controls_survive_hd_export():
     assert view['showScrollBar'] and view['direction'] == 'Vertical'
     assert view['verticalScrollBar']['handlePath'] == 'Thumb'
     assert view['verticalScrollBar']['incrementButtonPath'] == 'ArrowNext'
+    assert view['verticalScrollBar']['decrementButtonPath'] == 'ArrowContainer/ArrowPrev'
+    if special_state:
+        track = view['verticalScrollBar']['track']
+        for field in ('decrementButtonPath', 'incrementButtonPath'):
+            control = track
+            for part in view['verticalScrollBar'][field].split('/'):
+                control = next(child for child in control['children']
+                               if child['object'].get('node', child['object'])['name'] == part)
+            assert control['object']['node']['enabled'] is False
+            assert control['children'][0]['object']['opacity'] == 0
     assert view['innerContainerSize'] == {'w': 100, 'h': 100}
     assert scroll['children'][0]['object']['name'] == 'Row'
     assert scroll['children'][0]['object']['position'] == {'x': 18, 'y': 83}

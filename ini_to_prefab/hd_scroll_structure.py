@@ -95,8 +95,9 @@ def normalize_handle_view(builder, owner):
             i = _parent(builder, i)
         return '/'.join(reversed(parts))
 
-    fixed_arrows = {builder.node_ids[n] for n in arrows if arrows.count(n) > 1 or any(
-        _bool(builder.sections[n].get(k)) for k in ('LockShowAndHide', 'ButtonDisable', 'Disable'))}
+    # Disabled, hidden and transparent arrows still belong to their declared
+    # track. Only genuinely shared controls cannot be moved to a unique owner.
+    fixed_arrows = {builder.node_ids[n] for n in arrows if arrows.count(n) > 1}
     moved = [cid, *(i for i in _children(builder, oid) if i in controls - fixed_arrows)]
     source_paths = {objects[i]['_name']: path(i) for i in moved}
     # Keep the original WndScroll and its fixed background as ordinary nodes.

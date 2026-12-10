@@ -53,6 +53,26 @@ def world_rect(objects, node_id):
     return left, bottom, right, top
 
 
+def test_script_bound_arrows_keep_binding_and_authored_state():
+    src = sections()
+    for name in (MATCH['decrement'], MATCH['increment']):
+        src[name].update(ButtonDisable='1', LockShowAndHide='1', Alpha='0')
+    builder, objects, report = graph(src)
+    initial = {name: world_rect(objects, builder.node_ids[name])
+               for name in (MATCH['decrement'], MATCH['increment'])}
+    apply_script_scrolls(builder, [MATCH])
+    bar, = [o for o in objects if o['__type__'] == 'cc.Scrollbar']
+    for field, role in [('decrementButton', 'decrement'), ('incrementButton', 'increment')]:
+        name = MATCH[role]
+        button = objects[bar[field]['__id__']]
+        node = objects[builder.node_ids[name]]
+        assert button['node'] == {'__id__': builder.node_ids[name]}
+        assert node['_parent'] == {'__id__': builder.node_ids[MATCH['track']]}
+        assert not node['_active'] and not button['_N$interactable']
+        assert objects[button['_N$target']['__id__']]['_opacity'] == 0
+        assert world_rect(objects, builder.node_ids[name]) == pytest.approx(initial[name])
+
+
 def fixed_rects(builder):
     return {role: world_rect(builder.objects, builder.node_ids[MATCH[role]])
             for role in ('handle', 'track', 'thumb', 'decrement', 'increment')}

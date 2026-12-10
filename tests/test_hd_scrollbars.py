@@ -252,13 +252,13 @@ def test_scroll_arrow_with_lua_referenced_descendant_moves_to_track():
     assert binding['references']['incrementButton'] == 'ArrowNext'
 
 
-def test_locked_scroll_arrow_stays_hidden_at_its_source_path():
+def test_locked_scroll_arrow_is_bound_and_stays_hidden():
     builder, objects, _ = build_hd(scene(external_arrow=True, ArrowNext={'LockShowAndHide': '1'}))
     track = next(o for o in objects if o['__type__'] == 'cc.Scrollbar')
     arrow = objects[builder.node_ids['ArrowNext']]
-    assert 'incrementButton' not in track
+    assert objects[track['incrementButton']['__id__']]['node'] == {'__id__': builder.node_ids['ArrowNext']}
     assert arrow['_active'] is False
-    assert arrow['_parent'] == {'__id__': builder.node_ids['Scroll']}
+    assert arrow['_parent'] == {'__id__': builder.node_ids['Track']}
 
 
 def test_stale_slidebtn_preserves_the_unique_direct_runtime_thumb():
@@ -346,10 +346,11 @@ def test_shared_direction_button_is_not_attached_to_either_axis():
                for name in ('Track', 'TrackH'))
 
 
-def test_arrow_disabled_in_source_does_not_receive_a_native_touch_listener():
+def test_arrow_disabled_in_source_keeps_binding_and_disabled_state():
     _, objects, report = build_hd(scene(ArrowNext={'ButtonDisable': '1'}))
     bar = next(obj for obj in objects if obj['__type__'] == 'cc.Scrollbar')
-    assert 'decrementButton' in bar and 'incrementButton' not in bar
-    assert any('authored button disabled state' in reason
+    assert 'decrementButton' in bar and 'incrementButton' in bar
+    assert objects[bar['incrementButton']['__id__']]['_N$interactable'] is False
+    assert any('Button.interactable' in reason
                for w in report['warnings'] if w['code'] == 'native_scrollbar_partial'
                for reason in w['limitations'])

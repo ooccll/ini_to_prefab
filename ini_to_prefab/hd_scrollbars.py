@@ -18,6 +18,14 @@ PROJECTING_TYPES = {'cc.ScrollView', 'cc.PageView', 'cc.EditBox', 'cc.MotionStre
                     'cc.TiledMap', 'dragonBones.ArmatureDisplay'}
 
 
+def arrow_state_limitations(builder, names):
+    # Authored state never cancels an explicit arrow reference. The installed
+    # Creator scrollbar listens to node touches independently of Button state.
+    return [f'{name}: 已保留按钮禁用属性和方向绑定；Creator 滚动条的节点触摸回调不检查 Button.interactable'
+            for name in names if name and any(_bool(builder.sections[name].get(key))
+                                               for key in ('ButtonDisable', 'Disable'))]
+
+
 def _component_ids(builder, node_id, kind):
     return [ref['__id__'] for ref in builder.objects[node_id]['_components']
             if builder.objects[ref['__id__']]['__type__'] == kind]
@@ -338,10 +346,6 @@ def _bind(builder, candidate, arrow_uses):
         try:
             if arrow_uses[arrow] > 1:
                 raise ValueError('Direction control is shared by multiple scrollbar slots')
-            if _bool(builder.sections[arrow].get('LockShowAndHide')):
-                raise ValueError('Source direction button explicitly locks visibility')
-            if _bool(builder.sections[arrow].get('ButtonDisable')) or _bool(builder.sections[arrow].get('Disable')):
-                raise ValueError('HD arrow listeners do not check the authored button disabled state')
             arrow_id = _button_component(builder, arrow)
             path, reparented = _place_on_track(builder, candidate, arrow)
         except ValueError as exc:
@@ -352,6 +356,7 @@ def _bind(builder, candidate, arrow_uses):
             component[field] = {'__id__': arrow_id}
             references[field] = path
             bound_arrows.append(arrow)
+            limitations.extend(arrow_state_limitations(builder, [arrow]))
             arrow_node_id = builder.node_ids[arrow]
             if reparented:
                 moved.add(arrow_node_id)
