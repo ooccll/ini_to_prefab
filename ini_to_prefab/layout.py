@@ -116,6 +116,16 @@ def collect_layout(ini: Path, sections: dict, *, probe_hidden=False, workers=DEF
             'statusCounts':dict(Counter(n['status'] for n in nodes.values()))}
 
 
+def restrict_layout_to_subtree(layout: dict, sections: dict, root: str) -> None:
+    """Trim a private copy of full-frame measurements for an instance-owned Widget."""
+    layout['nodes'] = {n: fact for n, fact in layout['nodes'].items() if n in sections}
+    layout['nodes'][root]['parentRect'] = None
+    layout['clipOwners'] = [n for n in layout['clipOwners'] if n in sections]
+    for snapshot in layout['snapshots']:
+        snapshot['nodes'] = [n for n in snapshot['nodes'] if n['name'] in sections]
+        snapshot['coordinateSpace']['root'] = root
+
+
 def measured_size(fact: dict) -> tuple[float, float] | None:
     # An unresolved parent affects local placement, but the renderer still measured this node.
     rect = fact.get('rect')

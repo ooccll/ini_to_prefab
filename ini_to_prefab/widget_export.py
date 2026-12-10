@@ -11,6 +11,7 @@ import uuid
 
 from .audit import graph_facts
 from .core import ConversionOptions, create_migration_plan
+from .layout import restrict_layout_to_subtree
 from .planning import check_snapshot, execute_plan
 from .report_io import write_report
 from .toolkit import call_json, read_json, sha256
@@ -230,12 +231,7 @@ def subtree_audit(audit, root):
         result[name] = [r for r in result.get(name, []) if r['section'] in chosen]
     for r in result['handleFacts']:
         r['children'] = [n for n in r.get('children', []) if n in chosen]
-    result['layout']['nodes'] = {n: r for n, r in result['layout']['nodes'].items() if n in chosen}
-    result['layout']['nodes'][root]['parentRect'] = None
-    result['layout']['clipOwners'] = [n for n in result['layout']['clipOwners'] if n in chosen]
-    for snapshot in result['layout']['snapshots']:
-        snapshot['nodes'] = [n for n in snapshot['nodes'] if n['name'] in chosen]
-        snapshot['coordinateSpace']['root'] = root
+    restrict_layout_to_subtree(result['layout'], result['sections'], root)
     result['visual']['nodes'] = {n: r for n, r in result['visual']['nodes'].items() if n in chosen}
     for evidence in result['lua']['evidence']:
         evidence['sections'] = [n for n in evidence['sections'] if n in chosen]

@@ -2359,6 +2359,18 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     sections = OrderedDict(audit["sections"])
     layout = audit["layout"]
     visual = audit["visual"]
+    if layout.get('request', {}).get('scanLayoutScripts') is not False:
+        # Old audits can mark visible and hidden nodes alike as runtime-unknown.
+        # Re-run the original full-frame probes before deriving any Widget subtree.
+        from .layout import collect_layout, restrict_layout_to_subtree
+        from .visual import collect_visual
+        subtree = audit.get('subtreeSelection')
+        source_sections = read_ini(options.ini_path) if subtree else sections
+        layout = collect_layout(options.ini_path, source_sections, probe_hidden=layout.get('probeHidden', False))
+        visual = collect_visual(options.ini_path, sections)
+        if subtree:
+            restrict_layout_to_subtree(layout, sections, subtree['root'])
+        audit = dict(audit, layout=layout, visual=visual)
     root = graph["roots"][0]
     resource_warnings = (options.visual_assets or {}).get('warnings', [])
     report = {"warnings": [w for w in resource_warnings if w['code'] == 'missing_image_reference'],
