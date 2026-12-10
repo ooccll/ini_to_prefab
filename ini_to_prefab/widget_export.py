@@ -307,4 +307,5 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
             **({'luaBindMerge': plan['luaBindMerge']} if 'luaBindMerge' in plan else {}),
             'nodeCount': plan['targetNodeCount'], 'origins': row['origins'], 'resolution': row['resolution'],
             'warnings': result['warnings'], 'visualBindings': result.get('visualBindings', {}),
+            'layoutRefresh': result.get('layoutRefresh', {'status': 'not_computed'}),
             'runtimeValidation': 'not_computed'}

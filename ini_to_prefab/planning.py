@@ -317,10 +317,16 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
     if not dry_run and validation_error is None:
         from .validation import inspect_layout_refresh
         try:
-            refresh = inspect_layout_refresh(output, plan['graphPlan'])
+            refresh = inspect_layout_refresh(output, plan['graphPlan'], layout=plan.get('layoutContract'),
+                                             target_project=plan.get('targetProject'))
         except (RuntimeError, OSError, ValueError) as exc:
             refresh_error = str(exc)
             refresh = {'status': 'failed', 'error': refresh_error}
+        for row in refresh.get('textRowGaps', []):
+            if any(side and (side['bottomOverflow'] > 0 or side['textGap'] < 0)
+                   for side in (row['source'], row['afterRefresh'])):
+                warnings.append({'code': 'text_row_overflow', 'node': row['text'], **row})
+                refresh['status'] = 'needs_review'
         if refresh.get('differences'):
             warnings.append({'code': 'layout_refresh_changes_geometry', 'count': len(refresh['differences']),
                              'reason': 'See layoutRefresh for node-level position and size changes'})

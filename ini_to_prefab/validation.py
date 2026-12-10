@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from .layout_preview import layout_preview_input
 from .toolkit import call_json, sha256, write_json
 
 
-def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
+def inspect_layout_refresh(prefab: Path, graph: dict, *, layout=None, target_project=None) -> dict:
     """Compare serialized geometry after simplification with evaluated geometry.
 
     This is a static preview check, not a claim of Creator runtime acceptance.
@@ -19,10 +20,11 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
                 'differences': [], 'skipped': [], 'customComponentsNotExecuted': custom, 'runtimeVerified': False}
     from .workspace import ascii_path
     prefab = prefab.resolve()
-    assets = next((p for p in prefab.parents if p.name.lower() == 'assets'), None)
-    root = assets.parent if assets else prefab.parent
-    with ascii_path(root) as mapped:
-        state = call_json('prefab_render', 'state', mapped / prefab.relative_to(root))
+    with layout_preview_input(prefab, target_project) as (preview, dx_preview):
+        assets = next((p for p in preview.parents if p.name.lower() == 'assets'), None)
+        root = assets.parent if assets else preview.parent
+        with ascii_path(root) as mapped:
+            state = call_json('prefab_render', 'state', mapped / preview.relative_to(root))
     # A path plus occurrence disambiguates equal sibling names in source/internal nodes.
     actual = {(n['path'], n.get('pathOccurrence', 0)): n for n in state['nodes']}
     arrangements = {c['node'] for c in graph['components'] if c['type'] == 'cc.Layout'
@@ -35,7 +37,7 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
                                                            or c['attrs'].get('_N$sizeAnchorTargetType') == 1)}
     margin_layouts = {parents[c['node']] for c in graph['components']
                       if c['type'] == 'cc.LayoutCellMargin' and c['attrs'].get('_enabled', True)} - {None}
-    paths, occurrences = {}, {}
+    paths, occurrences, preview_nodes = {}, {}, {}
     checked, differences, skipped = 0, [], []
     for node in graph['nodes']:
         path = paths[node['parent']] + '/' + node['name'] if node['parent'] else node['name']
@@ -46,6 +48,7 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
         if target is None:
             differences.append({'node': node['name'], 'key': node['key'], 'reason': 'missing_target'})
             continue
+        preview_nodes[node['key']] = target
         if not target.get('activeInHierarchy', True):
             skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'inactive_branch'})
             continue
@@ -78,7 +81,11 @@ def inspect_layout_refresh(prefab: Path, graph: dict) -> dict:
         if any(abs(d) > 1e-6 for d in delta):
             differences.append({'node': node['name'], 'key': node['key'], 'path': path,
                                 'beforeWHXY': expected, 'afterWHXY': after, 'deltaWHXY': delta})
+    from .text_row_gaps import measure_text_row_gaps
+    row_gaps = measure_text_row_gaps(graph, preview_nodes, (layout or {}).get('nodes', {}),
+                                     unverified_layouts=() if dx_preview else arrangements | margin_layouts)
     return {'status': 'needs_review' if differences else ('static_only' if custom or arrangements or margin_layouts or fullscreen else 'matched'), 'checked': checked,
+            'textRowGaps': row_gaps, 'previewProfile': 'hd' if dx_preview else 'default',
             'differences': differences, 'skipped': skipped, 'runtimeVerified': False,
             'customComponentsNotExecuted': custom,
             'basis': 'serialized_graph_vs_prefab_render_after_layout'}

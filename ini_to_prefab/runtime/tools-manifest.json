@@ -16,9 +16,9 @@
       "bytes": 1710080
     },
     "tools/prefab/prefab_render.exe": {
-      "sha256": "5e73396e6ca4bba3c40bde4d2bcbd5ea98103d0bebf9431df6cb652c252ed1ff",
+      "sha256": "3bd607ac088af84dabe6a9e441fac41624aafc00c3ab3f98195cadfc320539bc",
       "source": "bundled runtime dependency",
-      "bytes": 3131392
+      "bytes": 3610624
     },
     "tools/atlas/MergeTgaCli.exe": {
       "sha256": "554a4e24fb05a9895e1a7f238cdb1331410f47abf94840797f96aacd277811a4",

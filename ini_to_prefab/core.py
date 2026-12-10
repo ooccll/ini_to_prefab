@@ -2535,6 +2535,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
                "bindings": bindings, "unknowns": audit["lua"]["unknowns"],
                "targetRuntimeVerified": False}
     return {"kind": "ini-migration-plan", "inputs": inputs, "resources": resources,
+            "targetProject": (options.visual_assets or {}).get("targetProject"),
             **({'luaBindMerge': lua_bind.summary()} if lua_bind else {}),
             "toolHashes": {r["path"]:r["actual"] for r in tools["files"]}, "decisions": decisions, "automaticReview": auto_review,
             "graphPlan": graph_plan, "simplifications": changes, "bindings": bindings, "controlProperties": control_properties,
