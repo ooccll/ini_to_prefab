@@ -280,6 +280,8 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
     result = execute_plan(plan, prefab, report_dir / 'generation.json', report_store=store, progress=progress)
     if not result['ok']:
         raise RuntimeError(f"Widget {row['node']} 生成失败：{result.get('error', '')}")
+    from .animation_generation import publish_clip_files
+    publish_clip_files(plan['generatedAnimationClips'], prefab, final_prefab, publication)
     if generate_meta and meta and meta.is_file():
         shutil.copy2(meta, prefab.with_suffix('.prefab.meta'))
     refs = call_json('prefab_tool', 'uuid', prefab, '--resolve')

@@ -1,4 +1,4 @@
-"""Bind authored Creator animation clips and validate their dependencies."""
+"""Bind native Creator animation clips and validate their dependencies."""
 import hashlib
 import json
 from collections import defaultdict
@@ -9,6 +9,7 @@ from .toolkit import read_json, write_json
 
 
 def find_existing_clips(prefab: Path, sections: dict) -> tuple[dict, list]:
+    from .animation_generation import generated_clip_uuid
     from .core import _int
 
     names = [name for name, cfg in sections.items()
@@ -25,8 +26,17 @@ def find_existing_clips(prefab: Path, sections: dict) -> tuple[dict, list]:
         stems = set(names)
         for path in animation_root.rglob('*.anim'):
             folders = path.relative_to(animation_root).parts[:-1]
-            if (folders and folders[0].casefold() != 'iniconverted' and
+            if (folders and (path.parent == preferred or folders[0].casefold() != 'iniconverted') and
                     path.parent.name.casefold() == prefab.stem.casefold() and path.stem in stems):
+                if path.parent != preferred:
+                    # Same-named screens in different folders can use different UITex groups.
+                    # Keep the fallback search for authored clips, which often live under Login/.
+                    try:
+                        meta = read_json(path.with_suffix('.anim.meta'))
+                        if isinstance(meta, dict) and meta.get('uuid') == generated_clip_uuid(path.relative_to(assets)):
+                            continue
+                    except (OSError, ValueError):
+                        pass  # Report invalid candidates through the normal lookup below.
                 candidates[path.stem].append(path)
 
     clips, warnings = {}, []
@@ -62,13 +72,14 @@ def add_animations(b):
     from .core import _int
 
     clips = b.visual_assets.get('existingAnimationClips', {})
+    generated = b.visual_assets.get('generatedAnimationClips', {})
     for name, cfg in b.sections.items():
         if cfg.get('._WndType') != 'Animate':
             continue
         if _int(cfg.get('LoopCount'), -1) == 0:
             b.visual_bindings[name].update(playbackMode='stopped', playbackImplemented=True)
             continue
-        asset = clips.get(name)
+        asset = clips.get(name) or generated.get(name)
         if not asset:
             continue
         owner = b.sprite_targets[name]
@@ -78,8 +89,8 @@ def add_animations(b):
                      'playOnLoad': True, 'playOnLoadDelay': -1, '_id': ''})
         b.objects[owner]['_components'].append({'__id__': cid})
         b.visual_bindings[name].update(playbackImplemented=True, playbackMode='native_animation',
-            timingMode='cocos_continuous_time', animationSource='existing', animationClip=asset['uuid'],
-            animationAsset=asset['asset'])
+            timingMode='cocos_continuous_time', animationSource='generated' if name in generated else 'existing',
+            animationClip=asset['uuid'], animationAsset=asset['asset'])
 
 
 def clip_dependencies(prefab, refs):

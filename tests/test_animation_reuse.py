@@ -1,5 +1,11 @@
+from pathlib import Path
+
+import pytest
+
 from ini_to_prefab import pipeline
+from ini_to_prefab.animation_generation import create_clip_files, generated_clip_uuid, plan_missing_clips
 from ini_to_prefab.animations import find_existing_clips
+from ini_to_prefab.core import PrefabBuilder
 from ini_to_prefab.toolkit import sha256, write_json
 
 
@@ -55,6 +61,11 @@ def test_lookup_prefers_the_matching_prefab_subfolder(tmp_path):
     assert clips == {}
     assert warnings[0]['reason'] == 'ambiguous'
 
+    write_clip(assets / first, generated_clip_uuid(Path(first)))
+    clips, warnings = find_existing_clips(assets / 'Prefab/Screen.prefab', sections)
+    assert clips['Animate_Exit']['asset'] == second
+    assert not warnings
+
 
 def test_publication_reuses_clip_and_logs_missing_clip_once(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
@@ -88,6 +99,50 @@ def test_publication_reuses_clip_and_logs_missing_clip_once(tmp_path, monkeypatc
     assert {(ref['field'], ref['asset']) for ref in result.report['resourceReferences']['external']
             if ref['uuid'] == clip_uuid} == {('_defaultClip', asset_path), ('_clips.0', asset_path)}
     assert result.report['finalValidation']['animationFrames']['clips'] == 1
-    assert [msg for msg in messages if '动画片段' in msg] == ['节点 Animate_Missing 未找到可用的动画片段，保留静态画面。']
+    assert [msg for msg in messages if '动画片段' in msg] == ['节点 Animate_Missing 无法生成动画片段，保留静态画面。源动画组缺失或为空']
     assert set((assets / 'Animation').rglob('*.anim')) == {clip}
     assert {path: (sha256(path), path.stat().st_mtime_ns) for path in (clip, meta)} == before
+
+
+@pytest.mark.parametrize('interval, available, expected', [
+    (0, True, '毫秒间隔'), (33, False, 'SpriteFrame'),
+])
+def test_missing_frame_or_interval_keeps_the_whole_node_static(tmp_path, interval, available, expected):
+    name = 'Loading'
+    frame_id = '11111111-1111-4111-8111-111111111111'
+    source = {'rawPath': 'icon.UITex', 'groups': {0: [
+        {'frame_index': 7, 'interval_ms': 33}, {'frame_index': 5, 'interval_ms': interval}]}}
+
+    class Resolver:
+        def resolve(self, image, index, image_type=0):
+            return {'uuid': frame_id} if index == 7 or available else None
+
+    sections = {name: {'._WndType': 'Animate', 'Image': 'icon.UITex'}}
+    builder = PrefabBuilder(name, sections, {'warnings': []}, Resolver(),
+                            visual_assets={'images': {'icon': source}})
+    prefab = tmp_path / 'assets/Prefab/Test.prefab'
+    _, warnings = find_existing_clips(prefab, sections)
+    assert not plan_missing_clips(builder, prefab, warnings)
+    assert expected in builder.report['warnings'][-1]['detail']
+    assert not (tmp_path / 'assets/Animation').exists()
+
+
+def test_clip_dry_run_conflict_and_failed_prefab_creation(tmp_path):
+    identifier = '22222222-2222-4222-8222-222222222222'
+    assets = tmp_path / 'assets'
+    target = assets / 'Prefab/Login.prefab'
+    clips = {'Loading': {'asset': 'Animation/Login/Loading.anim', 'uuid': identifier,
+                         'sequence': [[identifier, 33]], 'loop': True, 'metaHash': None}}
+    clip = assets / clips['Loading']['asset']
+    with create_clip_files(clips, target, dry_run=True):
+        assert not assets.exists()
+    with pytest.raises(RuntimeError, match='failed'):
+        with create_clip_files(clips, target, dry_run=False):
+            assert clip.is_file()
+            raise RuntimeError('Prefab creation failed')
+    assert not list(assets.rglob('*.meta')) and not clip.exists()
+    clip.write_bytes(b'authored')
+    with pytest.raises(FileExistsError):
+        with create_clip_files(clips, target, dry_run=False):
+            pytest.fail('an authored clip was replaced')
+    assert clip.read_bytes() == b'authored'

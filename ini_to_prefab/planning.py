@@ -290,11 +290,21 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
     if not dry_run and progress:
         for warning in plan['warnings']:
             if warning['code'] == 'animation_clip_missing':
-                progress(f"节点 {warning['node']} 未找到可用的动画片段，保留静态画面。")
+                detail = warning.get('detail')
+                if detail:
+                    progress(f"节点 {warning['node']} 无法生成动画片段，保留静态画面。{detail}")
+                else:
+                    progress(f"节点 {warning['node']} 未找到可用的动画片段，保留静态画面。")
     if not dry_run: output.parent.mkdir(parents=True, exist_ok=True)
     args = ['create', str(output), '--plan', '-', '--force', '--allow-unknown']
     if dry_run: args.append('--dry-run')
-    result = call_json('prefab_tool', *args, request=plan['graphPlan'])
+    from .animation_generation import create_clip_files
+    generated_clips = plan.get('generatedAnimationClips', {})
+    with create_clip_files(generated_clips, output, dry_run):
+        result = call_json('prefab_tool', *args, request=plan['graphPlan'])
+    if not dry_run and progress:
+        for name, spec in generated_clips.items():
+            progress(f"节点 {name} 已生成动画片段 {spec['asset']}")
     validation_error = None
     try:
         validation = {'status': 'not_computed'} if dry_run else call_json('prefab_tool', 'validate', str(output), '--force')

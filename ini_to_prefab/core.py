@@ -2399,7 +2399,6 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
         animation_target_prefab = prefab_root / options.ini_path.with_suffix('.prefab').name
     animation_clips, animation_warnings = find_existing_clips(animation_target_prefab, sections)
     resources.extend(resource for clip in animation_clips.values() for resource in clip['inputs'])
-    report['warnings'].extend(animation_warnings)
     visual_assets = dict(visual_assets, existingAnimationClips=animation_clips)
     lua_referenced_sections = {name for evidence in audit['lua']['evidence'] for name in evidence['sections']}
     script_scrolls = audit.get('scriptScrolls')
@@ -2416,6 +2415,9 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     private_path = options.client_root / private_table.replace('\\','/') if private_table else None
     builder.string_tables = {0: _load_string_table(options.client_root / 'ui/Scheme/Case/string.txt'),
                              1: _load_string_table(private_path) if private_path else {}}
+    from .animation_generation import plan_missing_clips
+    generated_clips = plan_missing_clips(builder, prefab_path_source or animation_target_prefab, animation_warnings)
+    builder.visual_assets['generatedAnimationClips'] = generated_clips
     objects = builder.build()
     from .node_identity import read_existing_prefab
     from .node_prefab_loads import bind_prefab_loads
@@ -2537,7 +2539,7 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
             "toolHashes": {r["path"]:r["actual"] for r in tools["files"]}, "decisions": decisions, "automaticReview": auto_review,
             "graphPlan": graph_plan, "simplifications": changes, "bindings": bindings, "controlProperties": control_properties,
             "positioning": positioning, "localizationTables": localization_tables,
-            "existingAnimationClips": animation_clips,
+            "existingAnimationClips": animation_clips, "generatedAnimationClips": generated_clips,
             "warnings": report["warnings"], "adapterContract": adapter,
             "sourceIdentity":source_identity,"sourceNodeCount": len(sections), "targetNodeCount": len(graph_plan["nodes"]),
             "layoutContract":layout,"visualBindings":builder.visual_bindings,"visualFacts":visual,"pageDefaults":builder.page_defaults,"fontStyles":(options.visual_assets or {}).get("fontStyles",{})}

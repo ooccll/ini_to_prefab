@@ -247,6 +247,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         artifacts['generation'] = str(generation_path)
         if not generated['ok']:
             raise RuntimeError(generated.get('error', 'prefab structural validation failed; see generation.json'))
+        from .animation_generation import publish_clip_files
+        publish_clip_files(plan['generatedAnimationClips'], prefab, existing_prefab, publication)
         if existing_meta is not None:
             shutil.copy2(existing_meta, prefab.with_suffix('.prefab.meta'))
         report['stages'][stage] = 'success'

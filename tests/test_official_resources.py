@@ -200,6 +200,65 @@ def test_unbound_animation_keeps_source_timing_evidence_and_static_frame(install
     assert builder.visual_bindings['Animation']['defaultFrames'] == record['groups'][0]
 
 
+def test_missing_animations_publish_in_source_order_and_reuse_on_retry(installed, tmp_path, monkeypatch):
+    from ini_to_prefab import pipeline
+
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    make_uitex(installed)
+    ini = installed / 'ui/Config/Default/Login/Screen.ini'
+    ini.parent.mkdir(parents=True)
+    ini.write_text('[Screen]\n._WndType=WndFrame\nWidth=100\nHeight=100\n' + ''.join(
+        f'[{name}]\n._WndType=Animate\n._Parent=Screen\nImage=ui/Image/Panel/Frames.UITex\n'
+        f'Group={group}\nLoopCount={loops}\nReverse={reverse}\n'
+        for name, group, loops, reverse in [('Loop', 0, -1, 0), ('Back', 0, 2, 1),
+                                            ('Stopped', 0, 0, 0), ('Empty', 1, -1, 0)]), encoding='ascii')
+    schemes = installed / 'ui/Scheme/Elem'
+    schemes.mkdir(parents=True)
+    for filename in ('Font.ini', 'fontlist.ini'):
+        (schemes / filename).write_text('[0]\n', encoding='ascii')
+    assets = tmp_path / 'project/assets'
+    options = ConversionOptions(ini, assets / 'Prefab', installed, assets / 'UIAtlas',
+                                work_root=tmp_path / 'work').resolve()
+    prepare_atlases(options, toolkit.read_ini(ini), {'warnings': [], 'errors': [], 'resources': []})
+    destination = assets / 'Animation/Login/Screen'
+    old_meta = destination / 'Loop.anim.meta'
+    old_uuid = str(uuid.uuid4())
+    write_json(old_meta, {'uuid': old_uuid, 'importer': 'animation-clip', 'custom': 'keep'})
+    old_hash = sha256(old_meta)
+
+    def convert():
+        result = pipeline.automatic_convert(ini, prefab_root=assets / 'Prefab',
+                                            atlas_output_root=assets / 'UIAtlas')
+        assert result.ok, result.report.get('error')
+        return result.report
+
+    report = convert()
+    bindings = report['visualBindings']
+    assert bindings['Loop']['animationClip'] == old_uuid
+    assert bindings['Loop']['animationSource'] == bindings['Back']['animationSource'] == 'generated'
+    assert bindings['Stopped']['playbackMode'] == 'stopped'
+    assert bindings['Empty']['playbackImplemented'] is False
+    assert [w['node'] for w in report['warnings'] if w['code'] == 'animation_clip_missing'] == ['Empty']
+    assert not report['finalValidation']['animationFrames']['missing']
+    assert report['finalValidation']['animationFrames']['clips'] == 2
+    assert {p.stem for p in destination.glob('*.anim')} == {'Loop', 'Back'}
+    frames = read_json(assets / 'UIAtlas/Panel/Frames.plist.meta')['subMetas']
+    first, last = (frames[f'Panel_Frames_{i}.png']['uuid'] for i in (0, 2))
+    for node, times, refs, wrap in [('Loop', [0, .1, .35], [first, last, first], 2),
+                                    ('Back', [0, .1, .35, .45], [first, last, first, first], 1)]:
+        data = read_json(destination / (node + '.anim'))
+        keys = data['curveData']['comps']['cc.Sprite']['spriteFrame']
+        assert [k['frame'] for k in keys] == times
+        assert [k['value']['__uuid__'] for k in keys] == refs
+        assert (data['_duration'], data['wrapMode']) == (times[-1], wrap)
+    assert sha256(old_meta) == old_hash
+    before = {p: (sha256(p), p.stat().st_mtime_ns) for p in destination.iterdir()}
+    again = convert()
+    assert again['visualBindings']['Loop']['animationSource'] == 'existing'
+    assert again['visualBindings']['Back']['animationClip'] == bindings['Back']['animationClip']
+    assert {p: (sha256(p), p.stat().st_mtime_ns) for p in destination.iterdir()} == before
+
+
 def test_single_cache_cfg_changes_and_rollback(installed, tmp_path, monkeypatch):
     source = make_tga(installed)
     existing = tmp_path / 'live/Panel/Background'

@@ -125,10 +125,9 @@ def resource_frames(cfg: dict, fact: dict, groups: dict[int,list[dict]], *, chec
     states={}
     if kind == 'Animate':
         # The probe's selectedFrame is only the current image, not the animation.
-        raw = cfg.get('Group', '0')
-        if int(raw) >= 0:
-            frames = groups.get(int(raw), [])
-            if frames: return {'normal': copy.deepcopy(frames)}
+        frames = control_animation_group(cfg, 'Group', groups)['frames']
+        if frames:
+            return {'normal': copy.deepcopy(frames)}
     for state,key in BUTTON_GROUP_KEYS.items():
         default = '0' if kind == 'WndButton' and state in {'normal', 'hover'} and 0 in groups else None
         frames=group(key, default)
