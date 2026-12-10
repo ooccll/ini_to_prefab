@@ -21,6 +21,35 @@ def box_for(label, objects):
     return size['width'], size['height']
 
 
+@pytest.mark.parametrize(('text', 'widths', 'height', 'target_step'), [
+    ('字' * 16, [224], 16, 16),
+    ('字' * 40, [504, 56], 27, 14),
+])
+def test_handle_text_fits_measured_rows_with_negative_spacing(text, widths, height, target_step):
+    flow = {'._WndType': 'Handle', '._Parent': 'Root', 'Width': '514', 'Height': '80',
+            'HandleType': '3', 'HAlign': '1'}
+    caption = text_section(**{'._Parent': 'Flow', '$Text': text}, Width='514', Height='20',
+                           HAlign='1', MultiLine='1', RowSpacing='-5')
+    flow_rect = dict(x=0, y=0, w=514, h=80)
+    facts = {'Root': {'rect': flow_rect}, 'Flow': {'rect': flow_rect, 'parentRect': flow_rect},
+             'Caption': {'rect': dict(x=(514-max(widths))/2, y=0, w=max(widths), h=height), 'parentRect': flow_rect}}
+    for fact in facts.values():
+        fact.update(status='final', snapshot=0)
+    lines = [dict(x=0, y=i * 11, w=w, h=16) for i, w in enumerate(widths)]
+    metadata = dict(resolved=text, fontSize=14, color=[255]*4, measurementKnown=True,
+                    lineCount=len(lines), lineBoxes=lines)
+    _, objects, report = build({'Flow': flow, 'Caption': caption}, font_uuid=FONT_UUID,
+        layout_facts={'nodes': facts, 'clipOwners': [], 'snapshots': [{}]},
+        visual_facts={'nodes': {'Caption': {'text': metadata}}},
+        visual_assets={'hdCapabilities': dict(CAPABILITIES, layoutArrangement=True, widgetSizeAnchor=True)})
+    label = labels_in(objects)['Caption']
+    assert label['_N$overflow'] == 3 and label['_enableWrapText']
+    assert label['_lineHeight'] == target_step
+    assert abs(len(lines) * target_step - height) <= 1
+    warning, = (w for w in report['warnings'] if w['code'] == 'handle_text_line_height_partial')
+    assert warning['sourceLineStep'] == 11 and warning['sourceHeight'] == height
+
+
 @pytest.mark.parametrize(('settings', 'direction', 'wrap'), [
     ({}, 0, False),
     ({'VertLtoR': '1', 'MultiLine': '1'}, 1, True),

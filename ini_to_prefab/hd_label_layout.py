@@ -224,6 +224,33 @@ def _full_text_mode(builder, name, cfg, label, vertical, multiline):
     return (RESIZE_WIDTH if vertical else RESIZE_HEIGHT), None
 
 
+def _fit_handle_text_height(builder, name, label, size, metadata):
+    """Fit the current wrap to DX's single integer lineHeight when both widths agree on the lines."""
+    if (not dx_label_font(builder, label) or not metadata.get('measurementKnown')
+            or metadata.get('resolved') != label['_string'] or not label['_string']
+            or metadata.get('stroke', 0) > 0):
+        return
+    lines = metadata.get('lineBoxes') or []
+    if not lines or len(lines) != metadata.get('lineCount'):
+        return
+    height = lines[-1]['y'] + lines[-1]['h'] - lines[0]['y']
+    if (not math.isfinite(height) or height <= 0 or abs(height - size['height']) > .5
+            or any(line['w'] > size['width'] for line in lines)):
+        return
+    if len(lines) > 1 and _num(builder.sections[name].get('Width')) != size['width']:
+        return  # The text probe wrapped at a different width from the Handle.
+    line_height = max(1, math.floor(height / len(lines) + .5))
+    label['_lineHeight'] = line_height
+    source_step = (lines[1]['y'] - lines[0]['y'] if len(lines) > 1
+                   else lines[0]['h'] + _num(builder.sections[name].get('RowSpacing')))
+    if source_step != line_height or height != len(lines) * line_height:
+        builder.report['warnings'].append({
+            'code': 'handle_text_line_height_partial', 'node': name, 'sourceLineCount': len(lines),
+            'sourceHeight': height, 'sourceLineStep': source_step, 'lineHeight': line_height,
+            'reason': 'DX 用同一整数行高计算基线间距和总高。按当前文案校准总高，换行后仍可能有差异。',
+        })
+
+
 def bind_label_writing_modes(builder):
     caps = builder.visual_assets.get('hdCapabilities', {})
     facts = (builder.visual_facts or {}).get('nodes', {})
@@ -242,6 +269,7 @@ def bind_label_writing_modes(builder):
                 node['_trs']['array'][0] += (node['_anchorPoint']['x'] - text_anchor) * (row_width - size['width'])
                 size['width'] = row_width
                 label.update({'_N$overflow': RESIZE_HEIGHT, '_enableWrapText': True})
+                _fit_handle_text_height(builder, name, label, size, facts.get(name, {}).get('text', {}))
                 builder.visual_bindings.setdefault(name, {})['labelWritingMode'] = {
                     'mapped': True, 'overflow': 'ResizeHeight', 'rowWidth': row_width,
                     'widthFollowsHandle': True,
