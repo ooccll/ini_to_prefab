@@ -302,6 +302,56 @@ def test_current_dx_exports_old_buttonext_font_binding():
     assert state['fontSchemes'] == dict(normalId=0, hoverId=1, pressedId=2, disabledId=3)
 
 
+@pytest.mark.skipif(not (DX.parent / 'engine/cocos2d/core/components/CCLayoutCellMargin.js').is_file(),
+                    reason='requires installed DX layout and Widget extensions')
+def test_prop_rows_and_background_after_size_widgets_and_layout_refresh(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    client = tmp_path / 'client'
+    scheme = client / 'ui/Scheme/Elem'
+    scheme.mkdir(parents=True)
+    for filename in ('Font.ini', 'fontlist.ini'):
+        (scheme / filename).write_text('[0]\n', encoding='ascii')
+    ini = client / 'PropRows.ini'
+    window = {'._WndType': 'WndWindow', '._Parent': 'Flow', 'Width': 367, 'Height': 0, 'StretchAnchorDst': ','}
+    handle = {'._WndType': 'Handle', 'HandleType': 3, 'HAlign': 1, 'Width': 500}
+    sections = {
+        'Screen': {'._WndType': 'WndFrame', 'Width': 500, 'Height': 120},
+        'Card': {'._WndType': 'WndWindow', '._Parent': 'Screen', 'Width': 500, 'Height': 120,
+                 'StretchAnchorDst': 'Flow', 'StretchAnchorArgs': 'true,0,true,20'},
+        'Decoration': {'._WndType': 'Handle', '._Parent': 'Card', 'Width': 400, 'Height': 120},
+        'Background': {'._WndType': 'Image', '._Parent': 'Decoration', 'Width': 400, 'Height': 120,
+                       'StretchAnchorDst': '../../Flow', 'StretchAnchorArgs': 'true,56,true,20'},
+        'Flow': {'._WndType': 'WndFlexContainer', '._Parent': 'Card', 'Width': 500, 'Height': 400,
+                 'AutoLength': 1, 'FlexDirection': 2, 'Wrap': 1, 'AlignItems': 1, 'JustifyContent': 1},
+        'Items': {**window, 'FlexMarginTop': 28, 'FlexMarginBottom': 8},
+        'ItemHandle': {**handle, '._Parent': 'Items', 'Height': 45},
+        'Icon': {'._WndType': 'Handle', '._Parent': 'ItemHandle', 'Width': 52, 'Height': 45},
+        'Message': {**window, 'FlexMarginTop': 4, 'FlexMarginBottom': 18},
+        'MessageHandle': {**handle, '._Parent': 'Message', 'Height': 50, 'RowSpacing': 1},
+        'Buttons': {'._WndType': 'WndWindow', '._Parent': 'Flow', 'Width': 300, 'Height': 28},
+    }
+    batch = '\n'.join(f'set {name} {key} {value}' for name, cfg in sections.items() for key, value in cfg.items())
+    subprocess.run([tool('ini_tool'), 'batch', ini, '-', '--input-encoding', 'utf8'],
+                   input=batch.encode(), check=True, capture_output=True)
+    result = pipeline.automatic_convert(ini, client_root=client, out_root=tmp_path / 'package',
+                                        imported_font_root=DX / 'assets/Fonts', preserve_hierarchy=True)
+    assert result.ok, result.report.get('error')
+    refresh = result.report['layoutRefresh']
+    flow = refresh['dxLayouts']['n/source/Flow']
+    items, message, buttons = flow['children']
+    assert (items['top'], message['gapFromPreviousBottom'], buttons['gapFromPreviousBottom']) == (28, 12, 18)
+    assert (items['width'], items['height'], message['width'], message['height']) == (500, 45, 500, 50)
+    assert (items['left'], message['left'], buttons['left']) == (0, 0, 100)
+    assert buttons['top'] + buttons['height'] == flow['height'] == 181
+    icon, = refresh['dxLayouts']['n/source/ItemHandle']['children']
+    assert icon['left'] == (500 - 52) / 2
+    changed = {row['key']: row for row in refresh['differences']}
+    assert changed['n/source/Background']['afterWHXY'][:2] == [556, flow['height'] + 20]
+    assert changed['n/source/Card']['afterWHXY'][1] == flow['height'] + 20
+    assert changed['n/source/Items']['beforeWHXY'][:2] == changed['n/source/Message']['beforeWHXY'][:2] == [367, 0]
+    assert refresh['runtimeVerified'] is False
+
+
 @pytest.mark.skipif(not (DX / 'packages/creator-luacpp-support/bin/flatc.exe').is_file() or
                     not (DX.parent / 'engine/cocos2d/core/components/CCLayoutCellMargin.js').is_file() or
                     not shutil.which('node'), reason='requires installed DX layout margin exporter')
@@ -339,8 +389,8 @@ def test_auto_package_round_trips_dx_layout_cell_margin(tmp_path, monkeypatch, c
     assert result.report['hdCapabilities']['layoutCellMargin']
     refresh = result.report['layoutRefresh']
     assert refresh['runtimeVerified'] is False
-    assert {item['node'] for item in refresh['skipped']
-            if item['reason'] == 'dx_layout_cell_margin_requires_engine'} == {'MarginCell', 'PlainCell'}
+    assert not ({item['node'] for item in refresh['skipped']} & {'MarginCell', 'PlainCell'})
+    assert [row['node'] for row in refresh['dxLayouts']['n/source/Flow']['children']] == ['MarginCell', 'PlainCell']
     hierarchy = call_json('prefab_tool', 'tree', result.prefab_path, '--force')['root']
     prefab_flow, = (child for child in hierarchy['children'] if child['name'] == 'Flow')
     owner, plain = prefab_flow['children']

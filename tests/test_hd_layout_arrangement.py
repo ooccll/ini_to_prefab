@@ -135,7 +135,8 @@ def test_scroll_layout_respects_an_explicit_choice(override):
         assert not bindings
 
 
-def test_static_preview_leaves_layout_arrangement_to_dx_engine(tmp_path, monkeypatch):
+@pytest.mark.parametrize('hd_without_capability', [False, True])
+def test_static_preview_skips_arrangement_without_dx_profile_or_capability(tmp_path, monkeypatch, hd_without_capability):
     graph, _, _ = centered_handle()
     nodes = []
     paths = {}
@@ -148,8 +149,13 @@ def test_static_preview_leaves_layout_arrangement_to_dx_engine(tmp_path, monkeyp
         nodes.append({'path': path, 'contentSize': size,
                       'position': {'x': 0 if node['parent'] == 'n/source/Flow' else x, 'y': y}})
     monkeypatch.setattr('ini_to_prefab.validation.call_json', lambda *args: {'nodes': nodes})
-    refresh = inspect_layout_refresh(tmp_path / 'Temp.prefab', graph)
+    prefab = tmp_path / 'assets/Prefab/Temp.prefab'
+    if hd_without_capability:
+        (tmp_path / 'project.json').write_text('{"version":"2.4.9","ui_solution":"hd"}', encoding='utf8')
+        monkeypatch.setattr('ini_to_prefab.validation.preview_layout_capabilities', lambda: {'layoutCellMargin'})
+    refresh = inspect_layout_refresh(prefab, graph)
     assert refresh['status'] == 'static_only'
     assert not refresh['differences']
+    assert not refresh['dxLayouts']
     assert {x['node'] for x in refresh['skipped']
             if x['reason'] == 'dx_layout_arrangement_requires_engine'} == {'A', 'B', 'C'}

@@ -17,6 +17,7 @@
     },
     "tools/prefab/prefab_render.exe": {
       "sha256": "3bd607ac088af84dabe6a9e441fac41624aafc00c3ab3f98195cadfc320539bc",
+      "layoutCapabilities": ["layoutArrangement", "layoutCellMargin"],
       "source": "bundled runtime dependency",
       "bytes": 3610624
     },

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from .layout_preview import layout_preview_input
+from .layout_preview import layout_preview_input, measured_layouts, preview_layout_capabilities
 from .toolkit import call_json, sha256, write_json
 
 
@@ -23,12 +23,16 @@ def inspect_layout_refresh(prefab: Path, graph: dict, *, layout=None, target_pro
     with layout_preview_input(prefab, target_project) as (preview, dx_preview):
         assets = next((p for p in preview.parents if p.name.lower() == 'assets'), None)
         root = assets.parent if assets else preview.parent
+        # Keep the product's font schemes reachable above Tools/CocosCreator on a mapped drive.
+        if dx_preview and len(root.parents) >= 3 and (root.parents[2] / 'JX3Native/ui').is_dir():
+            root = root.parents[2]
         with ascii_path(root) as mapped:
             state = call_json('prefab_render', 'state', mapped / preview.relative_to(root))
     # A path plus occurrence disambiguates equal sibling names in source/internal nodes.
     actual = {(n['path'], n.get('pathOccurrence', 0)): n for n in state['nodes']}
-    arrangements = {c['node'] for c in graph['components'] if c['type'] == 'cc.Layout'
-                    and any(c['attrs'].get(key) == value for key, value in (
+    layouts = [c for c in graph['components'] if c['type'] == 'cc.Layout' and c['attrs'].get('_enabled', True)]
+    arrangements = {c['node'] for c in layouts
+                    if any(c['attrs'].get(key) == value for key, value in (
                         ('_N$horizontalDirection', 2), ('_N$verticalDirection', 2),
                         ('_N$spacingModeX', 1), ('_N$spacingModeY', 1)))}
     parents = {n['key']: n['parent'] for n in graph['nodes']}
@@ -36,7 +40,11 @@ def inspect_layout_refresh(prefab: Path, graph: dict, *, layout=None, target_pro
                   and c['attrs'].get('_enabled', True) and (c['attrs'].get('_N$targetType') == 1
                                                            or c['attrs'].get('_N$sizeAnchorTargetType') == 1)}
     margin_layouts = {parents[c['node']] for c in graph['components']
-                      if c['type'] == 'cc.LayoutCellMargin' and c['attrs'].get('_enabled', True)} - {None}
+                      if c['type'] == 'cc.LayoutCellMargin' and c['attrs'].get('_enabled', True)} & {c['node'] for c in layouts}
+    capabilities = preview_layout_capabilities() if dx_preview else set()
+    unverified_margins = set() if 'layoutCellMargin' in capabilities else margin_layouts
+    unverified_arrangements = set() if 'layoutArrangement' in capabilities else arrangements
+    unverified = unverified_margins | unverified_arrangements
     paths, occurrences, preview_nodes = {}, {}, {}
     checked, differences, skipped = 0, [], []
     for node in graph['nodes']:
@@ -55,10 +63,10 @@ def inspect_layout_refresh(prefab: Path, graph: dict, *, layout=None, target_pro
         if node['key'] in fullscreen:
             skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'dx_fullscreen_widget_requires_viewport'})
             continue
-        if node['parent'] in margin_layouts:
+        if node['parent'] in unverified_margins:
             skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'dx_layout_cell_margin_requires_engine'})
             continue
-        if node['parent'] in arrangements:
+        if node['parent'] in unverified_arrangements:
             skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'dx_layout_arrangement_requires_engine'})
             continue
         attrs = node['attrs']
@@ -83,9 +91,10 @@ def inspect_layout_refresh(prefab: Path, graph: dict, *, layout=None, target_pro
                                 'beforeWHXY': expected, 'afterWHXY': after, 'deltaWHXY': delta})
     from .text_row_gaps import measure_text_row_gaps
     row_gaps = measure_text_row_gaps(graph, preview_nodes, (layout or {}).get('nodes', {}),
-                                     unverified_layouts=() if dx_preview else arrangements | margin_layouts)
+                                     unverified_layouts=unverified)
     return {'status': 'needs_review' if differences else ('static_only' if custom or arrangements or margin_layouts or fullscreen else 'matched'), 'checked': checked,
             'textRowGaps': row_gaps, 'previewProfile': 'hd' if dx_preview else 'default',
+            'dxLayouts': measured_layouts(graph, (arrangements | margin_layouts) - unverified, preview_nodes),
             'differences': differences, 'skipped': skipped, 'runtimeVerified': False,
             'customComponentsNotExecuted': custom,
             'basis': 'serialized_graph_vs_prefab_render_after_layout'}

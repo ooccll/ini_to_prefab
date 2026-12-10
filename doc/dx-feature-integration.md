@@ -121,7 +121,9 @@ DX r6800 为已有的 `cc.Layout` 加入横向、纵向 `CENTER` 和两轴 `SPAC
 
 反向居中、影响可见子项的隐藏占位、不同高度的行内对齐、特殊文字拆行及弹性伸缩等仍按目标组件能力处理，无法表达时保留静态结果及源字段，并记录原因。显式 Scroll 布局设置优先。[居中映射](../ini_to_prefab/hd_layout_arrangement.py) · [Flex 映射](../ini_to_prefab/flex_layout.py)
 
-当前静态预览将由新版 Layout 控制的直属子项标记为需要 DX 引擎核对。可用 `MessageBox_SkipAnimation` 的按钮组验收 `spacingModeX=1`，再用普通 `MessageBox` 核对换行后每行独立均分。游戏内的动态显隐及换行应使用消费该字段的客户端验证。
+转换报告按目标工程配置和捆绑预览器的已验证能力核对 DX 居中、均分和单元格边距。暂存包使用目标工程的 HD 配置进行预览。`layoutRefresh.dxLayouts` 记录刷新后的容器尺寸，以及可见直属子项相对容器左上角的位置和尺寸。相邻子项在水平方向有交集时，`gapFromPreviousBottom` 为后一项顶边减前一项底边。默认预览配置或缺少对应能力的版本仍在 `skipped` 列出原因。游戏内的动态显隐及换行需要单独实机验证。
+
+CLI 保存的转换计划包含工具哈希，升级预览器后需要重新生成计划。GUI 一键转换会自动生成新计划。
 
 ### 3.10 Flex 子项的四边外边距
 
@@ -132,6 +134,8 @@ DX r6951 的 `cc.LayoutCellMargin` 可设置 Layout 直属子节点的四边外�
 `visualBindings.<容器>.layoutCellMargin` 记录四边源值、目标值与首次重排的最大偏移。旧端负外边距表示自动边距。DX 的任一可见子项有有效外边距时，会关闭整个 Layout 的 SPACE_AROUND。自动边距、外边距与 SPACE_AROUND 组合、带边距的单行列表、独立位置约束或边距快照无法吻合时保留静态布局。`container_mapping_requires_decision` 按需记录 `childMargins` 和 `childSizing`。旧 DX 和 VK 沿用原有回退。动态模板独立导出时，根节点的边距缺少父 Layout，报告保留该源值。DX 对嵌套 Prefab 的实例覆盖仍取模板边距。
 
 `node tests/verify_layout_cell_margin.js` 使用目标 DX 的实际 Layout 和 Widget 模块验证四边、换行、显隐和尺寸变化。`python -m pytest -q tests/test_dx_integration.py -k cell_margin` 验证两类容器的一键转换和 FlatBuffers 往返。 [Flex 映射](../ini_to_prefab/flex_layout.py) · [导出回归](../tests/test_dx_integration.py)
+
+`python -m pytest -q tests/test_dx_integration.py -k prop_rows` 从 INI 生成道具行、正文行、按钮区和背景。首次刷新后两行分别为 500 × 45 和 500 × 50，顶距与后续间距依次为 28、12、18，外层高 181，背景高 201。
 
 ### 3.11 Widget 全屏挂靠与尺寸跟随
 
