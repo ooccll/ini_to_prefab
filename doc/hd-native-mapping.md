@@ -83,7 +83,7 @@ DX r6191 的五态字体字段写在 `cc.Toggle`，仅支持旧字段的 DX 写�
 
 对于 `AutoSize=1` 的图片，旧客户端按实际图帧尺寸挂靠。若预览按 INI 声明宽高算出了锚点位置，转换器会核对位置来源、帧尺寸及声明宽高能否复现该位置，再用实际帧尺寸计算初始坐标。报告中的 `frameAnchorOffset` 记录相对源预览的位移，向右、向下为正。例如 `MessageBox.ini` 的上下装饰都挂靠同级 `Image_Bg`。上装饰相对背景上边居中右移 80，下装饰相对背景下边居中。Creator 中这类位置 Widget 使用 `ALWAYS`，背景在两次窗口缩放之间移动或改变尺寸时，装饰也会更新。
 
-若脚本可调整根窗口，预览可能把根标为 `runtime-unknown`。当同一快照给出了根的设计矩形、子节点的最终矩形，且定位来源和坐标均符合声明时，转换器也能绑定实际的 Prefab 根。例如 `MessageBox/Wnd_All/Btn_Close` 相对 `MessageBox` 保留右边距 3、上边距 7。
+转换时，普通控件的位置和尺寸取自静态 INI 布局。比如 `LoginPassword/WndKeyboard` 的父节点是 `LoginPassword`，其 `AnchorDst=../WndPassword` 会把位置 Widget 的目标设为同级的 `WndPassword`。`TOPCENTER,BOTTOMCENTER,0,-40` 使键盘与密码框水平中心对齐，键盘顶边在密码框底边上方 40 像素。密码框移动时键盘保持这两个关系。`AnchorDst=root` 也按同一规则处理，例如 `MessageBox/Wnd_All/Btn_Close` 相对 `MessageBox` 保留右边距 3、上边距 7。
 
 `positioning.nodes` 中的 `widget_cross_node` 表示已经写入动态关系。未唯一导出、存在环、由其它布局控制、几何不一致或缺少足够证据的关系，在 `hd_cross_widget_static` 中附有源字段和原因。真实验收可用 `MacroSettingPanel.ini` 的 `Image_Bg_770x510_Ornament`，改变兄弟背景的尺寸后，装饰图应保持右下对齐。
 

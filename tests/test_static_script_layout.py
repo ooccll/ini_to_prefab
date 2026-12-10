@@ -10,6 +10,35 @@ from ini_to_prefab.toolkit import tool
 from ini_to_prefab.widget_export import subtree_audit
 
 
+def write_sections(ini, sections):
+    commands = '\n'.join(f'set {name} {key} {value}' for name, cfg in sections.items()
+                         for key, value in cfg.items())
+    subprocess.run([tool('ini_tool'), 'batch', ini, '-', '--input-encoding', 'utf8'],
+                   input=commands.encode(), capture_output=True, check=True)
+
+
+def test_keyboard_keeps_its_sibling_target_when_shared_script_repositions_other_nodes(tmp_path):
+    ini = tmp_path / 'ui/Config/Default/Login.ini'
+    ini.parent.mkdir(parents=True)
+    shared = 'UI/Config/Default/Shared.lua'
+    write_sections(ini, {
+        'Login': {'._WndType': 'WndFrame', 'Width': '1280', 'Height': '1024', 'ScriptFile': shared},
+        'Password': {'._WndType': 'WndWindow', '._Parent': 'Login', 'Width': '567', 'Height': '210',
+                     'AnchorDst': 'client', 'AnchorArgs': 'CENTER,CENTER,0,0'},
+        'Keyboard': {'._WndType': 'WndWindow', '._Parent': 'Login', 'Width': '379', 'Height': '133',
+                     'Left': '586', 'Top': '571', 'AnchorDst': '../Password',
+                     'AnchorArgs': 'TOPCENTER,BOTTOMCENTER,0,-40', 'ScriptFile': shared},
+    })
+    (ini.parent / 'Shared.lua').write_text('other:FormatAllItemPos()', encoding='ascii')
+    caps = {'crossWidgets': True, 'widgetFullscreenPosition': True}
+    options = ConversionOptions(ini, tmp_path / 'output', tmp_path, visual_assets={
+        'hdCapabilities': caps, 'fonts': {}, 'inputs': [], 'unknowns': []})
+    result = create_migration_plan(options, audit_ini(ini))
+    keyboard = next(row for row in result['positioning']['nodes'] if row['node'] == 'Keyboard')
+    assert (keyboard['mode'], keyboard['target'], keyboard['alignMode']) == ('widget_cross_node', 'Password', 2)
+    assert all(fact['status'] == 'final' for fact in result['layoutContract']['nodes'].values())
+
+
 def test_declared_script_with_different_filename_supplies_node_and_module_evidence(tmp_path):
     default = tmp_path / 'ui/Config/Default'
     default.mkdir(parents=True)
@@ -39,10 +68,7 @@ def test_script_measurement_and_old_audits_preserve_static_layout(tmp_path, use_
         'Message': {'._WndType': 'Handle', '._Parent': 'Body', 'HandleType': '3', 'HAlign': '1',
                     'ExportToLua': 'hMessage'},
     }
-    commands = '\n'.join(f'set {name} {key} {value}' for name, cfg in sections.items()
-                         for key, value in dict(cfg, Width='100', Height='40').items())
-    subprocess.run([tool('ini_tool'), 'batch', ini, '-', '--input-encoding', 'utf8'],
-                   input=commands.encode(), capture_output=True, check=True)
+    write_sections(ini, {name: dict(cfg, Width='100', Height='40') for name, cfg in sections.items()})
     caps = dict.fromkeys(('layoutAutoLength', 'layoutArrangement', 'widgetSizeAnchor'), True)
     options = ConversionOptions(ini, tmp_path / 'output', client, visual_assets={
         'hdCapabilities': caps, 'fonts': {}, 'inputs': [], 'unknowns': []})
