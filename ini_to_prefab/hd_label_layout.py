@@ -25,10 +25,12 @@ def source_show_all(cfg):
 
 
 def source_vertical(builder, cfg, metadata):
+    # The source renderer resolves the current button state's font before reporting direction.
+    if isinstance(metadata.get('vertical'), bool):
+        return metadata['vertical']
     scheme = builder.font_schemes.get(_int(cfg.get('FontScheme')), {})
     font = builder.font_defs.get(_int(scheme.get('FontID')), {})
-    return bool(metadata.get('vertical') or _literal_text_flag(cfg.get('Vertical')) or
-                _literal_text_flag(font.get('Vertical')))
+    return _literal_text_flag(cfg.get('Vertical')) or _literal_text_flag(font.get('Vertical'))
 
 
 def dx_label_font(builder, label):

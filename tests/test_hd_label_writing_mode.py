@@ -82,6 +82,25 @@ def test_font_definition_can_request_vertical_writing():
     assert label['_verticalCharacterSpacing'] == 3
 
 
+@pytest.mark.parametrize(('text_scheme', 'button_scheme', 'vertical'), [('42', '162', False), ('162', '42', True)])
+def test_button_caption_uses_effective_writing_direction(text_scheme, button_scheme, vertical):
+    sections = {
+        'Button': {'._WndType': 'WndButton', '._Parent': 'Root', 'NormalFont': button_scheme},
+        'Handle': {'._WndType': 'Handle', '._Parent': 'Button'},
+        'Caption': text_section(**{'._Parent': 'Handle', '$Text': '片头动画'}, FontScheme=text_scheme,
+                                Height='32', ShowAll='1', MultiLine='0'),
+    }
+    text = dict(resolved='片头动画', fontSize=15, color=[255]*4, fontScheme=button_scheme, vertical=vertical)
+    _, objects, _ = build(sections, font_uuid=FONT_UUID, visual_assets={'hdCapabilities': CAPABILITIES},
+                          font_schemes={42: {'FontID': '6'}, 162: {'FontID': '1'}},
+                          font_defs={6: {'Vertical': '1'}, 1: {'Vertical': '0'}},
+                          visual_facts={'nodes': {'Caption': {'text': text}}})
+
+    label = labels_in(objects)['Caption']
+    assert label.get('_writingMode', 0) == int(vertical)
+    assert label['_enableWrapText'] is False
+
+
 def test_vertical_auto_size_uses_natural_dimensions_when_source_starts_at_zero():
     _, objects, _ = build({'Caption': text_section(Vertical='1', AutoSize='1', MultiLine='1', ShowAll='0',
                                                    Width='0', Height='0', **{'$Text': MULTILINE_TEXT})},
