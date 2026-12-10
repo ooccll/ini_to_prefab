@@ -2,6 +2,7 @@
 
 import math
 from collections import Counter
+from copy import copy, deepcopy
 
 from .button_image_layout import has_custom_button_image
 from .core import _bool
@@ -174,11 +175,11 @@ def _apply_inset_layout(builder, candidate):
             'targetHeight': height}
 
 
-def _candidate(builder, owner, track, axis, arrow_keys):
+def _candidate(builder, owner, track, axis, arrow_keys, *, owner_id=None):
     owner_cfg = builder.sections[owner]
     if owner_cfg.get('._WndType') != 'WndScroll':
         raise ValueError('Declared track owner is not a source WndScroll')
-    oid = builder.node_ids[owner]
+    oid = builder.node_ids[owner] if owner_id is None else owner_id
     scroll_ids = _component_ids(builder, oid, 'cc.ScrollView')
     if len(scroll_ids) != 1:
         raise ValueError('Track owner requires one cc.ScrollView')
@@ -224,7 +225,7 @@ def _candidate(builder, owner, track, axis, arrow_keys):
         raise ValueError('The thumb and two source direction buttons need distinct controls')
     area = 'height' if axis == 'vertical' else 'width'
     no_overflow = builder.objects[content_id]['_contentSize'][area] <= builder.objects[oid]['_contentSize'][area]
-    return {'scroll': owner, 'track': track, 'axis': axis, 'arrowKeys': arrow_keys,
+    return {'scroll': owner, 'ownerId': oid, 'track': track, 'axis': axis, 'arrowKeys': arrow_keys,
             'trackId': bid, 'scrollId': sid, 'thumb': thumb,
             'handle': hid, 'handlePath': handle_path, 'arrows': arrows,
             'engine': attrs, 'limitations': list(limitations), 'noOverflow': no_overflow,
@@ -249,7 +250,7 @@ def _activate_when_content_grows(builder, candidate, arrows):
 
 
 def _place_on_track(builder, candidate, arrow):
-    owner = builder.node_ids[candidate['scroll']]
+    owner = candidate['ownerId']
     track = candidate['trackId']
     arrow_node_id = builder.node_ids[arrow]
     if _within(builder, arrow_node_id, track):
@@ -327,7 +328,7 @@ def _bind(builder, candidate, arrow_uses):
     references = {'handleButton': candidate['handlePath']}
     bound_arrows = []
     moved = set()
-    owner_id = builder.node_ids[owner]
+    owner_id = candidate['ownerId']
     owner_children = _children(builder, owner_id)
     component = {'__type__': 'cc.Scrollbar', '_name': '', '_objFlags': 0,
                  '_enabled': True, '_id': '', 'node': {'__id__': bid},
@@ -379,6 +380,14 @@ def _bind(builder, candidate, arrow_uses):
                'interactionMapped': True, 'references': references,
                'sourceArrows': dict(zip(candidate['arrowKeys'], candidate['arrows'])),
                **candidate['engine'], 'limitations': limitations}
+    if structure := candidate.get('structure'):
+        binding['handleViewport'] = {k: v for k, v in structure.items() if k not in ('ownerId', 'limitations')}
+        binding['handleViewport']['targetPaths'] = dict(structure['targetPaths'])
+        for arrow in bound_arrows:
+            binding['handleViewport']['targetPaths'][arrow] = (
+                structure['viewPath'] + '/' + track + '/' + references[
+                    'decrementButton' if arrow == candidate['arrows'][0] else 'incrementButton'])
+        limitations.extend(structure['limitations'])
     declared_thumb = builder.sections[track].get('SlideBtn')
     if declared_thumb and declared_thumb != candidate['thumb']:
         binding['sourceSlideBtn'] = declared_thumb
@@ -408,22 +417,52 @@ def _bind(builder, candidate, arrow_uses):
 
 
 def bind_hd_scrollbars(builder):
+    from .hd_scroll_structure import normalize_handle_view
+
     declarations = [(owner, cfg[field], axis, (decrement, increment))
                     for owner, cfg in builder.sections.items()
                     for field, axis, decrement, increment in AXES if cfg.get(field)]
     track_uses = Counter(track for _, track, _, _ in declarations)
     candidates = []
     arrow_uses = Counter()
-    for owner, track, axis, keys in declarations:
+    for owner in dict.fromkeys(row[0] for row in declarations):
+        group = [row for row in declarations if row[0] == owner]
+        # Stage structural changes on a private graph. If any axis cannot bind,
+        # keep every source node and component intact, including other scrolls.
+        trial = copy(builder)
+        trial.objects = deepcopy(builder.objects)
         try:
-            if track_uses[track] != 1:
+            if any(track_uses[track] != 1 for _, track, _, _ in group):
                 raise ValueError('Source track is declared by multiple owners or axes')
-            candidate = _candidate(builder, owner, track, axis, keys)
+            structure = normalize_handle_view(trial, owner)
+            if structure is None:
+                # Existing direct content does not require a structural transaction.
+                # Keep its independent-axis behavior if the other track is invalid.
+                for _, track, axis, keys in group:
+                    try:
+                        candidate = _candidate(builder, owner, track, axis, keys)
+                    except ValueError as exc:
+                        builder.report['warnings'].append({'code': 'native_scrollbar_unmapped', 'node': track,
+                                                          'scroll': owner, 'direction': axis, 'reason': str(exc)})
+                    else:
+                        candidates.append(candidate)
+                        arrow_uses.update(candidate['arrows'])
+                continue
+            staged = [_candidate(trial, owner, track, axis, keys,
+                                 owner_id=structure['ownerId'])
+                      for _, track, axis, keys in group]
         except ValueError as exc:
-            builder.report['warnings'].append({'code': 'native_scrollbar_unmapped', 'node': track,
-                                              'scroll': owner, 'direction': axis, 'reason': str(exc)})
+            for _, track, axis, _ in group:
+                builder.report['warnings'].append({'code': 'native_scrollbar_unmapped', 'node': track,
+                                                  'scroll': owner, 'direction': axis, 'reason': str(exc)})
         else:
-            candidates.append(candidate)
-            arrow_uses.update(candidate['arrows'])
+            builder.objects[:] = trial.objects
+            if structure:
+                builder.report['warnings'][:] = [w for w in builder.report['warnings']
+                    if not (w.get('code') == 'scroll_nested_viewport_review' and w.get('node') == owner)]
+            for candidate in staged:
+                candidate['structure'] = structure
+                candidates.append(candidate)
+                arrow_uses.update(candidate['arrows'])
     for candidate in candidates:
         _bind(builder, candidate, arrow_uses)

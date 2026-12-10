@@ -101,6 +101,22 @@ DX r6191 的五态字体字段写在 `cc.Toggle`，仅支持旧字段的 DX 写�
 
 ## 交互滚动条
 
+嵌套或带位置偏移的 `ScrollHandle` 使用独立生成的 `ScrollView` 子节点。原 `WndScroll` 保留为固定宿主，背景仍按原层级导出；绑定的 Handle 和轨道移入新视图。Handle 的初始子项世界坐标保持不变，固定 Layout 的四边留白保留原内容区的可用宽高。已有 LuaBind 中类型为 ScrollView 的变量跟随组件迁移，普通 Node 变量仍引用原宿主。整个过程只使用已有 Node、ScrollView、Scrollbar、Layout、Widget、Mask 等组件。
+
+报告 `visualBindings.<轨道>.nativeScrollbar.handleViewport` 记录新视图路径、源/目标路径、原内容尺寸和四边留白。业务脚本应按这些路径访问内容，并在动态插入条目后更新内容高度。HD 原生端按外视口矩形裁剪，旧 Handle 的独立裁剪边距及渐隐无法等价映射，仍记录限制。禁用、锁定显隐的同级方向按钮留在原宿主，不强行启用。结构转换先在临时对象图中检查所有轴，失败时保留原图与明确原因。
+
+2026-12-10 复查了 670 份不同输入的最新历史转换报告，并对出现滚动条未绑定告警的 8 个源界面进行了当前代码的读取与生成检查：
+
+| 界面 | 本次检查结果 |
+| --- | --- |
+| `LoginServerList.ini` | 修复区服、服务器的嵌套 Handle，以及 EULA 的偏移 Handle；实际一键转换的三处轨道均绑定，保留 LuaBind 与动态 Widget。 |
+| `PopupMenuPanel` 四个变体 | 条目列表的中间 Handle 有自动尺寸/组件约束；颜色列表还有轨道或滑块锁定显隐。维持静态结果及具体告警，不跨过这些约束重挂。 |
+| `LoginRoleList.ini` | 当前源配置可解析唯一滑块，旧报告中的滑块缺失告警未复现。 |
+| `CharacterPanel.ini` | 当前 HD 能力支持固定长度滑块，旧报告中的能力不足告警未复现。 |
+| `ActivityList.ini` | 5 条轨道可绑定；ModeC 内容视口超出外层边界，GiftModList 轨道或滑块锁定显隐，保留告警。 |
+
+上述其他界面检查使用源配置与当前 PrefabBuilder，不代表业务 Lua 执行或客户端实测，也没有覆盖发布这些界面。登录界面另执行正式转换、Prefab 引用及 LuaBind 类型验证；回归测试包括布局刷新和安装工程的 HD 导出器/FlatBuffers 往返。
+
 布局报告的裁剪链同时包含源遮罩和滚动内容关系。`WndScroll` 的 `ScrollContainer` 绑定保留给 `cc.ScrollView`，源内容容器启用 `DrawStyle` 遮罩时只在该容器生成矩形 `cc.Mask`，使轨道和方向按钮处于列表遮罩范围之外。
 
 HD 导出器要求轨道是 ScrollView 的直接子节点，滑块及绑定的方向按钮属于这条轨道。源 `AutoResizeSlideButton=0` 可使用固定长度滑块。纵向的上、下按钮和横向的左、右按钮分别绑定到 `decrementButton`、`incrementButton`。名字唯一、同属一个 ScrollView 且能保留定位和显隐的同级按钮会移入轨道。报告 `visualBindings.<轨道>.nativeScrollbar.reparentedArrows` 记录父节点变化，`references` 记录轨道内路径，供重写 Lua 时查阅。

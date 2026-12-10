@@ -61,6 +61,7 @@ def _remap_bindings(old, graph):
     result = LuaBindings()
     old_nodes, match = match_prefab_nodes(old, graph, allow_name_fallback=True)
     values, uuids = {}, set()
+    component_types = {(c['node'], c['type']) for c in graph['components']}
 
     def node_key(index):
         if index not in old_nodes:
@@ -87,7 +88,18 @@ def _remap_bindings(old, graph):
         if obj['__type__'] == 'cc.LuaVariable' and obj.get('_node'):
             kind = obj.get('type', 0)
             if type(kind) is int and 0 < kind < len(VARIABLE_TYPES):
-                result.typed_nodes.append((record['attrs']['_node']['$ref'], VARIABLE_TYPES[kind], obj['name']))
+                typed_key = record['attrs']['_node']['$ref']
+                required = VARIABLE_TYPES[kind]
+                # Handle viewport normalization keeps the source node as a fixed
+                # host and moves its ScrollView into this identified child.
+                # Only typed ScrollView references follow that component; Node
+                # references and LuaBind ownership still point at the source host.
+                if required == 'cc.ScrollView' and typed_key.startswith('n/source/') and (typed_key, required) not in component_types:
+                    target = 'n/internal/' + typed_key.removeprefix('n/source/') + '/handle-scroll-view'
+                    if (target, required) in component_types:
+                        record['attrs']['_node'] = {'$ref': target}
+                        typed_key = target
+                result.typed_nodes.append((typed_key, required, obj['name']))
         return key
 
     def remap(value):
