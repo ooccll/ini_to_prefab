@@ -55,6 +55,7 @@ def exercise(self):
     assert '转换失败' in text
     assert 'missing.ini' in text
     assert 'ImportError' not in text
+    assert text.strip().splitlines()[-1] == self.generation_time.get() + '  转换状态：失败'
     assert str(self.run_button.cget('state')) == 'normal'
     self.destroy()
     print('GUI_STARTUP_OK')
@@ -145,6 +146,7 @@ try:
     assert expected in text, text
     assert '未解析入口：1 个' in text, text
     assert '未采用 AI 建议：1 个' in text, text
+    assert text.strip().splitlines()[-1] == app.generation_time.get() + '  转换状态：成功'
     assert app.prefab_dir == prefab.parent
     assert app.result_dir == report.parent
     nested.parent.mkdir(parents=True)

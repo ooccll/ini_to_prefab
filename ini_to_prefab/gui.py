@@ -232,7 +232,8 @@ class App(tk.Tk):
                             self.log.insert('end', '转换失败：' + payload.report.get('error', '') + '\n现场：' + payload.report.get('workDirectory', '') + '\n')
                     if duration_text:
                         self.generation_time.set(duration_text)
-                        self.log.insert('end', duration_text + '\n')
+                        status = '成功' if kind == 'result' and payload.ok else '失败'
+                        self.log.insert('end', f'{duration_text}  转换状态：{status}\n')
                 self.log.see('end')
         except queue.Empty:
             pass
