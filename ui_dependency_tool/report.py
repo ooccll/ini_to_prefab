@@ -9,7 +9,7 @@ import shutil
 import tempfile
 
 from .incremental import file_index, input_hashes, interface_scripts, merge_scans, path_key, relation_paths, snapshot_entries, snapshot_record
-from .scanner import summary
+from .scanner import scan, summary
 from .source import Sources, digest
 
 
@@ -79,7 +79,7 @@ def write_json(path: Path, value):
 
 
 def load_report(path):
-    report = json.loads(Path(path).read_text(encoding="utf-8"))
+    report = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     if (not isinstance(report, dict) or report.get("schema_version") != 1
             or not isinstance(report.get("records"), list) or not isinstance(report.get("summary"), dict)
             or any(not isinstance(report.get(key), str) for key in ("scan_id", "ui_root", "default_root"))):
@@ -145,10 +145,164 @@ def save_report(report, directory, *, if_missing=False, reuse_ai=False, incremen
             report.update(_merge_saved_reviews(report, load_report(previous)))
         elif reuse_ai:
             _reuse_ai_reviews(report, previous)
-        with tempfile.TemporaryDirectory(prefix=".report-", dir=directory) as staging:
-            staged = Path(staging)
-            _write_report_files(report, staged)
-            _publish_report_files(staged, directory)
+        _save_report_files(report, directory)
+
+
+def _save_report_files(report, directory):
+    with tempfile.TemporaryDirectory(prefix=".report-", dir=directory) as staging:
+        staged = Path(staging)
+        _write_report_files(report, staged)
+        _publish_report_files(staged, directory)
+
+
+def _scan_conversion_scope(ini, manifest, stale_source, progress):
+    from .manifest import build_manifest
+
+    client = Path(manifest["ui_root"]).parent
+    current = scan(ini, progress)[0]
+    index = file_index(current)
+    old = {path_key(owner): entry for owner, entry in manifest["interfaces"].items()}
+    fresh = {}
+
+    def index_interfaces(report):
+        # Use incremental manifest semantics so nested references retain their own hosts.
+        interfaces = build_manifest(merge_scans(None, report))["interfaces"]
+        for owner, entry in interfaces.items():
+            fresh.setdefault(path_key(owner), []).append(entry)
+
+    index_interfaces(current)
+    main = path_key(current["selected_ini"])
+    pending = [(main, None)]
+    visited = set()
+    scanned = {main}
+    dependencies = []
+    while pending:
+        owner, node = pending.pop()
+        if (owner, node) in visited:
+            continue
+        visited.add((owner, node))
+        old_entry = old.get(owner, {})
+        inputs = old_entry.get("inputs", {})
+        if owner not in scanned and any(
+            index.get(path_key(path), {}).get("sha256") != expected for path, expected in inputs.items()
+        ):
+            indexed = index.get(owner)
+            source = (client / indexed["path"]).resolve() if indexed else None
+            if source and source.is_file() and source.is_relative_to(Path(current["default_root"])):
+                dependency = scan(source, progress)[0]
+                dependencies.append(dependency)
+                index_interfaces(dependency)
+                scanned.add(owner)
+
+        # Follow both versions to refresh still relevant cached template entries and
+        # to discover dependencies introduced by the current source files.
+        for entry in (old_entry, *fresh.get(owner, [])):
+            for template in (*entry.get("templates", []), *entry.get("ai_templates", [])):
+                if node is None or any(
+                    origin.get("host_node") == node or node in origin.get("host_path", "").split("/")
+                    for origin in template["origins"]
+                ):
+                    pending.append((path_key(template["ini"]), template["node"]))
+
+    if stale_source is not None and stale_source.is_file() and any(
+        warning["code"] == "source_read_failed" and (client / warning["path"]).resolve() == stale_source
+        for report in [current, *dependencies] for warning in report["warnings"]
+    ):
+        raise ValueError(f"重新扫描时无法读取源文件：{stale_source}")
+    return [*dependencies, current], scanned, index
+
+
+def _merge_refreshed_manifest(manifest, refreshed, scanned, index):
+    # A manifest copied on its own has no raw scan records to merge. Retain
+    # unaffected interfaces and retain suggestions when all their old inputs match.
+    interfaces = manifest["interfaces"]
+    keys = {path_key(owner): owner for owner in interfaces}
+    for owner, entry in refreshed["interfaces"].items():
+        key = path_key(owner)
+        previous = interfaces.get(keys.get(key))
+        if previous is not None and key not in scanned:
+            continue
+        if previous is not None and all(
+            index.get(path_key(path), {}).get("sha256") == expected for path, expected in previous["inputs"].items()
+        ):
+            known = set(entry["pending"])
+            for template in previous.get("ai_templates", []):
+                origins = [origin for origin in template["origins"] if origin["record_id"] in known]
+                if origins:
+                    entry["ai_templates"].append(dict(template, origins=origins))
+            if entry["ai_templates"]:
+                entry["inputs"].update(previous["inputs"])
+        if key in keys and keys[key] != owner:
+            del interfaces[keys[key]]
+        interfaces[owner] = entry
+    manifest["scan_id"] = digest((manifest["scan_id"] + refreshed["scan_id"]).encode("utf-8"))
+
+
+def _same_scan(left, right):
+    return (isinstance(right, dict) and left["scan_id"] == right.get("scan_id")
+            and isinstance(right.get("ui_root"), str)
+            and Path(left["ui_root"]).resolve() == Path(right["ui_root"]).resolve())
+
+
+def refresh_conversion_report(path: Path, ini: Path, *, stale_source: Path | None = None, progress=None) -> None:
+    """Rescan the selected interface and refresh the dependency result used by conversion."""
+    from .manifest import build_manifest
+
+    path, ini = Path(path).resolve(), Path(ini).resolve()
+    stale_source = Path(stale_source).resolve() if stale_source is not None else None
+    source = Sources(ini)
+    if source.selected_ini is None:
+        raise ValueError(f"重新扫描需要有效的界面 INI：{ini}")
+    if path.is_relative_to(source.ui):
+        raise ValueError("动态模板检测结果不能更新到客户端 ui 源目录。")
+
+    with _report_write_lock(path.parent):
+        selected = json.loads(path.read_text(encoding="utf-8-sig"))
+        if (not isinstance(selected, dict) or selected.get("schema_version") != 1
+                or not isinstance(selected.get("ui_root"), str) or Path(selected["ui_root"]).resolve() != source.ui):
+            raise ValueError("动态模板检测结果不适用于当前客户端。")
+        if selected.get("kind") == "ini-widget-manifest":
+            manifest = selected
+            try:
+                raw = load_report(path.with_name("scan.json"))
+            except (FileNotFoundError, ValueError):
+                raw = None
+            if not _same_scan(manifest, raw):
+                raw = None
+            has_paired_scan = raw is not None
+            publish_pair = has_paired_scan and path.name == "conversion-manifest.json"
+        else:
+            raw = selected
+            has_paired_scan = False
+            publish_pair = path.name == "scan.json"
+            if publish_pair:
+                try:
+                    sibling = json.loads(path.with_name("conversion-manifest.json").read_text(encoding="utf-8-sig"))
+                except FileNotFoundError:
+                    pass
+                except ValueError:
+                    publish_pair = False
+                else:
+                    publish_pair = _same_scan(raw, sibling)
+                    del sibling
+            manifest = build_manifest(raw)
+
+        reports, scanned, index = _scan_conversion_scope(ini, manifest, stale_source, progress or (lambda _: None))
+        for report in reports:
+            raw = merge_scans(raw, report)
+
+        if publish_pair:
+            _save_report_files(raw, path.parent)
+        elif selected is manifest:
+            refreshed = build_manifest(raw)
+            if not has_paired_scan:
+                _merge_refreshed_manifest(manifest, refreshed, scanned, index)
+            else:
+                manifest = refreshed
+            write_json(path, manifest)
+        else:
+            raw["summary"] = summary(raw)
+            write_json(path, raw)
 
 
 def _publish_report_files(staged, directory):

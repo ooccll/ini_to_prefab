@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -224,6 +225,66 @@ def test_widget_failure_does_not_publish_main(interface, tmp_path):
     result = automatic_convert(ini, prefab_root=assets / 'Prefab', atlas_output_root=assets / 'UIAtlas', dependency_report=manifest)
     assert not result.ok
     assert not (assets / 'Prefab/Screen/Screen.prefab').exists()
+
+
+@pytest.mark.parametrize('report_name', ['conversion-manifest.json', 'scan.json'])
+def test_final_conversion_refreshes_stale_referenced_ini(interface, tmp_path, report_name):
+    ini, client, manifest = interface
+    target = ini.parent / 'BaseClassWnd/SearchWnd.ini'
+    target.parent.mkdir()
+    target.write_text('''[SearchTemplate]
+._WndType=WndContainer
+._Parent=Normal
+Width=100
+Height=100
+[OldChild]
+._WndType=WndContainer
+._Parent=SearchTemplate
+Width=30
+Height=20
+''', encoding='gbk')
+    target_key = target.relative_to(client).as_posix()
+    with ini.open('a', encoding='gbk') as config:
+        config.write(f'''[Wnd_Search]
+._WndType=WndContainer
+._Parent=Screen
+RefPath={target_key}
+RefNode=SearchTemplate
+''')
+    unrelated = ini.with_name('Unrelated.ini')
+    unrelated.write_text('[Unrelated]\n._WndType=WndFrame\n._Parent=Normal\n', encoding='gbk')
+    report, _ = scan(ini.parent)
+    save_report(report, manifest.parent, incremental=True)
+    selected = manifest.with_name(report_name)
+    unrelated_key = unrelated.relative_to(client).as_posix()
+    original = json.loads(manifest.read_text(encoding='utf-8'))
+    source_key = ini.relative_to(client).as_posix()
+    original_hash = original['interfaces'][source_key]['inputs'][target_key]
+
+    target.write_text(target.read_text(encoding='gbk').replace('OldChild', 'UpdatedChild'), encoding='gbk')
+    current_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+    assert current_hash != original_hash
+
+    assets = tmp_path / 'project/assets'
+    options = dict(prefab_root=assets / 'Prefab', atlas_output_root=assets / 'UIAtlas', dependency_report=selected)
+    messages = []
+    result = automatic_convert(ini, progress=messages.append, **options)
+
+    assert result.ok, result.report
+    assert any('重新扫描' in message for message in messages)
+    assert result.prefab_path == assets / 'Prefab/Screen/Screen.prefab'
+    assert result.prefab_path.is_file()
+    widget, = [w for w in result.report['widgets'] if w['sourceNode'] == 'SearchTemplate']
+    assert call_json('prefab_tool', 'find', Path(widget['prefab']), '--name', '^UpdatedChild$')['matches']
+    refreshed = json.loads(manifest.read_text(encoding='utf-8'))
+    assert refreshed['interfaces'][source_key]['inputs'][target_key] == current_hash
+    assert refreshed['interfaces'][unrelated_key] == original['interfaces'][unrelated_key]
+    assert load_manifest(manifest.with_name('scan.json'), ini, client)['scanId'] == refreshed['scan_id']
+
+    messages.clear()
+    again = automatic_convert(ini, progress=messages.append, **options)
+    assert again.ok, again.report
+    assert not any('重新扫描' in message for message in messages)
 
 
 def test_widget_final_publication_is_grouped_and_preserves_meta(interface, tmp_path):

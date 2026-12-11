@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 import copy
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -12,9 +13,9 @@ import uuid
 from .audit import graph_facts
 from .core import ConversionOptions, create_migration_plan
 from .layout import restrict_layout_to_subtree
-from .planning import check_snapshot, execute_plan
+from .planning import InputChangedError, check_snapshot, execute_plan
 from .report_io import write_report
-from .toolkit import call_json, read_json, sha256
+from .toolkit import call_json, read_json
 
 
 def _legacy_origins(entry, restored):
@@ -75,9 +76,40 @@ def assign_widget_names(templates, ini, client, names, output_dir=None):
         used.add(name.casefold())
 
 
+def _read_json_snapshot(path: Path):
+    content = path.read_bytes()
+    return json.loads(content.decode('utf-8-sig')), hashlib.sha256(content).hexdigest()
+
+
+def load_current_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, assign_names=True, progress=None):
+    options = dict(include_ai=include_ai, assign_names=assign_names)
+    try:
+        return load_manifest(path, ini, client, **options)
+    except InputChangedError as exc:
+        source = exc.path
+        if not source.is_relative_to(client / 'ui') or source.suffix.lower() not in {'.ini', '.lua'}:
+            raise
+    if progress:
+        progress(f'动态模板检测结果已过期，正在重新扫描 {ini.name}（变更文件 {source.relative_to(client)}）')
+    from ui_dependency_tool.report import refresh_conversion_report
+    try:
+        refresh_conversion_report(path, ini, stale_source=source, progress=progress)
+    except ModuleNotFoundError as exc:
+        if exc.name not in {'tree_sitter', 'tree_sitter_lua'}:
+            raise
+        raise RuntimeError('自动重扫缺少 Lua 扫描依赖，请安装 ui_dependency_tool/requirements.txt。') from exc
+    try:
+        manifest = load_manifest(path, ini, client, **options)
+    except InputChangedError as exc:
+        raise ValueError(f'重新扫描后动态模板检测结果仍与源文件不一致：{exc.path}') from exc
+    if progress:
+        progress('动态模板检测结果已更新，继续转换')
+    return manifest
+
+
 def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, names=None, assign_names=True):
     path, ini, client = Path(path).resolve(), ini.resolve(), client.resolve()
-    data = read_json(path)
+    data, digest = _read_json_snapshot(path)
     if data.get('schema_version') == 1 and 'records' in data:
         from ui_dependency_tool.manifest import build_manifest
         data = build_manifest(data)
@@ -89,7 +121,7 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, name
     interface = next((v for k, v in data['interfaces'].items() if k.casefold() == key.casefold()), None)
     if interface is None:
         raise ValueError(f'检测结果没有该界面的模板清单，请先检测 {ini.name}')
-    inputs = [{'path': str(path), 'sha256': sha256(path)}]
+    inputs = [{'path': str(path), 'sha256': digest}]
     legacy_pending = {}
     restored = None
     checked = set()
@@ -104,8 +136,7 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, name
             scan = path.with_name('scan.json')
             if scan != path and scan.is_file():
                 try:
-                    digest = sha256(scan)
-                    raw = read_json(scan)
+                    raw, digest = _read_json_snapshot(scan)
                 except (OSError, UnicodeError, json.JSONDecodeError):
                     raw = {}
                 if (isinstance(raw, dict) and raw.get('scan_id') == data['scan_id'] and raw.get('ui_root') == data['ui_root']

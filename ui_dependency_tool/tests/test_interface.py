@@ -2,7 +2,7 @@ from pathlib import Path
 import json
 
 from ui_dependency_tool.scanner import scan
-from ui_dependency_tool.report import save_report, sources_for
+from ui_dependency_tool.report import refresh_conversion_report, save_report, sources_for
 import pytest
 
 
@@ -48,6 +48,56 @@ def test_single_ini_literal_dependencies_and_recursive_references(tmp_path):
     assert len(refs) == 2
     assert all(r['status'] == 'resolved' for r in refs)
     assert not any('Bad.ini' in r['source'] for r in refs)
+
+
+@pytest.mark.parametrize('selected_name', ['conversion-manifest.json', 'scan.json', 'copied-manifest.json',
+                                          'copied-scan.json', 'scan-with-unrelated-companion'])
+def test_refresh_conversion_report_updates_nested_inputs(tmp_path, selected_name):
+    from ui_dependency_tool.manifest import build_manifest
+
+    root = tmp_path / 'client/ui/Config/Default'
+    root.mkdir(parents=True)
+    main = root / 'Main.ini'
+    middle = root / 'Middle.ini'
+    leaves = [root / 'First.ini', root / 'Second.ini']
+    main.write_text('[Main]\n._WndType=WndFrame\nRefPath=Middle.ini\nRefNode=Content\n', encoding='utf-8')
+    middle.write_text('[Content]\n._WndType=WndWindow\n' + ''.join(
+        f'[{leaf.stem}]\n._Parent=Content\nRefPath={leaf.name}\nRefNode=Item\n' for leaf in leaves
+    ), encoding='utf-8')
+    for leaf in leaves:
+        leaf.write_text('[Item]\n._WndType=WndWindow\n', encoding='utf-8')
+    (root / 'Other.ini').write_text('[Other]\n._WndType=WndFrame\n', encoding='utf-8')
+    report, _ = scan(root)
+    output = tmp_path / 'out'
+    save_report(report, output, incremental=True)
+    selected = output / selected_name
+    read = lambda path: json.loads(path.read_text(encoding='utf-8'))
+    old_manifest = read(output / 'conversion-manifest.json')
+    if selected_name.startswith('copied-'):
+        selected = tmp_path / selected_name
+        original = output / ('scan.json' if selected_name.endswith('scan.json') else 'conversion-manifest.json')
+        selected.write_bytes(original.read_bytes())
+    elif selected_name == 'scan-with-unrelated-companion':
+        selected = output / 'scan.json'
+        old_manifest['scan_id'] = 'unrelated'
+        (output / 'conversion-manifest.json').write_text(json.dumps(old_manifest), encoding='utf-8')
+    selected.write_bytes(b'\xef\xbb\xbf' + selected.read_bytes())
+
+    for leaf in leaves:
+        leaf.write_text('[Item]\n._WndType=WndWindow\nWidth=33\n', encoding='utf-8')
+    refresh_conversion_report(selected, main, stale_source=leaves[0])
+    result = read(selected)
+    new_manifest = build_manifest(result) if 'records' in result else result
+    prefix = 'ui/Config/Default/'
+    assert new_manifest['interfaces'][prefix + 'Other.ini'] == old_manifest['interfaces'][prefix + 'Other.ini']
+    for leaf in leaves:
+        key = prefix + leaf.name
+        assert new_manifest['interfaces'][prefix + 'Middle.ini']['inputs'][key] != old_manifest['interfaces'][prefix + 'Middle.ini']['inputs'][key]
+        assert new_manifest['interfaces'][prefix + 'Middle.ini']['inputs'][key] == new_manifest['interfaces'][key]['inputs'][key]
+    if selected_name.startswith('copied-') or selected_name == 'scan-with-unrelated-companion':
+        assert read(output / 'conversion-manifest.json') == old_manifest
+    else:
+        assert read(output / 'scan.json')['scan_id'] == read(output / 'conversion-manifest.json')['scan_id'] == new_manifest['scan_id']
 
 
 def test_directory_manifest_can_export_known_templates_with_unknown_host(tmp_path):

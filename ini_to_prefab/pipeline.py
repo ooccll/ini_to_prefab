@@ -137,8 +137,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             manifest = dict(path=None, scanId=None, inputs=[], pending=[], templates=[], unresolvedLoads=[],
                             excludedAi=0, includeAi=False)
         if dependency_report and manifest is None:
-            from .widget_export import load_manifest
-            manifest = load_manifest(dependency_report, ini, client, include_ai=include_ai_widgets)
+            from .widget_export import load_current_manifest
+            manifest = load_current_manifest(dependency_report, ini, client, include_ai=include_ai_widgets, progress=progress)
         if manifest:
             from .widget_export import subtree_audit
             if manifest['templates']:
@@ -418,8 +418,9 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             if not ini.is_relative_to(client):
                 raise ValueError('INI is outside the selected client root')
         if dependency_report:
-            from .widget_export import load_manifest
-            manifest = load_manifest(dependency_report, ini, client, include_ai=include_ai_widgets, assign_names=False)
+            from .widget_export import load_current_manifest
+            manifest = load_current_manifest(dependency_report, ini, client, include_ai=include_ai_widgets,
+                                             assign_names=False, progress=progress)
             if manifest['templates']:
                 final_prefab = paths.grouped
                 report['output'] = str(final_prefab)

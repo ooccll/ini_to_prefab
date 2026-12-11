@@ -249,6 +249,12 @@ def validate_localization_tables(graph):
     return tables
 
 
+class InputChangedError(ValueError):
+    def __init__(self, path: Path):
+        self.path = path
+        super().__init__(f'input changed since plan/audit: {path}')
+
+
 def check_snapshot(snapshot: list[dict]) -> None:
     for record in snapshot:
         path = filesystem_path(Path(record['path']))
@@ -257,7 +263,7 @@ def check_snapshot(snapshot: list[dict]) -> None:
                 raise ValueError(f'input appeared since plan/audit: {path}')
             continue
         if not path.is_file() or sha256(path) != record['sha256']:
-            raise ValueError(f'input changed since plan/audit: {path}')
+            raise InputChangedError(Path(record['path']))
 
 
 def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
