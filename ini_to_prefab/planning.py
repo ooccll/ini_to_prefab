@@ -185,6 +185,10 @@ def logical_identity(namespace: str, source_ini: Path, client_root: Path) -> str
     return namespace+'/'+source_ini.resolve().relative_to(client_root.resolve()).as_posix().casefold()
 
 
+def node_file_id(identity, key):
+    return base64.b64encode(uuid.uuid5(uuid.NAMESPACE_URL, identity + '/' + key).bytes).decode().rstrip('=')
+
+
 def symbolic_plan(objects: list[dict], identity: str) -> dict:
     from urllib.parse import quote
     keys = {0: 'prefab'}
@@ -210,7 +214,7 @@ def symbolic_plan(objects: list[dict], identity: str) -> dict:
     for i, obj in enumerate(objects):
         typ = obj.get('__type__')
         if typ == 'cc.Node':
-            file_id = base64.b64encode(uuid.uuid5(uuid.NAMESPACE_URL, identity + '/' + keys[i]).bytes).decode().rstrip('=')
+            file_id = node_file_id(identity, keys[i])
             nodes.append({'key': keys[i], 'name': obj['_name'],
                 'parent': keys[obj['_parent']['__id__']] if obj['_parent'] else None, 'fileId': file_id,
                 'attrs': refs({k: v for k, v in obj.items() if k not in {'__type__', '_name', '_parent', '_children', '_components', '_prefab','_migrationOrigin'}})})

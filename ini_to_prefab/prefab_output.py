@@ -181,7 +181,7 @@ def _retire_legacy_record(publication, layout, ini, client):
 
 
 def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest, generate_meta, reports, *,
-                               keep_grouped=False):
+                               keep_grouped=False, shared=None):
     from .widget_export import assign_widget_names
 
     templates = manifest['templates'] if manifest else []
@@ -193,6 +193,8 @@ def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest
         raise ValueError(f'INI 同名输出目录已属于另一个源界面：{paths.recorded_main(record)}')
     previous = paths.recorded_main(record) if record else None
     target_digest = publication.watch(target)
+    if shared and target_digest and (owner := shared.owner_at(target)) and shared.owns(target, *owner):
+        raise ValueError(f'主预制与已发布的公共控件路径冲突：{target}')
     if target_digest and paths.competing_owner(target, ini, publication.journal_root, client, publication.watch):
         raise ValueError(f'预制输出位置已属于另一个源界面：{target}')
     if target_digest and not record:
@@ -225,7 +227,8 @@ def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest
                 if report.get('widgets'):
                     source_client = client or default_directory(ini).parents[2]
                     record = {'names': [(Path(row['sourceIni']).relative_to(source_client).as_posix().casefold(),
-                                         row['sourceNode'], Path(row['prefab']).stem) for row in report['widgets']]}
+                                         row['sourceNode'], Path(row['prefab']).stem) for row in report['widgets']
+                                        if not row.get('assetPath')]}
                     relocating_bundle = True
         if previous is not None and previous != target and (target_digest or target.with_suffix('.prefab.meta').exists()):
             raise ValueError(f'预制迁移目标已被占用：{target}')
@@ -250,11 +253,26 @@ def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest
         moved_prefab = previous
 
     names = {(source, node): name for source, node, name in record['names']} if record else {}
+    if shared:
+        old_dir = legacy.grouped.parent if relocating_bundle else grouped.parent
+        for asset, source, node in (record or {}).get('legacyShared', []):
+            old_path = (shared.assets / asset).resolve()
+            old_source = (client / source).resolve()
+            if old_path.is_relative_to(shared.prefabs.resolve()) and old_source.is_relative_to(shared.root):
+                shared.legacy[old_path] = (old_source, node)
+        for (source, node), name in names.items():
+            if (client / source).is_relative_to(shared.root) and Path(name).name == name:
+                shared.legacy[(old_dir / (name + '.prefab')).resolve()] = (client / source, node)
+        names = {key: name for key, name in names.items() if not (client / key[0]).is_relative_to(shared.root)}
     existing_names = set(names.values())
-    if templates:
-        assign_widget_names(templates, ini, client, names, grouped.parent)
-        for row in templates:
+    private = [row for row in templates if not row.get('shared')]
+    if private:
+        assign_widget_names(private, ini, client, names, grouped.parent,
+                            reserved=shared.reserved_names(ini) if shared else ())
+        for row in private:
             widget = grouped.parent / (row['prefab_name'] + '.prefab')
+            if shared and shared.owner_at(widget):
+                raise ValueError(f'私有模板与公共控件路径冲突：{widget}')
             publication.add_destination(widget)
             publication.watch(widget)
             if generate_meta:
@@ -265,9 +283,14 @@ def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest
     previous_widgets = {}
     if relocating_bundle:
         previous_widgets = _relocate_widgets(publication, existing_names, legacy.grouped.parent,
-                                             grouped.parent, {row['prefab_name'] for row in templates})
+                                             grouped.parent, {row['prefab_name'] for row in private})
     staged = publication.work / 'widget-bundle.json'
-    write_json(staged, {'source': str(ini), 'grouped': target == grouped,
-                        'names': [[*identity, name] for identity, name in sorted(names.items())]})
+    bundle = {'source': str(ini), 'grouped': target == grouped,
+              'names': [[*identity, name] for identity, name in sorted(names.items())]}
+    if shared and shared.legacy:
+        bundle['legacyShared'] = [[asset.relative_to(shared.assets.resolve()).as_posix(),
+                                   source.relative_to(client).as_posix(), node]
+                                  for asset, (source, node) in sorted(shared.legacy.items())]
+    write_json(staged, bundle)
     publication.add(staged, state)
     return moved_prefab, moved_meta, previous_widgets

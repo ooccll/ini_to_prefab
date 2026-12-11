@@ -21,7 +21,7 @@
 
 ## 与 INI 转 Prefab 配合
 
-扫描结果自动增加 `conversion-manifest.json`。在转换界面的「动态模板检测结果（可选）」中选择这份清单或完整的 `scan.json`。一键转换先在 Prefab 输出根目录下还原源 INI 相对 `ui/Config/Default` 的目录。清单中有可导出的 Widget 时，主预制和清单指定的 Widget 一起放在其下的 INI 同名子目录。首次转换且清单无模板时，主预制直接放在映射后的目录。
+扫描结果自动增加 `conversion-manifest.json`。在转换界面的「动态模板检测结果（可选）」中选择这份清单或完整的 `scan.json`。一键转换先在 Prefab 输出根目录下还原源 INI 相对 `ui/Config/Default` 的目录。有可导出的模板时，主预制和私有 Widget 放在其下的 INI 同名子目录。首次转换且没有模板时，主预制直接放在映射后的目录。
 
 ```text
 <Prefab 输出根目录>/ActionBarBind/
@@ -32,6 +32,19 @@
 ```
 
 每个 Widget 只导出目标分节及其后代，根节点名称与文件名相同，不附加 Panel 外壳。主预制继续使用现有转换规则。模板根的位置由实例控制；后代相对布局、组件和图片字体映射沿用原转换链路。只使用目标已有组件，不增加适配脚本或额外游戏运行时库。
+
+### BaseClassWnd 公共控件
+
+GUI 一键转换和 CLI `auto` 把 `Default/BaseClassWnd` 下的模板按来源 INI 和分节分别发布。例如，`ArenaAssistant_PromptEditor` 和 `ArenaAssistant_PromptList` 的 `Wnd_Search` 都引用 `SearchWnd.ini#Wnd_Search_Logs_J`。默认输出为 `Prefab/BaseClassWnd/SearchWnd/WidgetWnd_Search_Logs_J.prefab`，选择自定义 Prefab 输出根时，`BaseClassWnd` 随输出根移动。同一文件的 `Wnd_Search_Logs` 对应独立的 Widget。
+
+- 明写的 `RefPath/RefNode` 首次转换即可识别，包括已到达的模板子树内的公共引用。Lua 加载沿用所选依赖清单。DX 宿主使用已有的「预制路径」和受支持的「INI 来源」。
+- 转换宿主时创建缺少的公共控件。公共控件已存在时校验来源、结构和资源引用，直接复用现有文件、UUID 和人工编辑。选择「生成meta」且已有公共控件缺少 META 时，只补 META。
+- 需要同步公共 INI 的修改时，**在一键转换中选中公共 INI 本身**，使用相同的 Prefab 输出根。工具原位更新这个 INI 已发布的分节，沿用已有 META 和 LuaBind 合并规则。转换宿主时若检测到公共 INI 相对上次发布有改动，会在报告里记录 `shared_widget_source_changed`。首次在另一台机器复用且缺少本地快照时记录 `shared_widget_snapshot_unknown`。
+- 已有发布记录能确认来源的宿主私有路径会改指公共目录，旧副本保留。人工路径和来源不明的旧标注保留并报告。公共目标已被其他来源占用时，整批发布停止。
+- 在 `widgets.json` 中查看公共控件的 `assetPath` 和 `action`。三种结果分别为首次创建 `created`、直接复用 `reused`、从公共 INI 更新 `refreshed`。
+- 公共控件内部若加载某个宿主的私有 Widget，宿主报告以 `shared_widget_host_specific_load` 记录目标路径与调用位置。公共资产仅写入可跨宿主使用的路径。
+
+### 私有 Widget 与宿主标注
 
 以「源 INI + 模板分节」去重，多个调用和实例名共用同一个 Widget。发布时根据分节确定文件名，目标目录已有同名预制就原位更新并合并旧 LuaBind。同一包内不同模板或主预制需要同一文件名时，在 Widget 名称中加入源 INI 名，仍重名时追加序号。旧版曾因磁盘文件同名而分配过备用名时，如果标准名称的预制存在且该名称可供当前模板使用，重转会恢复使用标准名称。明确位于已引用子树中的嵌套模板也会继续导出。检测到的模板目标已知、但宿主仍未知时，可以导出模板资源，挂载疑问保留在清单和转换报告中。目录模式同名 Lua 作为界面候选关联。
 
@@ -49,8 +62,8 @@
 
 | 已匹配节点上的标注 | 重转结果 |
 |---|---|
-| 来源 INI 和分节存在，已填「预制路径」 | 截取该分节及其后代，按相对 Creator `assets` 的标注路径创建或更新 Widget。生成 META 时沿用目标已有 UUID。 |
-| 来源有效，「预制路径」为空 | 按现有 Widget 命名规则在主预制目录分配文件名，并把路径写回宿主。 |
+| 来源 INI 和分节存在，已填「预制路径」 | 私有 Widget 按相对 Creator `assets` 的标注路径创建或更新。公共控件按来源创建或复用，已确认的旧私有路径迁移，人工路径保留。 |
+| 来源有效，「预制路径」为空 | 私有 Widget 在主预制目录分配文件名，公共控件使用 `BaseClassWnd` 下的公共路径，并把路径写回宿主。 |
 | 来源格式有误、文件或分节缺失、预制路径越界 | 保留标注，在转换报告中记录原因，跳过该标注的生成。 |
 | 多个宿主指向同一输出 | 相同来源共用一个 Widget。不同来源争用同一输出时，整批停止发布，错误列出冲突路径。 |
 

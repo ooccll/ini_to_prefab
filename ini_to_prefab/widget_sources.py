@@ -22,13 +22,14 @@ def _relative_file(root, value, suffix):
 
 
 class WidgetSources:
-    def __init__(self, main, ini, client, rows, audits, publication, generate_meta):
+    def __init__(self, main, ini, client, rows, audits, publication, generate_meta, shared=None):
         self.main = main.resolve()
         self.assets = next(path for path in self.main.parents if path.name.casefold() == 'assets')
         self.ini = ini
         self.client = client
         self.publication = publication
         self.generate_meta = generate_meta
+        self.shared = shared
         self.sections = {path: audit['sections'].keys() for path, audit in audits.items()}
         self.targets = {}
         self.unavailable = {}
@@ -45,7 +46,7 @@ class WidgetSources:
                       main.parent / (row['prefab_name'] + '.prefab'))
             identity = (row['source_path'], row['node'])
             self._claim(target, identity)
-            if 'asset_path' not in row or row.get('assigned_path'):
+            if not row.get('shared') and ('asset_path' not in row or row.get('assigned_path')):
                 self.default_names[(row['ini'].casefold(), row['node'])] = target.stem
 
     def _claim(self, target, identity):
@@ -58,6 +59,33 @@ class WidgetSources:
             new_file, new_section = identity
             raise ValueError(f'动态预制来源冲突：{target} 同时指向 {old_file}#{old_section} 和 {new_file}#{new_section}')
         self.targets[target] = identity
+
+    def shared_path(self, ini_source, prefab_path, *, old_only=False):
+        if not self.shared:
+            return None
+        raw, _, node = ini_source.partition('#')
+        source = _relative_file(self.client, raw, '.ini')
+        target = _relative_file(self.assets, prefab_path, '.prefab') if prefab_path else None
+        if not source or not source.is_file() or not source.is_relative_to(self.shared.root):
+            return None
+        if node not in self.shared.document(source).sections:
+            return None
+        public = self.shared.path(source, node)
+        if old_only and target != public and self.shared.legacy.get(target) != (source, node):
+            return None
+        if old_only and self.publication.watch(target) and not self.shared.owns(target, source, node):
+            return None
+        return public.relative_to(self.assets).as_posix()
+
+    def legacy_source(self, prefab_path):
+        path = _relative_file(self.assets, prefab_path, '.prefab')
+        if not self.shared or path is None:
+            return ''
+        owner = self.shared.legacy.get(path) or self.shared.owner_at(path)
+        if owner:
+            source, node = owner
+            return source.relative_to(self.client).as_posix() + '#' + node
+        return ''
 
     def resolve(self, ini_source, prefab_path, host, evidence, warnings):
         raw, _, node = ini_source.strip().partition('#')
@@ -87,6 +115,17 @@ class WidgetSources:
 
         relative = source.relative_to(self.client).as_posix()
         row = dict(ini=relative, node=node, source_path=source, resolution='existing_prefab', origins=[])
+        canonical = self.shared_path(ini_source, prefab_path)
+        retained = None
+        if target and self.shared and not canonical and self.shared.owner_at(target):
+            raise ValueError(f'非公共模板占用公共控件路径：{ini_source} → {target}')
+        if canonical:
+            if target and target != self.assets / canonical:
+                self._claim(target, identity)
+                warnings.append(dict(code='shared_widget_custom_path_preserved', node=host, iniSource=ini_source,
+                                     prefabPath=prefab_path, sharedPath=canonical, **evidence))
+                retained = prefab_path
+            target = self.shared.route(row)
         if target is None:
             # Reserve explicit filenames belonging to other sources. A custom name
             # on a sibling host must not change this host's default filename.
@@ -104,4 +143,4 @@ class WidgetSources:
             if self.generate_meta:
                 self.publication.watch(target.with_suffix('.prefab.meta'))
         self._claim(target, identity)
-        return prefab_path or target.relative_to(self.assets).as_posix()
+        return retained or canonical or prefab_path or target.relative_to(self.assets).as_posix()

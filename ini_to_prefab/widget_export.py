@@ -43,10 +43,10 @@ def _widget_label(value):
     return re.sub(r'[^A-Za-z0-9_]', '_', value).strip('_') or 'Node'
 
 
-def assign_widget_names(templates, ini, client, names, output_dir=None):
+def assign_widget_names(templates, ini, client, names, output_dir=None, *, reserved=()):
     # Only other outputs in this bundle reserve names. A file at the chosen
     # destination is the previous version to read for LuaBind and metadata.
-    used = {ini.stem.casefold(), *(name.casefold() for name in names.values())}
+    used = {ini.stem.casefold(), *(name.casefold() for name in names.values()), *(n.casefold() for n in reserved)}
     conflicts = []
     for row in sorted(templates, key=lambda r: (r['source_path'] != ini, r['ini'].casefold(), r['node'])):
         source, node = row['source_path'], row['node']
@@ -225,7 +225,8 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, name
             continue
         if not any(Path(r['path']) == source for r in inputs):
             raise ValueError(f'模板源文件缺少扫描快照：{source}')
-        seen[identity] = dict(row, source_path=source)
+        seen[identity] = dict(ini=source.relative_to(client).as_posix(), node=row['node'], source_path=source,
+                              origins=row['origins'], resolution=row['resolution'], prefab_name=row.get('prefab_name'))
         templates.append(seen[identity])
     if assign_names:
         assign_widget_names(templates, ini, client, {} if names is None else names)
@@ -336,8 +337,10 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
     if not clip_dependencies(prefab, refs.get('refs', []))['ok']:
         raise RuntimeError('Widget 动画包含无法解析的图片引用')
     return {'sourceIni': audit['input'], 'sourceNode': row['node'], 'name': row['prefab_name'], 'prefab': str(prefab),
-            **({'assetPath': row['asset_path'], 'sourcePrefab': row['sourcePrefab'], 'hostNode': row['hostNode']}
-               if 'asset_path' in row else {}),
+            **({'assetPath': row['asset_path']} if 'asset_path' in row else {}),
+            **({key: row[key] for key in ('sourcePrefab', 'hostNode') if key in row}),
+            **({'shared': True, 'action': 'refreshed' if existing and existing.is_file() else 'created'}
+               if row.get('shared') else {}),
             **({'luaBindMerge': plan['luaBindMerge']} if 'luaBindMerge' in plan else {}),
             'nodeCount': plan['targetNodeCount'], 'origins': row['origins'], 'resolution': row['resolution'],
             'warnings': result['warnings'], 'visualBindings': result.get('visualBindings', {}),

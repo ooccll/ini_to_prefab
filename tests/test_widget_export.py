@@ -642,6 +642,162 @@ def source_notes(editor_note_conversion):
     return ini, manifest, assets, options
 
 
+def test_shared_section_reused_then_refreshed_only_from_defining_ini(source_notes):
+    ini, manifest, assets, options = source_notes
+    shared = ini.parent / 'BaseClassWnd/Search.ini'
+    shared.parent.mkdir()
+    shared.write_bytes(ini.with_name('Templates.ini').read_bytes())
+    ref = 'RefPath=BaseClassWnd/Search.ini\nRefNode=Handle_Cross\n'
+    original = ini.read_text(encoding='gbk').replace('[WndList]\n', '[WndList]\n' + ref)
+    ini.write_text(original, encoding='gbk')
+    other = ini.with_name('Other.ini')
+    other.write_text(original.replace('Screen', 'Other'), encoding='gbk')
+    report, _ = scan(other)
+    save_report(report, manifest.parent)
+    first = automatic_convert(ini, generate_prefab_meta=False, **options)
+    assert first.ok, first.report.get('error')
+    one, = first.report['widgets']
+    asset = options['prefab_root'] / 'BaseClassWnd/Search/WidgetHandle_Cross.prefab'
+    assert one['action'] == 'created' and Path(one['prefab']) == asset
+    call_json('prefab_tool', 'add-component', asset, '--node', asset.stem, '--type', 'cc.LuaBind',
+              '--allow-unknown', '--force', '--set', 'scriptPath=Lua/UI/SharedSearch.lua')
+    def snapshot(path):
+        return path.read_bytes(), path.stat().st_mtime_ns
+
+    edited = snapshot(asset)
+    meta = asset.with_suffix('.prefab.meta')
+    assert not meta.exists()
+    shared.write_text(shared.read_text(encoding='gbk').replace('Width=80', 'Width=75'), encoding='gbk')
+    for iteration in range(2):
+        second = automatic_convert(other, dependency_report=manifest, **options)
+        assert second.ok, second.report.get('error')
+        reused, = second.report['widgets']
+        assert reused['action'] == 'reused' and snapshot(asset) == edited
+        assert any(w['code'] == 'shared_widget_source_changed' for w in reused['warnings'])
+        assert Path(reused['prefab']) == asset and not list(second.prefab_path.parent.glob('Widget*.prefab'))
+        editor_note(second.prefab_path, 'WndList', asset.relative_to(assets).as_posix())
+        if iteration == 0:
+            identity = snapshot(meta)
+        assert snapshot(meta) == identity
+    refreshed = automatic_convert(shared, **options)
+    assert refreshed.ok, refreshed.report.get('error')
+    widget, = refreshed.report['widgets']
+    assert widget['action'] == 'refreshed' and Path(widget['prefab']) == asset
+    assert widget['luaBindMerge']['components'] == 1
+    assert snapshot(asset) != edited and snapshot(meta) == identity
+    final = automatic_convert(ini, **options)
+    assert final.ok and final.report['widgets'][0]['warnings'] == []
+
+
+@pytest.mark.parametrize('note', ['generated', 'path_only', 'custom'])
+def test_shared_lua_load_migrates_only_confirmed_bundle_path(source_notes, monkeypatch, note):
+    from ini_to_prefab.shared_widgets import SharedWidgets
+    ini, manifest, assets, options = source_notes
+    target = ini.parent / 'BaseClassWnd/Templates.ini'
+    target.parent.mkdir()
+    target.write_bytes(ini.with_name('Templates.ini').read_bytes())
+    lua = ini.with_suffix('.lua')
+    lua.write_text(lua.read_text(encoding='gbk').replace('Default/Templates', 'Default/BaseClassWnd/Templates'),
+                   encoding='gbk')
+    report, _ = scan(ini)
+    save_report(report, manifest.parent)
+    # Produce an actual previous-version bundle and ownership record.
+    with monkeypatch.context() as old:
+        old.setattr(SharedWidgets, 'discover', lambda self, ini, manifest: manifest)
+        first = automatic_convert(ini, dependency_report=manifest, **options)
+    assert first.ok, first.report.get('error')
+    before, = first.report['widgets']
+    private = Path(before['prefab'])
+    old_bytes = private.read_bytes()
+    _, note_id = editor_note(first.prefab_path, 'Handle_List', private.relative_to(assets).as_posix())
+    if note == 'custom':
+        call_json('prefab_tool', 'set', first.prefab_path, '--id', note_id, '--attr', 'prefabPath',
+                  '--value', AUTHORED_WIDGET_PATH, '--force')
+    if note == 'path_only':
+        call_json('prefab_tool', 'del-attr', first.prefab_path, '--id', note_id, '--attr', 'iniSource', '--force')
+    # No manifest on the migration turn. The old note alone identifies the template.
+    migrated = automatic_convert(ini, **options)
+    assert migrated.ok, migrated.report.get('error')
+    public = options['prefab_root'] / 'BaseClassWnd/Templates/WidgetHandle_Cross.prefab'
+    expected = AUTHORED_WIDGET_PATH if note == 'custom' else public.relative_to(assets).as_posix()
+    editor_note(migrated.prefab_path, 'Handle_List', expected)
+    assert private.read_bytes() == old_bytes
+    assert public.is_file()
+    if note == 'custom':
+        assert not (assets / AUTHORED_WIDGET_PATH).exists()
+        assert any(w['code'] == 'shared_widget_custom_path_preserved' for w in migrated.report['warnings'])
+    else:
+        assert migrated.report['widgets'][0]['action'] == 'created'
+        again = automatic_convert(ini, dependency_report=manifest, **options)
+        assert again.ok and again.report['widgets'][0]['action'] == 'reused'
+
+
+def test_nested_public_reference_dedup_and_conflicting_occupant(source_notes):
+    ini, _, assets, options = source_notes
+    public = ini.parent / 'BaseClassWnd'
+    public.mkdir()
+    template = ini.with_name('Templates.ini').read_text(encoding='gbk')
+    outer, inner = public / 'Outer.ini', public / 'Inner.ini'
+    outer.write_text(template + '[InnerHost]\n._WndType=Handle\n._Parent=Handle_Cross\n'
+                     'RefPath=BaseClassWnd/Inner.ini\nRefNode=Handle_Cross\n', encoding='gbk')
+    inner.write_text(template, encoding='gbk')
+    source = 'ui/Config/Default/BaseClassWnd/Outer.ini#Handle_Cross'
+    main = options['prefab_root'] / 'Screen.prefab'
+    write_authored_note_prefab(main, prefab_path='', ini_source=source)
+    result = automatic_convert(ini, **options)
+    assert result.ok, result.report.get('error')
+    paths = {Path(w['sourceIni']): Path(w['prefab']) for w in result.report['widgets']}
+    assert set(paths) == {outer, inner}
+    editor_note(paths[outer], 'InnerHost', paths[inner].relative_to(assets).as_posix())
+    previous = main.read_bytes()
+    wrong = paths[outer]
+    wrong.write_bytes(paths[inner].read_bytes())
+    failed = automatic_convert(ini, **options)
+    assert not failed.ok and '无法确认来源' in failed.report['error']
+    assert main.read_bytes() == previous and wrong.read_bytes() == paths[inner].read_bytes()
+
+
+def test_standalone_package_resolves_shared_sections_without_manifest(interface, tmp_path):
+    ini, _, _ = interface
+    target = ini.parent / 'BaseClassWnd/Search.ini'
+    target.parent.mkdir()
+    target.write_bytes(ini.with_name('Templates.ini').read_bytes())
+    with ini.open('a', encoding='gbk') as stream:
+        stream.write('RefPath=BaseClassWnd/Search.ini\nRefNode=Handle_Cross\n'
+                     '[Missing]\n._WndType=WndWindow\n._Parent=Screen\n'
+                     'RefPath=BaseClassWnd/Search.ini\nRefNode=Undefined\n')
+    package = tmp_path / 'standalone'
+    result = automatic_convert(ini, out_root=package)
+    assert result.ok, result.report.get('error')
+    widget, = result.report['widgets']
+    asset = package / 'project/assets/Prefab/BaseClassWnd/Search/WidgetHandle_Cross.prefab'
+    assert Path(widget['prefab']) == asset and asset.is_file()
+    assert not list(result.prefab_path.parent.glob('Widget*.prefab'))
+    assert len(result.report['widgetManifest']['pending']) == 1
+    mapping = json.loads((package / 'widgets.json').read_text(encoding='utf-8'))
+    assert mapping['unresolvedLoads'][0]['target_node'] == 'Undefined'
+
+
+def test_shared_widget_does_not_embed_first_hosts_private_widget_path(tmp_path):
+    from ini_to_prefab.node_prefab_loads import collect_prefab_loads
+    public_ini = 'ui/Config/Default/BaseClassWnd/Search.ini'
+    main = dict(input=str(tmp_path / 'Host.ini'), sections={'Host': {}})
+    widget = dict(input=str(tmp_path / public_ini), sections={'Search': {}, 'Slot': {'._Parent': 'Search'}})
+    public = dict(shared=True, asset_path='Prefab/BaseClassWnd/Search/WidgetSearch.prefab', ini=public_ini,
+                  node='Search', origins=[])
+    origin = dict(kind='ini_reference', host_ini=public_ini, host_node='Slot', host_path='Search/Slot',
+                  host_proven=True, file=public_ini, record_id='slot')
+    private = dict(ini='Private.ini', node='Cell', prefab_name='WidgetCell', origins=[origin])
+    collect_prefab_loads(main, [(public, widget)], {Path(a['input']): a for a in (main, widget)},
+                         dict(templates=[public, private], unresolvedLoads=[]),
+                         tmp_path, tmp_path / 'assets/Prefab/Host/Host.prefab')
+    note, = widget['nodeLoadPrefabs']['Slot']
+    assert note['prefabPath'] is None
+    warning, = main['nodeLoadPrefabWarnings']
+    assert warning['code'] == 'shared_widget_host_specific_load'
+    assert warning['prefabPath'] == 'Prefab/Host/WidgetCell.prefab'
+
+
 def add_source_note(prefab, owner, source, path):
     call_json('prefab_tool', 'add-component', prefab, '--node', owner, '--type', NOTE_TYPE,
               '--force', '--allow-unknown', '--set', '_objFlags=16',

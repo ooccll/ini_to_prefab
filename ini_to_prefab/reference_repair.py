@@ -37,7 +37,8 @@ def find_identity_report(prefab: Path, report_path: Path | None = None) -> Path:
             continue
         if (report.get('kind') == 'ini-final-conversion' and report.get('ok') is True
                 and (Path(report.get('output', '')).resolve() == prefab.resolve()
-                     or any(Path(w['prefab']).resolve() == prefab.resolve() for w in report.get('widgets', [])))):
+                     or any(w.get('action') != 'reused' and Path(w['prefab']).resolve() == prefab.resolve()
+                            for w in report.get('widgets', [])))):
             identities = path.parent / 'resource-identities.json'
             if identities.is_file():
                 return identities

@@ -224,8 +224,12 @@ class App(tk.Tk):
                             self.log.insert('end', f"\nPrefab：{payload.prefab_path}\n自动简化操作：{review.get('selected', 0)}；保留项：{review.get('retained', 0)}\n静态转换已完成，转换告警和运行时待确认项见报告。\n")
                             if payload.report.get('widgetManifest'):
                                 info = payload.report['widgetManifest']
-                                count = len(payload.report.get('widgets', []))
+                                widgets = payload.report.get('widgets', [])
+                                reused = sum(widget.get('action') == 'reused' for widget in widgets)
+                                count = len(widgets) - reused
                                 summary = f'本次已发布 {count} 个动态 Widget。' if count else '本次未生成动态 Widget。'
+                                if reused:
+                                    summary += f' 已复用 {reused} 个公共控件。'
                                 self.log.insert('end', f"{summary}\n未解析入口：{len(info['pending'])} 个。"
                                                        f"未采用 AI 建议：{info['excludedAi']} 个。\n")
                         else:

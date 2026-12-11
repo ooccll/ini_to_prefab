@@ -33,10 +33,13 @@ def _source_path(sections, node):
     return list(reversed(parts))
 
 
-def collect_prefab_loads(main, widget_audits, sources, manifest, client, destination):
+def collect_prefab_loads(main, widget_audits, sources, manifest, client, destination, *, reused=()):
     assets = next(p for p in destination.parents if p.name.casefold() == 'assets')
     directory = destination.parent.relative_to(assets)
     originals = {_file_key(path.relative_to(client)): audit['sections'] for path, audit in sources.items()}
+    shared_receivers = {id(audit): row for row, audit in widget_audits if row.get('shared')}
+    shared_paths = {row['asset_path'] for row in manifest['templates'] if row.get('shared')}
+    main_source = _file_key(Path(main['input']).relative_to(client))
     outputs = defaultdict(list)
     publications = [(None, main)] + [(row['node'], selected) for row, selected in widget_audits]
     for root, audit in publications:
@@ -94,19 +97,34 @@ def collect_prefab_loads(main, widget_audits, sources, manifest, client, destina
             for audit in destinations:
                 matched = True
                 entries = audit.setdefault('nodeLoadPrefabs', {}).setdefault(name, [])
-                if evidence not in entries:
-                    entries.append(evidence)
+                note = evidence
+                shared = shared_receivers.get(id(audit))
+                if shared and prefab_path and prefab_path not in shared_paths and receiver != main_source:
+                    # A shared asset cannot point into whichever host bundle generated it first.
+                    # Keep the private destination and its call site in that host's report.
+                    warning = dict(code='shared_widget_host_specific_load', sharedWidget=shared['asset_path'],
+                                   hostNode=name, **evidence)
+                    warnings = main.setdefault('nodeLoadPrefabWarnings', [])
+                    if warning not in warnings:
+                        warnings.append(warning)
+                    note = dict(evidence, prefabPath=None, reasons=['host_specific_widget_path'])
+                if note not in entries:
+                    entries.append(note)
                 pending = manifest.get('legacyPending', {}).get(host)
                 if pending:
                     audit.setdefault('nodeLoadLegacyPending', {})[name] = pending
         if not matched and prefab_path:
+            # A reused receiver already has its authored annotations. Its subtree
+            # did not enter the generation pass and has no binding to write here.
+            if any(_file_key(file) == receiver and root in actual for file, root in reused):
+                return
             warnings = main.setdefault('nodeLoadPrefabWarnings', [])
             warning = dict(code='node_load_prefab_host_unresolved', hostNode=name, receiverIni=receiver, **evidence)
             if warning not in warnings:
                 warnings.append(warning)
 
     for row in manifest['templates']:
-        path = (directory / (row['prefab_name'] + '.prefab')).as_posix()
+        path = row.get('asset_path') or (directory / (row['prefab_name'] + '.prefab')).as_posix()
         for origin in row['origins']:
             record(dict(origin, target_ini=row['ini'], target_node=row['node']), path)
     for origin in manifest['unresolvedLoads']:
@@ -199,6 +217,15 @@ def bind_prefab_loads(builder, audit, *, old=None, graph=None, source=None, sour
             if origins:
                 binding['automaticStatus'] = status
             old_path, old_ini = old_binding['existingPrefabPath'], old_binding['existingIniSource']
+            migrated = None
+            if widget_sources and old_path and not (
+                    ini and old_ini and _source_key(ini) != _source_key(old_ini)):
+                known_source = old_ini or ini or widget_sources.legacy_source(old_path)
+                migrated = widget_sources.shared_path(known_source, old_path, old_only=True)
+                if migrated:
+                    if _file_key(old_path) != _file_key(migrated):
+                        binding['migratedFrom'] = old_path
+                    old_path, ini = migrated, known_source
             path_conflict = path and old_path and _file_key(path) != _file_key(old_path)
             source_conflict = ini and old_ini and _source_key(ini) != _source_key(old_ini)
             if path_conflict or source_conflict:
@@ -208,8 +235,8 @@ def bind_prefab_loads(builder, audit, *, old=None, graph=None, source=None, sour
             binding.update(old_binding)
             path = old_path or ('' if source_conflict else path or '')
             ini = old_ini or ('' if path_conflict else ini)
-            if old_ini and caps.get('nodeLoadPrefabIniSource') and widget_sources is not None:
-                path = widget_sources.resolve(old_ini, path, name, old_binding, warnings)
+            if widget_sources and (migrated or old_ini and caps.get('nodeLoadPrefabIniSource')):
+                path = widget_sources.resolve(ini, path, name, old_binding, warnings)
             status = 'mapped'
         if status == 'mapped' and not caps.get('nodeLoadPrefabEditorOnly'):
             status = 'component_unavailable'
