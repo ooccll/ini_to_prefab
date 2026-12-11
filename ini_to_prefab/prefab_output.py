@@ -180,12 +180,13 @@ def _retire_legacy_record(publication, layout, ini, client):
             publication.remove(meta)
 
 
-def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest, generate_meta, reports):
+def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest, generate_meta, reports, *,
+                               keep_grouped=False):
     from .widget_export import assign_widget_names
 
     templates = manifest['templates'] if manifest else []
     flat, grouped = paths.flat, paths.grouped
-    target, alternate = (grouped, flat) if templates else (flat, grouped)
+    target, alternate = (grouped, flat) if templates or keep_grouped else (flat, grouped)
     state = paths.state_path(publication.journal_root)
     record = paths.read_record(publication.journal_root, client, publication.watch)
     if record and Path(record['source']) != ini:
@@ -266,7 +267,7 @@ def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest
         previous_widgets = _relocate_widgets(publication, existing_names, legacy.grouped.parent,
                                              grouped.parent, {row['prefab_name'] for row in templates})
     staged = publication.work / 'widget-bundle.json'
-    write_json(staged, {'source': str(ini), 'grouped': bool(templates),
+    write_json(staged, {'source': str(ini), 'grouped': target == grouped,
                         'names': [[*identity, name] for identity, name in sorted(names.items())]})
     publication.add(staged, state)
     return moved_prefab, moved_meta, previous_widgets

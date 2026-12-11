@@ -21,7 +21,7 @@
 
 ## 与 INI 转 Prefab 配合
 
-扫描结果自动增加 `conversion-manifest.json`。在转换界面的「动态模板检测结果（可选）」中选择这份清单或完整的 `scan.json`。一键转换先在 Prefab 输出根目录下还原源 INI 相对 `ui/Config/Default` 的目录。有可导出的 Widget 时，主预制和 Widget 一起放在其下的 INI 同名子目录。没有可导出的 Widget 时，主预制直接放在映射后的目录，完成日志显示「本次未生成动态 Widget」。
+扫描结果自动增加 `conversion-manifest.json`。在转换界面的「动态模板检测结果（可选）」中选择这份清单或完整的 `scan.json`。一键转换先在 Prefab 输出根目录下还原源 INI 相对 `ui/Config/Default` 的目录。清单中有可导出的 Widget 时，主预制和清单指定的 Widget 一起放在其下的 INI 同名子目录。首次转换且清单无模板时，主预制直接放在映射后的目录。
 
 ```text
 <Prefab 输出根目录>/ActionBarBind/
@@ -40,6 +40,21 @@
 同一节点重复加载同一 Widget 时填写一次。组件只能保存一条路径，同一宿主有多个模板或仍有未解析的目标时，在报告中保留候选和调用证据。单独的 `CreateItemData` 仅建立模板缓存，实际挂载看 `AppendItemFromData` 等加载调用。可在 `visualBindings.<节点>.nodeLoadPrefab` 核对标注结果。
 
 一键转换会从最终输出位置已有的同名主预制或 Widget 继承「预制路径」，即使本次未选择动态模板检测结果。节点优先按稳定的 `fileId` 匹配，其次按相对根节点的完整层级路径匹配。旧值非空时原样保留，旧值为空时使用自动推断结果。节点无法唯一匹配时记录告警。旧值与自动推断值不同时，报告记录两者及采用的旧值。
+
+### DX 的「INI 来源」与无清单重转
+
+支持 `iniSource` 的 DX 版本会在同一宿主节点上填写「INI 来源」，格式为客户端相对路径加分节名。例如 `ArenaAssistant_PromptEditor.ini` 的 `Wnd_Search` 引用搜索框模板时，填写 `ui/Config/Default/BaseClassWnd/SearchWnd.ini#Wnd_Search_Logs_J`。首次转换从依赖清单中提取唯一的目标 INI 和分节，已有非空的人工标注优先。只有旧「预制路径」时，自动推导的路径与旧路径一致才补来源。旧版 DX 继续支持原有的「预制路径」。
+
+再次运行 GUI 一键转换或 CLI `auto` 时，可以留空动态模板检测结果。工具在原位置更新带来源标注的主预制，并递归检查本次生成的 Widget 上已有的标注。
+
+| 已匹配节点上的标注 | 重转结果 |
+|---|---|
+| 来源 INI 和分节存在，已填「预制路径」 | 截取该分节及其后代，按相对 Creator `assets` 的标注路径创建或更新 Widget。生成 META 时沿用目标已有 UUID。 |
+| 来源有效，「预制路径」为空 | 按现有 Widget 命名规则在主预制目录分配文件名，并把路径写回宿主。 |
+| 来源格式有误、文件或分节缺失、预制路径越界 | 保留标注，在转换报告中记录原因，跳过该标注的生成。 |
+| 多个宿主指向同一输出 | 相同来源共用一个 Widget。不同来源争用同一输出时，整批停止发布，错误列出冲突路径。 |
+
+源 INI 位于当前客户端的 `ui/Config/Default` 内。主预制和所有 Widget 共用资源准备、引用校验与发布事务。在 `result.json` 的 `visualBindings.<节点>.nodeLoadPrefab` 可查看继承值和自动推导证据，在 `widgets.json` 可核对实际发布的源分节与目标路径。
 
 已有的 `conversion-manifest.json` 可以继续使用。对于缺少宿主或未决加载详情的旧清单，转换器会从同目录、同批次且输入快照匹配的 `scan.json` 补充证据。旧清单有未决记录且无法恢复详情时，报告会提示重新扫描相关界面。
 

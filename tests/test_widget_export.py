@@ -553,7 +553,8 @@ def test_editor_note_points_at_published_widget_and_preserves_its_host(editor_no
     assert not call_json('prefab_tool', 'find', widget['prefab'], '--comp', NOTE_TYPE)['matches']
 
 
-def write_authored_note_prefab(path, *, parent_name='WndList', duplicate=False):
+def write_authored_note_prefab(path, *, parent_name='WndList', duplicate=False,
+                              prefab_path=AUTHORED_WIDGET_PATH, ini_source=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     nodes = [{'key': 'root', 'name': 'AuthoredScreen', 'parent': None},
              {'key': 'parent', 'name': parent_name, 'parent': 'root'},
@@ -562,8 +563,159 @@ def write_authored_note_prefab(path, *, parent_name='WndList', duplicate=False):
         nodes.append({'key': 'duplicate', 'name': 'Handle_List', 'parent': 'parent'})
     graph = {'kind': 'prefab-create-plan', 'root': 'root', 'nodes': nodes,
              'components': [{'key': 'note', 'type': NOTE_TYPE, 'node': 'list',
-                             'attrs': {'_objFlags': 16, 'prefabPath': AUTHORED_WIDGET_PATH}}]}
+                             'attrs': {'_objFlags': 16, 'prefabPath': prefab_path,
+                                       **({'iniSource': ini_source} if ini_source is not None else {})}}]}
     call_json('prefab_tool', 'create', path, '--plan', '-', '--force', '--allow-unknown', request=graph)
+
+
+CROSS_SOURCE = 'ui/Config/Default/Templates.ini#Handle_Cross'
+CELL_SOURCE = 'ui/Config/Default/Screen.ini#Handle_Cell'
+
+
+@pytest.fixture
+def source_notes(editor_note_conversion):
+    ini, manifest, assets, options = editor_note_conversion
+    definition = assets.parent.parent / 'engine/cocos2d/core/components/CCNodeLoadPrefabEditorOnly.js'
+    with definition.open('a', encoding='utf-8') as stream:
+        stream.write(' iniSource:')
+    return ini, manifest, assets, options
+
+
+def add_source_note(prefab, owner, source, path):
+    call_json('prefab_tool', 'add-component', prefab, '--node', owner, '--type', NOTE_TYPE,
+              '--force', '--allow-unknown', '--set', '_objFlags=16',
+              '--set', f'prefabPath={json.dumps(path)}', '--set', f'iniSource={json.dumps(source)}')
+
+
+def test_manifest_fills_source_and_grouped_bundle_round_trips_without_manifest(source_notes):
+    ini, manifest, assets, options = source_notes
+    first = automatic_convert(ini, dependency_report=manifest, **options)
+    assert first.ok, first.report.get('error')
+    widget, = first.report['widgets']
+    path = Path(widget['prefab'])
+    _, component = editor_note(first.prefab_path, 'Handle_List', path.relative_to(assets).as_posix())
+    note = call_json('prefab_tool', 'info', first.prefab_path, '--id', component)['object']
+    assert note['iniSource'] == CROSS_SOURCE
+    meta = path.with_suffix('.prefab.meta').read_bytes()
+    for _ in range(2):
+        again = automatic_convert(ini, **options)
+        assert again.ok, again.report.get('error')
+        assert again.prefab_path == first.prefab_path
+        rebuilt, = again.report['widgets']
+        assert Path(rebuilt['prefab']) == path and rebuilt['resolution'] == 'existing_prefab'
+        assert again.report['visualBindings']['Handle_List']['nodeLoadPrefab']['iniSource'] == CROSS_SOURCE
+        assert path.with_suffix('.prefab.meta').read_bytes() == meta
+
+
+def test_authored_source_allocates_path_and_rebuilds_nested_widget_in_place(source_notes):
+    ini, _, assets, options = source_notes
+    main = options['prefab_root'] / 'Screen.prefab'
+    first = main.with_name('WidgetHandle_Cross.prefab')
+    write_authored_note_prefab(main, prefab_path='', ini_source=CROSS_SOURCE)
+    write_authored_note_prefab(first, prefab_path='', ini_source=None)
+    add_source_note(first, 'AuthoredScreen', CELL_SOURCE, AUTHORED_WIDGET_PATH)
+    for iteration in range(2):
+        result = automatic_convert(ini, **options)
+        assert result.ok, result.report.get('error')
+        assert result.prefab_path == main
+        assert {Path(w['prefab']) for w in result.report['widgets']} == {first, assets / AUTHORED_WIDGET_PATH}
+        assert result.report['visualBindings']['Handle_List']['nodeLoadPrefab']['prefabPath'] == first.relative_to(assets).as_posix()
+        assert call_json('prefab_tool', 'find', assets / AUTHORED_WIDGET_PATH, '--name', '^Image_Badge$')['matches']
+        if iteration == 0:
+            add_source_note(assets / AUTHORED_WIDGET_PATH, Path(AUTHORED_WIDGET_PATH).stem,
+                            CROSS_SOURCE, first.relative_to(assets).as_posix())
+
+
+@pytest.mark.parametrize(('source', 'reason'), [
+    ('ui/Config/Default/Deleted.ini#Item', 'ini_missing'),
+    ('ui/Config/Default/Templates.ini#Deleted', 'section_missing'),
+    ('../outside.ini#Item', 'invalid_ini_source'),
+])
+def test_missing_source_preserves_note_and_previous_widget(source_notes, source, reason):
+    ini, _, assets, options = source_notes
+    main = options['prefab_root'] / 'Screen.prefab'
+    target = assets / AUTHORED_WIDGET_PATH
+    write_authored_note_prefab(main, ini_source=source)
+    write_authored_note_prefab(target)
+    from ini_to_prefab.toolkit import sha256
+    before = sha256(target)
+    result = automatic_convert(ini, **options)
+    assert result.ok, result.report.get('error')
+    assert not result.report.get('widgets') and sha256(target) == before
+    _, component = editor_note(main, 'Handle_List', AUTHORED_WIDGET_PATH)
+    assert call_json('prefab_tool', 'info', main, '--id', component)['object']['iniSource'] == source
+    assert any(w['code'] == 'node_load_prefab_' + reason for w in result.report['warnings'])
+
+
+def test_authored_outputs_deduplicate_and_conflict_is_atomic(source_notes):
+    ini, _, assets, options = source_notes
+    main = options['prefab_root'] / 'Screen.prefab'
+    path = assets / AUTHORED_WIDGET_PATH
+    write_authored_note_prefab(main, ini_source=CROSS_SOURCE)
+    add_source_note(main, 'WndList', CROSS_SOURCE, AUTHORED_WIDGET_PATH)
+    result = automatic_convert(ini, **options)
+    assert result.ok, result.report.get('error')
+    widget, = result.report['widgets']
+    assert Path(widget['prefab']) == path
+    call_json('prefab_tool', 'set', main, '--id', f'Screen/WndList#{NOTE_TYPE}',
+              '--attr', 'iniSource', '--value', json.dumps(CELL_SOURCE), '--force')
+    from ini_to_prefab.toolkit import sha256
+    files = [main, path, main.with_suffix('.prefab.meta'), path.with_suffix('.prefab.meta')]
+    before = list(map(sha256, files))
+    failed = automatic_convert(ini, **options)
+    assert not failed.ok and '动态预制来源冲突' in failed.report['error']
+    assert list(map(sha256, files)) == before
+
+
+@pytest.mark.parametrize('same_target', [True, False])
+def test_path_only_note_gets_source_only_for_its_own_target(source_notes, same_target):
+    ini, manifest, assets, options = source_notes
+    grouped = options['prefab_root'] / 'Screen/Screen.prefab'
+    expected = (grouped.parent / 'WidgetHandle_Cross.prefab').relative_to(assets).as_posix()
+    path = expected if same_target else AUTHORED_WIDGET_PATH
+    write_authored_note_prefab(grouped, prefab_path=path)
+    result = automatic_convert(ini, dependency_report=manifest, **options)
+    assert result.ok, result.report.get('error')
+    _, component = editor_note(grouped, 'Handle_List', path)
+    note = call_json('prefab_tool', 'info', grouped, '--id', component)['object']
+    assert note.get('iniSource', '') == (CROSS_SOURCE if same_target else '')
+
+
+def test_unmatched_authored_source_does_not_generate_widget(source_notes):
+    ini, _, assets, options = source_notes
+    main = options['prefab_root'] / 'Screen.prefab'
+    write_authored_note_prefab(main, ini_source=CROSS_SOURCE, parent_name='OtherBranch')
+    result = automatic_convert(ini, **options)
+    assert result.ok, result.report.get('error')
+    assert not result.report.get('widgets') and not (assets / AUTHORED_WIDGET_PATH).exists()
+    assert any(w.get('existingIniSource') == CROSS_SOURCE and w['code'].endswith('node_unmatched')
+               for w in result.report['warnings'])
+
+
+def test_authored_copies_in_different_folders_include_template_only_image(source_notes):
+    import subprocess
+    from PIL import Image
+    from ini_to_prefab.toolkit import tool
+    ini, _, assets, options = source_notes
+    image = options['client_root'] / 'ui/Image/dynamic.png'
+    image.parent.mkdir(parents=True)
+    Image.new('RGBA', (6, 6), 'red').save(image)
+    source = ini.with_name('Templates.ini')
+    for key, value in {'._WndType': 'Image', '._Parent': 'Handle_Cross', 'Image': 'ui/Image/dynamic.png',
+                       'Width': '6', 'Height': '6'}.items():
+        subprocess.run([tool('ini_tool'), 'set', source, 'TemplateImage', key, value], check=True, capture_output=True)
+    main = options['prefab_root'] / 'Screen.prefab'
+    paths = [AUTHORED_WIDGET_PATH, 'Prefab/Other/' + Path(AUTHORED_WIDGET_PATH).name]
+    write_authored_note_prefab(main, ini_source=CROSS_SOURCE, prefab_path=paths[0])
+    add_source_note(main, 'WndList', CROSS_SOURCE, paths[1])
+    result = automatic_convert(ini, **options)
+    assert result.ok, result.report.get('error')
+    targets = [Path(w['prefab']) for w in result.report['widgets']]
+    assert set(targets) == {assets / p for p in paths}
+    assert len({json.loads(p.with_suffix('.prefab.meta').read_text())['uuid'] for p in targets}) == 2
+    for path in targets:
+        refs = call_json('prefab_tool', 'uuid', path, '--resolve')['refs']
+        assert any('dynamic' in ref['asset'] for ref in refs)
 
 
 def test_rebuild_preserves_authored_editor_note_without_dependency_manifest(editor_note_conversion, tmp_path):

@@ -12,6 +12,16 @@ def _file_key(path):
     return str(path).replace('\\', '/').casefold()
 
 
+def _source_key(value):
+    path, _, section = value.strip().partition('#')
+    return _file_key(path), section
+
+
+def _note_text(component, field):
+    value = component.get(field)
+    return value if isinstance(value, str) and value.strip() else ''
+
+
 def _source_path(sections, node):
     parts, seen = [], set()
     while node in sections:
@@ -75,8 +85,8 @@ def collect_prefab_loads(main, widget_audits, sources, manifest, client, destina
                         candidates = [(root, audit) for root, audit in outputs[receiver]
                                       if (receiver, root) in definitions and root in chain and
                                       chain[chain.index(root) + 1:] == actual[depth:]]
-                        if origin.get('receiver_ini') and len(candidates) == 1:
-                            destinations = [candidates[0][1]]
+                        if origin.get('receiver_ini') and len({root for root, _ in candidates}) == 1:
+                            destinations = [audit for _, audit in candidates]
                         break
                 else:
                     if host == receiver and actual == chain:
@@ -103,7 +113,7 @@ def collect_prefab_loads(main, widget_audits, sources, manifest, client, destina
         record(origin, None)
 
 
-def _existing_paths(builder, old, graph, source):
+def _existing_paths(builder, old, graph, source, *, sources_only=False):
     if not old or not any(obj.get('__type__') == COMPONENT_TYPE for obj in old):
         return {}
     old_paths, match = match_prefab_nodes(old, graph)
@@ -116,26 +126,29 @@ def _existing_paths(builder, old, graph, source):
         evidence = {'sourcePrefab': str(source), 'existingNodePath': '/'.join((root_name, *parts))}
         for ref in old[index].get('_components', []):
             component = prefab_object(old, ref['__id__'])
-            value = component.get('prefabPath')
-            if component.get('__type__') != COMPONENT_TYPE or not isinstance(value, str) or not value.strip():
+            if component.get('__type__') != COMPONENT_TYPE:
+                continue
+            path = _note_text(component, 'prefabPath')
+            ini = _note_text(component, 'iniSource')
+            if not ini and (sources_only or not path):
                 continue
             if component.get('node') == {'__id__': index}:
-                candidates.add(value)
+                candidates.add((path, ini))
             else:
                 builder.report['warnings'].append(dict(code='node_load_prefab_existing_owner_mismatch',
-                                                       existingPrefabPath=value, **evidence))
+                                                       existingPrefabPath=path, existingIniSource=ini, **evidence))
         if not candidates:
             continue
         if len(candidates) != 1:
             builder.report['warnings'].append(dict(code='node_load_prefab_existing_component_ambiguous',
                                                    candidates=sorted(candidates), **evidence))
             continue
-        value, = candidates
+        (path, ini), = candidates
         if (key := match(index)) is None:
             builder.report['warnings'].append(dict(code='node_load_prefab_existing_node_unmatched',
-                                                   existingPrefabPath=value, **evidence))
+                                                   existingPrefabPath=path, existingIniSource=ini, **evidence))
             continue
-        entries[new_ids[key]] = dict(source='existing_prefab', existingPrefabPath=value, **evidence)
+        entries[new_ids[key]] = dict(source='existing_prefab', existingPrefabPath=path, existingIniSource=ini, **evidence)
     return entries
 
 
@@ -146,12 +159,12 @@ def _review_covers(fact, suggestion):
             and (not fact.get('target_node') or fact['target_node'] == suggestion['target_node']))
 
 
-def bind_prefab_loads(builder, audit, *, old=None, graph=None, source=None):
+def bind_prefab_loads(builder, audit, *, old=None, graph=None, source=None, sources_only=False, widget_sources=None):
     warnings = builder.report['warnings']
     warnings.extend(audit.get('nodeLoadPrefabWarnings', []))
     automatic = audit.get('nodeLoadPrefabs', {})
     existing = {}
-    for index, evidence in _existing_paths(builder, old, graph, source).items():
+    for index, evidence in _existing_paths(builder, old, graph, source, sources_only=sources_only).items():
         name = source_section(builder.objects[index]) or logical_node_key(builder.objects, index)
         existing[name] = (index, evidence)
     for name in dict.fromkeys((*automatic, *existing)):
@@ -176,27 +189,45 @@ def bind_prefab_loads(builder, audit, *, old=None, graph=None, source=None):
         else:
             status = 'mapped'
         path = targets[0] if status == 'mapped' else None
+        source_values = {o['target_ini'].replace('\\', '/') + '#' + o['target_node'] for o in origins
+                         if path and o['prefabPath'] == path and o.get('target_ini') and o.get('target_node')}
+        ini = next(iter(source_values)) if len(source_values) == 1 else ''
         old_match = existing.get(name)
+        caps = builder.visual_assets.get('hdCapabilities', {}) if path or old_match else {}
         if old_match:
             _, old_binding = old_match
             if origins:
                 binding['automaticStatus'] = status
-            if path and path != old_binding['existingPrefabPath']:
+            old_path, old_ini = old_binding['existingPrefabPath'], old_binding['existingIniSource']
+            path_conflict = path and old_path and _file_key(path) != _file_key(old_path)
+            source_conflict = ini and old_ini and _source_key(ini) != _source_key(old_ini)
+            if path_conflict or source_conflict:
                 warnings.append(dict(code='node_load_prefab_existing_conflict', node=name,
-                                     automaticPrefabPath=path, prefabPath=old_binding['existingPrefabPath'],
+                                     automaticPrefabPath=path, automaticIniSource=ini, prefabPath=old_path,
                                      **old_binding))
             binding.update(old_binding)
-            path = old_binding['existingPrefabPath']
+            path = old_path or ('' if source_conflict else path or '')
+            ini = old_ini or ('' if path_conflict else ini)
+            if old_ini and caps.get('nodeLoadPrefabIniSource') and widget_sources is not None:
+                path = widget_sources.resolve(old_ini, path, name, old_binding, warnings)
             status = 'mapped'
-        if path and not builder.visual_assets.get('hdCapabilities', {}).get('nodeLoadPrefabEditorOnly'):
+        if status == 'mapped' and not caps.get('nodeLoadPrefabEditorOnly'):
             status = 'component_unavailable'
+        elif ini and not caps.get('nodeLoadPrefabIniSource') and old_match and old_binding['existingIniSource']:
+            if path:
+                warnings.append(dict(code='node_load_prefab_ini_source_unavailable', node=name, iniSource=ini))
+            else:
+                status = 'ini_source_unavailable'
         if status == 'mapped':
             node = old_match[0] if old_match else builder.node_ids[name]
             component = builder.add({'__type__': COMPONENT_TYPE, '_name': '',
                                      '_objFlags': 16, 'node': {'__id__': node}, '_enabled': True,
-                                     'prefabPath': path, '_id': ''})
+                                     'prefabPath': path or '', '_id': '',
+                                     **({'iniSource': ini} if ini and caps.get('nodeLoadPrefabIniSource') else {})})
             builder.objects[node]['_components'].append({'__id__': component})
             binding.update(status=status, prefabPath=path)
+            if ini and caps.get('nodeLoadPrefabIniSource'):
+                binding['iniSource'] = ini
             continue
         binding['status'] = status
         warnings.append({'code': 'node_load_prefab_' + status, 'node': name, 'candidates': targets})

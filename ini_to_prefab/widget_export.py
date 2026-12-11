@@ -243,7 +243,7 @@ def subtree_audit(audit, root):
 
 def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, namespace, store,
                     generate_meta, host_ini=None, existing_dir=None, previous_prefab=None,
-                    publication=None, progress=None, atlas_root=None):
+                    publication=None, progress=None, atlas_root=None, widget_sources=None):
     prefab = prefab_dir / (row['prefab_name'] + '.prefab')
     final_prefab = existing_dir / prefab.name if existing_dir else None
     existing = previous_prefab or final_prefab
@@ -251,7 +251,7 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
                                 identity_namespace=namespace + '/widget/' + row['node'])
     plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=True,
                                  animation_target_prefab=existing or prefab, existing_prefab=existing,
-                                 prefab_path_source=final_prefab)
+                                 prefab_path_source=final_prefab, widget_sources=widget_sources)
     for node in plan['graphPlan']['nodes']:
         if node['parent'] is None:
             node['name'] = row['prefab_name']
@@ -266,6 +266,10 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
         plan['graphPlan'].pop('assetUuid', None)
     elif meta and meta.is_file():
         plan['graphPlan']['assetUuid'] = read_json(meta)['uuid']
+    elif 'asset_path' in row:
+        # The same subtree may be authored at multiple distinct destinations.
+        template_uuid = uuid.UUID(plan['graphPlan']['assetUuid'])
+        plan['graphPlan']['assetUuid'] = str(uuid.uuid5(template_uuid, row['asset_path'].casefold()))
     elif host_ini is not None and host_ini != row['source_path']:
         # Each host publishes a separate copy of an external template into its bundle.
         template_uuid = uuid.UUID(plan['graphPlan']['assetUuid'])
@@ -300,6 +304,8 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
     if not clip_dependencies(prefab, refs.get('refs', []))['ok']:
         raise RuntimeError('Widget 动画包含无法解析的图片引用')
     return {'sourceIni': audit['input'], 'sourceNode': row['node'], 'name': row['prefab_name'], 'prefab': str(prefab),
+            **({'assetPath': row['asset_path'], 'sourcePrefab': row['sourcePrefab'], 'hostNode': row['hostNode']}
+               if 'asset_path' in row else {}),
             **({'luaBindMerge': plan['luaBindMerge']} if 'luaBindMerge' in plan else {}),
             'nodeCount': plan['targetNodeCount'], 'origins': row['origins'], 'resolution': row['resolution'],
             'warnings': result['warnings'], 'visualBindings': result.get('visualBindings', {}),

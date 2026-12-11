@@ -2334,7 +2334,8 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
 
 def create_migration_plan(options: ConversionOptions, audit: dict, decisions: dict | None = None, *,
                           automatic=False, preserve_hierarchy=False, animation_target_prefab: Path | None = None,
-                          existing_prefab: Path | None = None, prefab_path_source: Path | None = None) -> dict:
+                          existing_prefab: Path | None = None, prefab_path_source: Path | None = None,
+                          widget_sources=None) -> dict:
     from .planning import check_snapshot, simplify, symbolic_plan, logical_identity
     from .automatic import lua_simplification_warnings
     from .animations import find_existing_clips
@@ -2438,7 +2439,10 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     old_path_prefab = (old_prefab if prefab_path_source == existing_prefab
                        else read_existing_prefab(prefab_path_source, inputs))
     match_graph = symbolic_plan(objects, source_identity) if old_prefab or old_path_prefab else None
-    bind_prefab_loads(builder, audit, old=old_path_prefab, graph=match_graph, source=prefab_path_source)
+    moved = old_prefab is not None and prefab_path_source is not None and old_path_prefab is None
+    bind_prefab_loads(builder, audit, old=old_prefab if moved else old_path_prefab, graph=match_graph,
+                      source=existing_prefab if moved else prefab_path_source, sources_only=moved,
+                      widget_sources=widget_sources)
     control_properties = {name: {"sourceType": cfg["._WndType"], "attributes": cfg}
                           for name,cfg in sections.items() if cfg.get("._WndType") in {"WndButton", "WndCheckBox"}}
     for name, props in control_properties.items():

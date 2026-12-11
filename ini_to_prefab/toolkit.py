@@ -61,23 +61,30 @@ def call_json(name: str, *args: str, request=None) -> dict:
     return result
 
 
-def read_ini(path: Path) -> OrderedDict[str, dict[str, str]]:
-    path = path.resolve()
-    def invoke(*args):
-        proc = subprocess.run([str(tool('ini_tool')), *args], capture_output=True, timeout=30)
-        if proc.returncode:
-            raise RuntimeError(f'ini_tool exit={proc.returncode}: {proc.stderr.decode("gbk")}')
-        return proc.stdout.decode('gbk')
+def _ini_list(path, *args):
+    proc = subprocess.run([str(tool('ini_tool')), 'list', str(path), *args], capture_output=True, timeout=30)
+    if proc.returncode:
+        raise RuntimeError(f'ini_tool exit={proc.returncode}: {proc.stderr.decode("gbk")}')
+    return proc.stdout.decode('gbk').splitlines()
+
+
+def ini_section_names(path: Path) -> list[str]:
     names = []
-    for line in invoke('list', str(path)).splitlines():
+    for line in _ini_list(path):
         if not line.startswith('[') or not line.endswith(']'):
             raise ValueError(f'invalid ini_tool section record: {line!r}')
         names.append(line[1:-1])
     if len(names) != len(set(names)):
         raise ValueError('ini_tool returned duplicate section names')
+    return names
+
+
+def read_ini(path: Path) -> OrderedDict[str, dict[str, str]]:
+    path = path.resolve()
+    names = ini_section_names(path)
     def section(name):
         values = {}
-        for line in invoke('list', str(path), name).splitlines():
+        for line in _ini_list(path, name):
             if '=' not in line:
                 raise ValueError(f'invalid ini_tool key record: {line!r}')
             key, value = line.split('=', 1)

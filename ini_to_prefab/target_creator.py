@@ -130,6 +130,12 @@ class HdCreator:
             parser / 'ConvertFireToJson.js': ("require('./DragBindings').prepare",),
             parser / 'DragBindings.js': ("'cc.ButtonTargetDrag'", 'drag.dragTarget', 'appendLuaBind'),
         })
+        node_load = self.supports({
+            components / 'index.js': ("require('./CCNodeLoadPrefabEditorOnly')",),
+            components / 'CCNodeLoadPrefabEditorOnly.js': ("name: 'cc.NodeLoadPrefab-EditorOnly'",
+                                                           'Flags.EditorOnly', 'prefabPath:'),
+            parser / 'ConvertFireToJson.js': ("'cc.NodeLoadPrefab-EditorOnly'", 'owner._components.filter'),
+        })
         alpha_marker = self.supports({
             components / 'index.js': ("require('./CCFollowGlobalUIAlpha')",),
             components / 'CCFollowGlobalUIAlpha.js': ("name: 'cc.FollowGlobalUIAlpha'",),
@@ -204,11 +210,9 @@ class HdCreator:
             }),
             'globalAlpha': alpha_marker or alpha_widget,
             'globalAlphaLegacyWidget': alpha_widget,
-            'nodeLoadPrefabEditorOnly': self.supports({
-                components / 'index.js': ("require('./CCNodeLoadPrefabEditorOnly')",),
-                components / 'CCNodeLoadPrefabEditorOnly.js': ("name: 'cc.NodeLoadPrefab-EditorOnly'",
-                                                               'Flags.EditorOnly', 'prefabPath:'),
-                parser / 'ConvertFireToJson.js': ("'cc.NodeLoadPrefab-EditorOnly'", 'owner._components.filter'),
+            'nodeLoadPrefabEditorOnly': node_load,
+            'nodeLoadPrefabIniSource': node_load and self.supports({
+                components / 'CCNodeLoadPrefabEditorOnly.js': ('iniSource:',),
             }),
             'buttonFonts': self.supports({
                 components / 'CCButton.js': ('labelTransTarget:', 'normalFontSchemeId:', '_labelTextColor_normal:'),

@@ -14,6 +14,7 @@ from .prefab_output import PrefabPaths, default_directory, prepare_prefab_public
 from .report_io import ReportStore, write_report
 from .toolkit import PROJECT_ROOT, call_json, read_json, verify_tools, write_json
 from .visual import DEFAULT_ATLAS_ASSET_SUBDIR, normalize_atlas_asset_subdir, prepare_visual_assets, resource_directories
+from .widget_sources import MoreWidgetSources, WidgetSources
 
 
 def _missing_image_message(warning: dict) -> str:
@@ -67,7 +68,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
                       previous_prefab: Path | None = None, previous_widgets: dict[str, Path] | None = None,
                       atlas_asset_subdir: Path | None = None,
                       dependency_report: Path | None = None, include_ai_widgets=False,
-                      manifest: dict | None = None) -> ConversionResult:
+                      manifest: dict | None = None, authored_widgets=(), audit_cache=None) -> ConversionResult:
     ini = ini.resolve()
     if not ini.is_file():
         raise FileNotFoundError(ini)
@@ -121,33 +122,45 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             raise ValueError('bundled tool hash mismatch')
         report['stages'][stage] = 'success'
         begin('audit', '审计 INI、Lua、隐藏页布局与视觉资源')
-        audit = audit_ini(ini, lua_paths or [], probe_hidden_layout=True, discover_dependencies=True)
+        cache = {} if audit_cache is None else audit_cache
+        if ini not in cache:
+            cache[ini] = audit_ini(ini, lua_paths or [], probe_hidden_layout=True, discover_dependencies=True)
+        # Node annotations belong to this bundle. Keep the source audit reusable
+        # while resolving another level of authored dependencies.
+        audit = dict(cache[ini])
         save('audit', audit)
         graph = audit['graph']
         if graph['cycles'] or graph['missingParents'] or len(graph['roots']) != 1:
             raise ValueError('source must have one root and no cycles or missing parents')
         widget_audits = []
-        if dependency_report:
-            from .widget_export import load_manifest, subtree_audit
-            if manifest is None:
-                manifest = load_manifest(dependency_report, ini, client, include_ai=include_ai_widgets)
+        if authored_widgets and manifest is None:
+            manifest = dict(path=None, scanId=None, inputs=[], pending=[], templates=[], unresolvedLoads=[],
+                            excludedAi=0, includeAi=False)
+        if dependency_report and manifest is None:
+            from .widget_export import load_manifest
+            manifest = load_manifest(dependency_report, ini, client, include_ai=include_ai_widgets)
+        if manifest:
+            from .widget_export import subtree_audit
             if manifest['templates']:
                 prefab = paths.grouped
                 report['output'] = artifacts['prefab'] = str(prefab)
-            cache = {ini: audit}
-            for row in manifest['templates']:
+            widget_inputs = list(manifest['inputs'])
+            for row in [*manifest['templates'], *authored_widgets]:
                 source = row['source_path']
                 if source not in cache:
                     cache[source] = audit_ini(source, [], probe_hidden_layout=True, discover_dependencies=True)
                 selected = subtree_audit(cache[source], row['node'])
-                row['manifest_inputs'] = manifest['inputs']
-                widget_audits.append((row, selected))
+                snapshot = {'path': str(source), 'sha256': cache[source]['sha256']}
+                if 'asset_path' in row and snapshot not in widget_inputs:
+                    widget_inputs.append(snapshot)
+                widget_audits.append((dict(row, manifest_inputs=widget_inputs), selected))
             report['widgetManifest'] = {k: manifest[k] for k in ('path', 'scanId', 'pending', 'excludedAi', 'includeAi')}
-            report['widgetManifest']['inputs'] = manifest['inputs']
+            report['widgetManifest']['inputs'] = widget_inputs
             report['widgetManifest']['targetOnly'] = sum(any(not origin['host_proven'] for origin in row['origins']) for row, _ in widget_audits)
             from .node_prefab_loads import collect_prefab_loads
             collect_prefab_loads(audit, widget_audits, cache, manifest, client, existing_prefab or prefab)
-            save('widget-manifest', read_json(dependency_report))
+            if dependency_report:
+                save('widget-manifest', read_json(dependency_report))
         report['stages'][stage] = 'success'
         begin('resources', '准备字体、图集及导入元数据')
         source_atlas = atlas_root or client / 'mui/UIAtlas2/dx'
@@ -194,6 +207,10 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         begin('planning', '自动审查 Handle、按钮与滚动区域，生成计划')
         options = ConversionOptions(ini, prefab.parent, client, atlas_stage_root,
                                     visual_assets=visual, identity_namespace=identity_namespace)
+        sources = None
+        if publication and existing_prefab and visual.get('hdCapabilities', {}).get('nodeLoadPrefabIniSource'):
+            sources = WidgetSources(existing_prefab, ini, client, [row for row, _ in widget_audits], cache,
+                                    publication, generate_prefab_meta)
         from .target_creator import creator_project_for_fonts
         authoring_project = creator_project_for_fonts(target_project, imported_font_root)
         animation_target = previous_prefab or existing_prefab
@@ -202,13 +219,15 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
         plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=preserve_hierarchy,
                                      animation_target_prefab=animation_target,
                                      existing_prefab=previous_prefab or existing_prefab,
-                                     prefab_path_source=existing_prefab)
+                                     prefab_path_source=existing_prefab, widget_sources=sources)
+        if sources and sources.pending and not widget_audits:
+            raise MoreWidgetSources(sources.pending)
         if 'luaBindMerge' in plan:
             report['luaBindMerge'] = plan['luaBindMerge']
             if progress:
                 progress(f"已读取主预制的 {plan['luaBindMerge']['components']} 个 LuaBind，生成时将沿用这些设置")
         if manifest:
-            plan['inputs'] += manifest['inputs']
+            plan['inputs'] += widget_inputs
         clips = plan['existingAnimationClips']
         if publication is not None:
             for resource in (resource for clip in clips.values() for resource in clip['inputs']):
@@ -260,19 +279,30 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             begin('widgets', message)
             from .widget_export import generate_widget
             report['widgets'] = []
-            for row, selected in widget_audits:
+            for number, (row, selected) in enumerate(widget_audits):
                 if progress:
                     progress(f"动态模板：{row['source_path'].name} [{row['node']}] → {row['prefab_name']}.prefab")
                 existing_dir = existing_prefab.parent if existing_prefab else None
-                widget = generate_widget(row, selected, client=client, visual=visual, prefab_dir=prefab.parent,
-                    report_dir=out_root / 'widget-reports' / row['prefab_name'], namespace=identity_namespace,
+                stage_dir = prefab.parent
+                widget_report = out_root / 'widget-reports' / row['prefab_name']
+                previous = (previous_widgets or {}).get(row['prefab_name'])
+                if 'asset_path' in row:
+                    existing_dir = (target_project / 'assets' / row['asset_path']).parent
+                    # Distinct authoring directories can contain the same filename.
+                    stage_dir = assets / 'Prefab' / 'sources' / str(number)
+                    widget_report = out_root / 'source-reports' / str(number)
+                    previous = None
+                widget = generate_widget(row, selected, client=client, visual=visual, prefab_dir=stage_dir,
+                    report_dir=widget_report, namespace=identity_namespace,
                     store=report_store, generate_meta=generate_prefab_meta,
-                    existing_dir=existing_dir, previous_prefab=(previous_widgets or {}).get(row['prefab_name']),
+                    existing_dir=existing_dir, previous_prefab=previous, widget_sources=sources,
                     host_ini=ini,
                     publication=publication, progress=progress, atlas_root=atlas_stage_root)
                 report['widgets'].append(widget)
+            if sources and sources.pending:
+                raise MoreWidgetSources(sources.pending)
             from .planning import check_snapshot
-            check_snapshot(manifest['inputs'])
+            check_snapshot(widget_inputs)
             if manifest['pending']:
                 report['warnings'].append({'code': 'dynamic_widget_relations_unresolved', 'count': len(manifest['pending'])})
             save('widgets', {'kind': 'ini-prefab-bundle', 'schemaVersion': 1, 'sourceIni': ini.relative_to(client).as_posix(),
@@ -319,6 +349,8 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             report['warnings'].append({'code': 'unresolved_resource_references', 'count': len(unresolved)})
         report['stages'][stage] = 'needs_review' if unresolved else 'success'
         report.update(ok=True, status='needs_review')
+    except MoreWidgetSources:
+        raise
     except Exception as exc:
         report['stages'][stage] = 'failed'
         report.update(ok=False, status='failed', error=str(exc), errorType=type(exc).__name__)
@@ -391,10 +423,26 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             if manifest['templates']:
                 final_prefab = paths.grouped
                 report['output'] = str(final_prefab)
-        final_meta = final_prefab.with_suffix('.prefab.meta')
         assets = next((p for p in prefab_root.parents if p.name.lower() == 'assets'), None)
         if assets is None:
             raise ValueError('Prefab output must be inside a Creator assets directory')
+        journal = PROJECT_ROOT / 'state/publications'
+        keep_grouped = False
+        observed = {}
+        if final_prefab == paths.flat and assets.parent.name == 'project_hd' and paths.grouped.is_file():
+            from .node_identity import read_existing_prefab
+            from .node_prefab_loads import COMPONENT_TYPE
+            record = paths.read_record(journal, client, Path.is_file)
+            if (not paths.flat.exists() or record and Path(record['source']) == ini and record.get('grouped')):
+                inputs = []
+                objects = read_existing_prefab(paths.grouped, inputs)
+                observed[paths.grouped.resolve()] = inputs[0]['sha256']
+                keep_grouped = any(obj.get('__type__') == COMPONENT_TYPE and
+                                   isinstance(obj.get('iniSource'), str) and obj['iniSource'].strip() for obj in objects)
+                if keep_grouped:
+                    final_prefab = paths.grouped
+                    report['output'] = str(final_prefab)
+        final_meta = final_prefab.with_suffix('.prefab.meta')
         atlas_asset_subdir = atlas_asset_subdir_for_output(assets, atlas_output_root)
         resource_roots = resource_directories(atlas_asset_subdir, atlas_output_root)
         texture_subdir = texture_root_for_atlas(atlas_asset_subdir)
@@ -404,17 +452,35 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         destinations = [final_prefab, *resource_roots.values(), fonts]
         if generate_prefab_meta:
             destinations.append(final_meta)
-        publication = Publication(task, PROJECT_ROOT / 'state/publications', destinations)
-        previous_prefab, moved_meta, previous_widgets = prepare_prefab_publication(
-            publication, ini, client, paths, legacy, manifest, generate_prefab_meta, PROJECT_ROOT / 'reports')
-        # Creator may write its own sidecar as soon as an unpaired Prefab appears.
-        if generate_prefab_meta or moved_meta:
-            publication.watch(final_meta)
-        kwargs.update(imported_font_root=fonts, atlas_destination=atlas_output_root,
-                      publication=publication, existing_prefab=final_prefab, work_root=task,
-                      previous_prefab=previous_prefab, previous_widgets=previous_widgets,
-                      atlas_asset_subdir=atlas_asset_subdir, manifest=manifest)
-        result = _convert_package(ini, out_root=task / 'package', **kwargs)
+        authored_widgets = []
+        audit_cache = {}
+        work = task
+        kwargs['imported_font_root'] = fonts
+        while True:
+            publication = Publication(task, journal, destinations)
+            publication.expected.update(observed)
+            previous_prefab, moved_meta, previous_widgets = prepare_prefab_publication(
+                publication, ini, client, paths, legacy, manifest, generate_prefab_meta, PROJECT_ROOT / 'reports',
+                keep_grouped=keep_grouped)
+            if generate_prefab_meta or moved_meta:
+                publication.watch(final_meta)
+            package = work / 'package'
+            try:
+                result = _convert_package(ini, out_root=package,
+                    atlas_destination=atlas_output_root, publication=publication, existing_prefab=final_prefab,
+                    work_root=work, previous_prefab=previous_prefab, previous_widgets=previous_widgets,
+                    atlas_asset_subdir=atlas_asset_subdir, manifest=manifest, authored_widgets=authored_widgets,
+                    audit_cache=audit_cache, **kwargs)
+                break
+            except MoreWidgetSources as found:
+                # Only a matched owner in the actual Creator graph may expand the bundle.
+                # Reprepare all reached subtrees together so shared atlases, fonts and the
+                # game index see their combined requirements. No pass has published yet.
+                authored_widgets.extend(found.rows)
+                observed = publication.expected.copy()
+                work = task / f'p{len(authored_widgets)}'
+                if progress:
+                    progress(f'从已有预制的 INI 来源找到 {len(found.rows)} 个动态模板，纳入本次转换')
         report.update({k: v for k, v in result.report.items() if k in
                        {'stages', 'warnings', 'sourceNodes', 'targetNodes', 'simplifications', 'visualBindings', 'localizationTables',
                         'hdCapabilities', 'targetProject', 'luaBindMerge',
@@ -423,7 +489,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             raise RuntimeError(result.report.get('error', 'Conversion failed'))
         if result.report.get('resourceReferences', {}).get('unresolved'):
             raise RuntimeError('Unresolved resource references; final files were not published')
-        visual = read_json(task / 'package/visual-assets.json')
+        visual = read_json(package / 'visual-assets.json')
         if visual['unknowns']:
             raise RuntimeError('Resource preparation has unresolved items; see temporary visual-assets.json')
         publication.add(result.prefab_path, final_prefab)
@@ -432,13 +498,13 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         final_prefabs = [final_prefab]
         for widget in report.get('widgets', []):
             source = Path(widget['prefab'])
-            target = final_prefab.parent / source.name
+            target = assets / widget['assetPath'] if 'assetPath' in widget else final_prefab.parent / source.name
             publication.add(source, target)
             if generate_prefab_meta:
                 publication.add(source.with_suffix('.prefab.meta'), target.with_suffix('.prefab.meta'))
             widget['prefab'] = str(target)
             final_prefabs.append(target)
-        staged_assets = task / 'package/project/assets'
+        staged_assets = package / 'project/assets'
         reused_files = {Path(target).resolve(): Path(source) for target, source in visual.get('reusedFiles', {}).items()}
         reused_stage_paths = set(reused_files.values())
         for sub, target_root in resource_roots.items():
@@ -488,8 +554,8 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         report_dir.mkdir(parents=True, exist_ok=True)
         write_json(report_dir / 'resource-identities.json', identities)
         for name in ('simplification-review', 'decisions'):
-            write_json(report_dir / (name+'.json'), read_json(task / 'package' / (name+'.json')))
-        contract = read_json(task / 'package/runtime-contract.json')
+            write_json(report_dir / (name+'.json'), read_json(package / (name+'.json')))
+        contract = read_json(package / 'runtime-contract.json')
         write_json(report_dir / 'runtime-summary.json', {k: contract.get(k) for k in ('required', 'status', 'unknowns', 'bindings', 'targetRuntimeVerified')})
         if report.get('widgetManifest'):
             widget_report = read_json(Path(result.report['artifacts']['widgets']))

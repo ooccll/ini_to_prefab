@@ -2,13 +2,23 @@
 from __future__ import annotations
 
 import ctypes
+import ntpath
 import os
+import re
 import shutil
 import tempfile
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .toolkit import PROJECT_ROOT
+
+
+def valid_windows_filename(name: str) -> bool:
+    if not name or name.endswith((' ', '.')) or re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
+        return False
+    if hasattr(ntpath, 'isreserved'):
+        return not ntpath.isreserved(name)
+    return not PureWindowsPath(name).is_reserved()
 
 
 def filesystem_path(path: Path, *, descendants=False) -> Path:

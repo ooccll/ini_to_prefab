@@ -2,20 +2,11 @@
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 import json
-import ntpath
-from pathlib import Path, PureWindowsPath
-import re
+from pathlib import Path
 import uuid
 
 from .toolkit import read_json, sha256
-
-
-def _valid_filename(name):
-    if not name or name.endswith((' ', '.')) or re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
-        return False
-    if hasattr(ntpath, 'isreserved'):
-        return not ntpath.isreserved(name)
-    return not PureWindowsPath(name).is_reserved()
+from .workspace import valid_windows_filename
 
 
 def generated_clip_uuid(asset):
@@ -74,7 +65,7 @@ def plan_missing_clips(builder, prefab, lookup_warnings):
             builder.report['warnings'].append(warning)
             continue
         try:
-            if not _valid_filename(name) or names[name.casefold()] != 1:
+            if not valid_windows_filename(name) or names[name.casefold()] != 1:
                 raise ValueError('节点名无法对应唯一的动画文件名')
             sequence, loop = _sequence(builder, name, builder.sections[name])
             folders = prefab.relative_to(assets).parts[1:-1]
@@ -155,7 +146,7 @@ def create_clip_files(clips, output, dry_run):
                 raise ValueError('生成动画片段需要位于 Creator assets 内的输出目录')
             asset = Path(spec['asset'])
             if (len(asset.parts) < 3 or asset.parts[0] != 'Animation' or asset.name != name + '.anim'
-                    or not all(_valid_filename(p) for p in asset.parts)):
+                    or not all(valid_windows_filename(p) for p in asset.parts)):
                 raise ValueError(f'Invalid animation path: {asset}')
             clip = assets / asset
             meta = clip.with_suffix('.anim.meta')
