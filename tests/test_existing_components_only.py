@@ -74,6 +74,27 @@ def test_old_script_plans_are_rejected_before_any_write(tmp_path, runtime_assets
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize('settings,mode,partial', [
+    ({'Type': '2', 'MultiLine': '0', 'Password': '0'}, 0, True),  # LoginRename / Edit_Answer
+    ({'Type': '2', 'MultiLine': '1'}, 0, False),
+    ({'Type': '2', 'MultiLine': '1', 'Password': '1'}, 6, False),
+    ({'Type': '1'}, 6, True),
+    ({'Type': '1', 'MultiLine': '1'}, 0, True),
+    ({'Type': '0'}, 2, False),
+    ({'Type': '0', 'MultiLine': '1'}, 2, True),
+    ({}, 2, False),
+])
+def test_native_editbox_input_mode(settings, mode, partial):
+    _, objs, report = build({'Edit': {'._WndType': 'WndEdit', '._Parent': 'Root', **settings}})
+    edit = next(obj for obj in objs if obj['__type__'] == 'cc.EditBox')
+    assert edit['_N$inputMode'] == mode
+    warnings = [w for w in report['warnings'] if w['code'] == 'editbox_input_mode_partial']
+    assert len(warnings) == int(partial)
+    if partial:
+        assert warnings[0]['node'] == 'Edit'
+        assert warnings[0]['source'] == {key: settings.get(key, '0') for key in ('Type', 'MultiLine', 'Password')}
+
+
 def test_native_editbox_keeps_correct_references_and_placeholder_styles():
     _, objs, report = build({'Edit': {'._WndType': 'WndEdit', '._Parent': 'Root', 'Width': '100', 'Height': '40',
         'PaddingLeft': '4', 'PaddingRight': '6', 'PaddingTop': '3', 'PaddingBottom': '5',
@@ -84,7 +105,7 @@ def test_native_editbox_keeps_correct_references_and_placeholder_styles():
         visual_assets={'images': {}, 'fonts': {}, 'fontStyles': {'2': {'fontUuid': 'font2', 'fontSize': 24, 'color': [0, 0, 0]}}})
     edit = next(o for o in objs if o.get('__type__') == 'cc.EditBox')
     assert edit['_string'] == 'global'
-    assert edit['_N$inputFlag'] == 0 and edit['_N$inputMode'] == 6
+    assert edit['_N$inputFlag'] == 0 and edit['_N$inputMode'] == 2
     assert 'textLabel' not in edit and 'inputFlag' not in edit
     text, placeholder = (objs[edit[key]['__id__']] for key in ('_N$textLabel', '_N$placeholderLabel'))
     assert placeholder['_string'] == 'private'

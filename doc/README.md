@@ -112,7 +112,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 | 按钮 / 复选框 | HD 支持普通按钮四态字体和特效、勾选框八态图和特效及五项字体。分页继续使用 ToggleObject/ToggleGroup | 多帧状态组、独立禁用悬停和无法唯一绑定的文字或特效保留源证据及告警 |
 | Animate | 优先复用界面目录中与节点同名的 `.anim`。缺少片段时，按源 UITex 动画组的帧序、每帧毫秒数、方向和循环次数生成 `assets/Animation/<Prefab 相对目录>/<Prefab 名>/<节点名>.anim`，绑定到 `cc.Animation` 并自动播放。重新转换沿用已有片段和 UUID。LoopCount=0 保持静止 | 候选有歧义、资源损坏、缺帧或帧间隔无法还原时保留静态画面并记录告警。播放使用 Cocos 累计时间，卡顿后的当前帧可能与旧客户端不同 |
 | Text | 使用 Label。支持相应能力的 DX 可转换竖排、列方向和间距。多行全显在文字框可扩张时使用横排 ResizeHeight 或竖排 ResizeWidth。在已映射的 FlexHandle Grid 内，固定宽高文字沿用固定排版尺寸。有布局快照时保留序列化初始矩形，刷新后的差异记录在 layoutRefresh | 支持相应开关的 DX 可转换横排单行固定框的 `AutoEtc` 与 `AutoTip`。不能等价表达的文字排版记录源设置与告警 |
-| WndEdit | 按目标工程实际存储格式使用 _N$textLabel/_N$placeholderLabel/_N$background 组件引用及 _N$inputFlag/_N$inputMode；保留独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox，不能等价的设置告警 |
+| WndEdit | 数字（`Type=0` 或缺省）映射为 `NUMERIC(2)`。英文（`Type=1`）单行用 `SINGLE_LINE(6)`，多行用 `ANY(0)`。汉字（`Type=2`）用 `ANY(0)`。密码框启用密码遮罩，文本密码使用 `SINGLE_LINE(6)`。保留文本和占位标签、背景组件引用、独立字符串表、字体、颜色、透明度、初始内边距和偏移 | `ANY` 允许换行，英文模式也可输入中文。输入模式和源约束的差异见 `editbox_input_mode_partial` 告警。初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox |
 | WndNewScrollBar | HD 工程把直属轨道、滑块及方向按钮绑定到 `cc.Scrollbar` 和 `cc.ScrollView`，按源步长换算滚轮与按钮位移。满足迁移条件的同级方向按钮移入轨道 | 无法迁移的方向按钮、不能等价的翻页距离、双轴滚轮和滚动动画在报告中说明。旧工程沿用已有的显示同步映射 |
 | FlexHandle / WndFlexContainer | DX 按主轴和换行生成横排、竖排或 Grid，支持起点、居中和两侧均分。起点或居中的 Grid 可保留子项四边外边距，经过等分核对的单行布局可用 CHILDREN | 反向排列、非等分伸缩、自动边距、均分与有效外边距组合等情况保留静态结果与告警。旧目标沿用原有 Flex 映射。见 [DX 布局映射](dx-feature-integration.md#39-layout-居中和平均分布) |
 

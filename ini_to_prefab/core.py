@@ -37,6 +37,11 @@ ALIGN = {"TOP": 1, "TOPCENTER": 1, "TOPLEFT": 1 | 8, "TOPRIGHT": 1 | 32,
 # Default position refresh mode. HD size-following Widgets use ALWAYS.
 WIDGET_ALIGN_MODE = 1
 
+# cc.EditBox.InputMode values in the Creator 2.4.9 prefab format.
+EDITBOX_ANY = 0
+EDITBOX_NUMERIC = 2
+EDITBOX_SINGLE_LINE = 6
+
 
 @dataclass
 class ConversionOptions:
@@ -1380,10 +1385,34 @@ class PrefabBuilder:
                 self.report['warnings'].append({'code': 'native_behavior_partial', 'node': name,
                     'fields': fields, 'reason': 'Initial properties retained; no custom component or runtime script is generated'})
 
+    def _editbox_input_mode(self, name: str, cfg: dict[str, str], password: bool) -> int:
+        edit_type = _int(cfg.get('Type'))
+        multiline = _bool(cfg.get('MultiLine')) and not password
+        reason = None
+        if edit_type == 2:  # Chinese IME
+            mode = EDITBOX_SINGLE_LINE if password else EDITBOX_ANY
+            if not password and not multiline:
+                reason = 'ANY enables Chinese input and also allows line breaks in this single-line field.'
+        elif edit_type == 1:  # English
+            mode = EDITBOX_ANY if multiline else EDITBOX_SINGLE_LINE
+            reason = 'The native text mode also accepts characters outside the source English input range.'
+        else:  # InitWndEdit defaults to numeric with the character filter flags cleared.
+            mode = EDITBOX_NUMERIC
+            if multiline:
+                reason = 'NUMERIC supports a single line while the source also accepts line breaks.'
+            elif password:
+                reason = 'The web password input masks text but does not enforce the numeric filter.'
+        if reason:
+            self.report['warnings'].append({'code': 'editbox_input_mode_partial', 'node': name,
+                'source': {key: cfg.get(key, '0') for key in ('Type', 'MultiLine', 'Password')},
+                'inputMode': mode, 'reason': reason})
+        return mode
+
     def _editbox(self, name: str, node_id: int, cfg: dict[str, str]) -> tuple[list[int], list[int]]:
         child_ids: dict[str, int] = {}
         label_ids = {}
         child_object_ids: list[int] = []
+        password = _bool(cfg.get('Password'))
         text = self._text_value(cfg, '$Text')
         placeholder_cfg = dict(cfg, OrgText=cfg.get('OrgPlaceholder', '0'), TableType=cfg.get('PlaceholderTableType', '0'))
         placeholder = self._text_value(placeholder_cfg, '$Placeholder')
@@ -1416,7 +1445,7 @@ class PrefabBuilder:
                 comp = components[0] if components else None
             else:
                 label_cfg = dict(cfg)
-                label_cfg.update(OrgText='1', **{'$Text': '\u25cf' * len(text) if _bool(cfg.get('Password')) else text})
+                label_cfg.update(OrgText='1', **{'$Text': '\u25cf' * len(text) if password else text})
                 if child_name == "PLACEHOLDER_LABEL":
                     label_cfg.update({'$Text': placeholder, 'FontScheme': cfg.get('PlaceholderFontScheme','0'),
                         'FontColor':cfg.get('PlaceholderFontColor',''), 'HAlign':cfg.get('PlaceholderHAlign','0'),
@@ -1436,8 +1465,8 @@ class PrefabBuilder:
                 "_N$textLabel": {"__id__": label_ids["TEXT_LABEL"]},
                 "_N$placeholderLabel": {"__id__": label_ids["PLACEHOLDER_LABEL"]},
                 "_N$background": {"__id__": label_ids["BACKGROUND_SPRITE"]} if label_ids['BACKGROUND_SPRITE'] is not None else None,
-                "_N$inputFlag": 0 if _bool(cfg.get("Password")) else 5,
-                "_N$inputMode": 2 if _int(cfg.get("Type"), 0) == 2 else (0 if _bool(cfg.get("MultiLine")) else 6),
+                "_N$inputFlag": 0 if password else 5,
+                "_N$inputMode": self._editbox_input_mode(name, cfg, password),
                 "_id": ""}
         return [self.add(edit)], child_object_ids
 
