@@ -88,14 +88,15 @@ def test_normalized_handle_preserves_background_and_world_positions(tmp_path, ne
     {'Background': {'EventID': '512', 'LockShowAndHide': '1'}},
     {'Track': {'Type': '0'}},
 ])
-def test_failed_normalization_leaves_original_tree_intact(overrides):
+def test_handle_normalization_is_optional_for_scrollbar_binding(overrides):
     b, objects, report = build_hd(inset_handle(**overrides), layout_arrangement=True)
-    assert not any(o['__type__'] == 'cc.Scrollbar' for o in objects)
-    assert not any(o.get('_migrationOrigin', {}).get('role') == 'handle-scroll-view' for o in objects)
-    assert objects[b.node_ids['Content']]['_parent'] == {'__id__': b.node_ids['Background']}
-    assert objects[b.node_ids['Track']]['_parent'] == {'__id__': b.node_ids['Scroll']}
-    assert next(o for o in objects if o['__type__'] == 'cc.ScrollView')['node'] == {'__id__': b.node_ids['Scroll']}
-    assert any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
+    scroll, = [o for o in objects if o['__type__'] == 'cc.ScrollView']
+    bar = objects[scroll['_N$verticalScrollBar']['__id__']]
+    assert objects[bar['node']['__id__']]['_parent'] == scroll['node']
+    assert bar['handleButton'] and scroll['content'] == {'__id__': b.node_ids['Content']}
+    if 'Content' in overrides or 'Background' in overrides:
+        assert objects[b.node_ids['Content']]['_parent'] == {'__id__': b.node_ids['Background']}
+    assert not any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
 
 
 @pytest.mark.parametrize('hidden', [False, True], ids=['mouse-area', 'initially-hidden'])
@@ -179,15 +180,40 @@ def test_arrow_state_does_not_prevent_binding_when_view_is_normalized(vertical, 
 
 
 @pytest.mark.parametrize('nested', [False, True])
-def test_invalid_second_axis_is_atomic_only_when_structure_changes(nested):
+def test_missing_second_track_does_not_cancel_first_axis(nested):
     sections = inset_handle() if nested else scene()
     sections['Scroll']['HorScrollBar'] = 'MissingTrack'
     b, objects, report = build_hd(sections, layout_arrangement=True)
     bars = [o for o in objects if o['__type__'] == 'cc.Scrollbar']
-    assert len(bars) == (0 if nested else 1)
+    assert len(bars) == 1
     assert any(w['code'] == 'native_scrollbar_unmapped' and w['node'] == 'MissingTrack' for w in report['warnings'])
-    if nested:
-        assert objects[b.node_ids['Content']]['_parent'] == {'__id__': b.node_ids['Background']}
+    scroll = next(o for o in objects if o['__type__'] == 'cc.ScrollView')
+    assert scroll['horizontal'] and scroll['vertical'] and scroll['_N$verticalScrollBar']
+    assert '_N$horizontalScrollBar' not in scroll
+
+
+@pytest.mark.skipif(not DEFAULT_ASSETS_ROOT.is_dir() or not shutil.which('node'),
+                    reason='requires the installed HD Creator project and Node.js')
+@pytest.mark.parametrize('has_thumb', [True, False])
+def test_hidden_scrollbar_exports_a_scrollable_view(has_thumb):
+    sections = scene(Scroll={'ScrollButtonUp': ''}, Track={'LockShowAndHide': '1', 'Alpha': '0'})
+    if not has_thumb:
+        del sections['Thumb']
+    _, objects, _ = build_hd(sections)
+    result = subprocess.run(['node', str(Path(__file__).with_name('verify_hd_export.js')), '-',
+                             str(DEFAULT_ASSETS_ROOT.parent)], input=json.dumps(objects),
+                            capture_output=True, text=True, encoding='utf-8', timeout=60, check=True)
+    scroll, = json.loads(result.stdout)['root']['children']
+    view = scroll['object']
+    assert view['direction'] == 'Vertical' and not view.get('showScrollBar')
+    assert view['innerContainerSize']['h'] == 200
+    if has_thumb:
+        bar = view['verticalScrollBar']
+        assert bar['handlePath'] == 'Thumb' and not bar.get('decrementButtonPath')
+        assert bar['incrementButtonPath'] == 'ArrowContainer/ArrowNext'
+        assert bar['track']['object']['enabled'] is False and not bar.get('wheelScrollStep')
+    else:
+        assert not view.get('verticalScrollBar')
 
 
 @pytest.mark.skipif(not DEFAULT_ASSETS_ROOT.is_dir() or not shutil.which('node'),

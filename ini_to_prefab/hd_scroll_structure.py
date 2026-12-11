@@ -8,9 +8,9 @@ from .item_events import MOUSE_EVENT_AREA, event_mask
 from .node_identity import source_section
 
 
-def normalize_handle_view(builder, owner):
+def normalize_handle_view(builder, owner, candidates, arrow_uses):
     # Imported lazily: hd_scrollbars also uses this normalization pass.
-    from .hd_scrollbars import _children, _component_ids, _parent, _source_arrow
+    from .hd_scrollbars import _children, _component_ids, _parent
 
     cfg = builder.sections[owner]
     name = cfg.get('ScrollHandle')
@@ -18,18 +18,15 @@ def normalize_handle_view(builder, owner):
         return None
     oid, cid = builder.node_ids[owner], builder.node_ids.get(name)
     scrolls = _component_ids(builder, oid, 'cc.ScrollView')
-    if cid is None or len(scrolls) != 1:
+    if cid is None or len(scrolls) != 1 or builder.objects[scrolls[0]]['content'] != {'__id__': cid}:
         return None
     objects = builder.objects
     host, content = objects[oid], objects[cid]
     if (_parent(builder, cid) == oid
             and all(_same(_local_edge(content, host, axis), 0) for axis in (False, True))):
         return None
-    tracks = [cfg[key] for key in ('VerScrollBar', 'HorScrollBar') if cfg.get(key)]
-    arrows = [_source_arrow(builder, owner, cfg.get(key, ''))
-              for field, keys in (('VerScrollBar', ('ScrollButtonUp', 'ScrollButtonDown')),
-                                  ('HorScrollBar', ('ScrollButtonLeft', 'ScrollButtonRight')))
-              if cfg.get(field) for key in keys]
+    tracks = [row['track'] for row in candidates]
+    arrows = [arrow for row in candidates for arrow in row['arrows'] if arrow]
     controls = {builder.node_ids.get(n) for n in (*tracks, *arrows)}
     # A mouse-area Handle keeps its Button and fixed siblings at the old path.
     # Moving its scroll content only changes which ancestors receive item events.
@@ -108,7 +105,7 @@ def normalize_handle_view(builder, owner):
 
     # Disabled, hidden and transparent arrows still belong to their declared
     # track. Only genuinely shared controls cannot be moved to a unique owner.
-    fixed_arrows = {builder.node_ids[n] for n in arrows if arrows.count(n) > 1}
+    fixed_arrows = {builder.node_ids[n] for n in arrows if arrow_uses[n] > 1}
     moved = [cid, *(i for i in _children(builder, oid) if i in controls - fixed_arrows)]
     source_paths = {objects[i]['_name']: path(i) for i in moved}
     # Keep the original WndScroll and its fixed background as ordinary nodes.

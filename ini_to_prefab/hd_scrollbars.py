@@ -1,7 +1,7 @@
 """Bind authored legacy scrollbars to the installed HD ScrollView extension."""
 
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 from copy import copy, deepcopy
 
 from .button_image_layout import has_custom_button_image
@@ -54,14 +54,22 @@ def _protect_path(builder, node_id):
     return parent
 
 
-def _control_path(builder, control, track):
+def _control_path(builder, control, track, *, limitations=None):
     path = []
     node = control
     while node != track:
-        if node is None or _projecting(builder, node):
-            raise ValueError('Control is outside the track or crosses a projected subtree')
+        if node is None:
+            raise ValueError('Control is outside the track')
         path.append(builder.objects[node]['_name'])
-        node = _protect_path(builder, node)
+        try:
+            if _projecting(builder, node):
+                raise ValueError('Control crosses a projected subtree')
+            _protect_path(builder, node)
+        except ValueError as exc:
+            if limitations is None:
+                raise
+            limitations.append(f'{path[-1]} 保留 Creator 组件引用，HD 导出路径需要复核：{exc}')
+        node = _parent(builder, node)
     return '/'.join(reversed(path))
 
 
@@ -74,7 +82,7 @@ def _within(builder, node, ancestor):
 def _source_arrow(builder, owner, raw):
     # KWndStation::SearchWindow recursively looks up window names ignoring case.
     if not raw:
-        raise ValueError('Source KWndScroll needs both direction buttons')
+        raise ValueError('未声明此方向按钮')
     matches = [name for name in builder._subtree_names(owner)
                if name.casefold() == raw.casefold()
                and builder.sections[name].get('._WndType', '').startswith('Wnd')]
@@ -92,14 +100,16 @@ def _button_component(builder, name):
 
 
 def _source_thumb(builder, track):
-    # LinkScroll binds a directly parented WndButton, with the last match
-    # replacing earlier ones. Require a unique button rather than infer order
-    # across authored controls. KGUI does not use SlideBtn to choose it.
+    # LinkScroll calls BindSlideButton in source order. Each call replaces the
+    # previous button, even when the editor's SlideBtn field is stale.
     children = [name for name in builder.children.get(track, ())
                 if builder.sections[name].get('._WndType') == 'WndButton']
-    if len(children) != 1:
-        raise ValueError('Track must have one unambiguous direct WndButton thumb')
-    return children[0]
+    if children:
+        return children[-1]
+    declared = builder.sections[track].get('SlideBtn')
+    if declared in builder.node_ids and declared != track and declared in builder._subtree_names(track):
+        return declared
+    return None
 
 
 def _inset_layout(builder, owner_id, content_id, content_name):
@@ -183,66 +193,121 @@ def _apply_inset_layout(builder, candidate):
             'targetHeight': height}
 
 
-def _candidate(builder, owner, track, axis, arrow_keys, *, owner_id=None):
-    owner_cfg = builder.sections[owner]
-    if owner_cfg.get('._WndType') != 'WndScroll':
-        raise ValueError('Declared track owner is not a source WndScroll')
-    oid = builder.node_ids[owner] if owner_id is None else owner_id
-    scroll_ids = _component_ids(builder, oid, 'cc.ScrollView')
-    if len(scroll_ids) != 1:
-        raise ValueError('Track owner requires one cc.ScrollView')
-    sid = scroll_ids[0]
-    scroll = builder.objects[sid]
-    source_content = [key for key in ('ScrollHandle', 'ScrollContainer') if owner_cfg.get(key)]
-    content_id = (scroll.get('_N$content') or {}).get('__id__')
-    if content_id is None or len(source_content) != 1 or _parent(builder, content_id) != oid:
-        raise ValueError('ScrollView requires one explicitly bound direct content node')
-    content_name = owner_cfg[source_content[0]]
-    allowed_content = ({'Handle', 'FlexHandle', 'TreeLeaf'} if source_content[0] == 'ScrollHandle'
-                       else {'WndContainer', 'WndList', 'WndTreeList', 'WndFlexContainer'})
-    authored_id = builder.node_ids.get(content_name)
-    origin = builder.objects[content_id].get('_migrationOrigin', {})
-    wrapped_handle = (source_content[0] == 'ScrollHandle' and origin.get('role') == 'handle-scroll-content'
-                      and origin.get('owner') == owner and authored_id is not None
-                      and _parent(builder, authored_id) == content_id)
-    if ((authored_id != content_id and not wrapped_handle) or
-            builder.sections.get(content_name, {}).get('._WndType') not in allowed_content):
-        raise ValueError('Declared scroll content does not have its source handle or container type')
-    cfg = builder.sections.get(track, {})
+def _resolve_axis(builder, owner, track, axis, arrow_keys):
+    oid = builder.node_ids[owner]
+    scrolls = _component_ids(builder, oid, 'cc.ScrollView')
+    if len(scrolls) != 1:
+        raise ValueError('无法定位唯一的 cc.ScrollView')
+    sid = scrolls[0]
     bid = builder.node_ids.get(track)
-    if (cfg.get('._WndType') != 'WndNewScrollBar' or bid is None or bid == content_id or
-            _parent(builder, bid) != oid or _projecting(builder, bid)):
-        raise ValueError('Track must be an exportable direct WndNewScrollBar sibling of the content')
-    if bool(int(cfg.get('Type') or '0')) != (axis == 'vertical'):
-        raise ValueError('Source scrollbar axis differs from the declared ScrollView axis')
-    _protect_path(builder, bid)
-    for sibling in builder.children[owner]:
-        other = builder.sections[sibling]
-        if (sibling != track and other.get('._WndType') == 'WndNewScrollBar' and
-                bool(int(other.get('Type') or '0')) == (axis == 'vertical')):
-            raise ValueError('Multiple direct source tracks compete for the same axis')
+    if bid is None or bid == oid or not _within(builder, bid, oid):
+        raise ValueError('声明的轨道不存在或不属于此滚动框')
+    content_id = (builder.objects[sid].get('_N$content') or {}).get('__id__')
+    if content_id is None or _within(builder, content_id, bid):
+        raise ValueError('无法区分轨道和滚动内容')
+    limits = []
     thumb = _source_thumb(builder, track)
-    tid = builder.node_ids[thumb]
-    hid = _button_component(builder, thumb)
-    handle_path = _control_path(builder, tid, bid)
+    tid = builder.node_ids.get(thumb)
+    handles = _component_ids(builder, tid, 'cc.Button') if tid is not None else []
+    field = 'handleButton'
+    if not handles and tid is not None:
+        tid = builder.sprite_targets.get(thumb, tid)
+        handles = _component_ids(builder, tid, 'cc.Sprite')
+        field = '_N$handle'
+    handle = handles[0] if len(handles) == 1 else None
+    path = None
+    if handle is None:
+        limits.append('没有可引用的滑块 Button 或 Sprite，保留轨道引用并停用滚动条组件，HD 导出保留滚动视口')
+    else:
+        path = _control_path(builder, tid, bid, limitations=limits)
+    cfg = builder.sections[track]
+    if bool(_ini_int(cfg, 'Type')) != (axis == 'vertical'):
+        limits.append('轨道 Type 与声明方向不同，使用滚动框声明的方向')
+    if cfg.get('._WndType') != 'WndNewScrollBar':
+        limits.append('声明的轨道类型与 WndNewScrollBar 不同，按实际节点接线')
+    if handle is not None and field == '_N$handle':
+        limits.append('源滑块只提供 Sprite，Creator 可同步滑块位置，按钮交互需要 Button')
+    arrows = []
+    for key in arrow_keys:
+        raw = builder.sections[owner].get(key)
+        try:
+            arrow = _source_arrow(builder, owner, raw)
+            if arrow == thumb:
+                raise ValueError('方向按钮与滑块引用相同')
+        except ValueError as exc:
+            arrow = None
+            limits.append(f'{key}={raw or ""}: {exc}')
+        arrows.append(arrow)
+    return {'scroll': owner, 'axis': axis, 'arrowKeys': arrow_keys, 'arrows': arrows,
+            'ownerId': oid, 'scrollId': sid, 'track': track, 'trackId': bid, 'thumb': thumb,
+            'handle': handle, 'handleId': tid, 'handleField': field, 'handlePath': path,
+            'limitations': limits}
+
+
+def _promote_track(builder, candidate):
+    """HD exports a linked track as a direct child. Compose its original ancestor transforms."""
+    from .transforms import decompose, multiply
+
+    track, owner = candidate['trackId'], candidate['ownerId']
+    old_parent = _parent(builder, track)
+    if old_parent == owner:
+        return
+    x = y = 0.
+    matrix = (1., 0., 0., 1.)
+    current = track
+    node = builder.objects[track]
+    while current != owner:
+        ancestor = builder.objects[current]
+        trs = ancestor['_trs']['array']
+        angle = math.radians(ancestor['_eulerAngles']['z'])
+        c, s = math.cos(angle), math.sin(angle)
+        sx, sy = trs[7:9]
+        skew = math.tan(math.radians(ancestor.get('_skewX', 0)))
+        linear = (c * sx, s * sx, c * sx * skew - s * sy, s * sx * skew + c * sy)
+        a, b, u, v = linear
+        x, y = trs[0] + a * x + u * y, trs[1] + b * x + v * y
+        matrix = multiply(linear, matrix)
+        if current != track:
+            node['_active'] = node['_active'] and ancestor['_active']
+            node['_opacity'] = round(node['_opacity'] * ancestor['_opacity'] / 255)
+        current = _parent(builder, current)
+    theta, sx, sy, skew = decompose(matrix)
+    trs = node['_trs']['array']
+    trs[:2] = [x, y]
+    trs[5:9] = [math.sin(theta / 2), math.cos(theta / 2), sx, sy]
+    node['_eulerAngles']['z'] = math.degrees(theta)
+    node['_skewX'] = math.degrees(skew)
+    for widget in _component_ids(builder, track, 'cc.Widget'):
+        if not builder.objects[widget].get('_target'):
+            builder.objects[widget]['_target'] = {'__id__': old_parent}
+    ref = {'__id__': track}
+    builder.objects[old_parent]['_children'].remove(ref)
+    builder.objects[owner]['_children'].append(ref)
+    node['_parent'] = {'__id__': owner}
+    candidate['limitations'].append('轨道移至 ScrollView 直属层，保留初始变换和显隐；原父级的动态变换和裁剪由业务界面处理')
+
+
+def _prepare_motion(builder, candidate):
+    owner, axis = candidate['scroll'], candidate['axis']
+    oid, bid = candidate['ownerId'], candidate['trackId']
+    content_id = builder.objects[candidate['scrollId']]['_N$content']['__id__']
+    cfg = builder.sections[owner]
+    content_name = cfg.get('ScrollContainer')
     inset = None
-    if (axis == 'vertical' and not owner_cfg.get('HorScrollBar') and not _ini_int(cfg, 'AutoResizeSlideButton')
+    if (axis == 'vertical' and not cfg.get('HorScrollBar')
+            and not _ini_int(builder.sections[candidate['track']], 'AutoResizeSlideButton')
+            and builder.node_ids.get(content_name) == content_id and _parent(builder, content_id) == oid
             and builder.sections[content_name].get('._WndType') == 'WndContainer'
             and builder.visual_assets['hdCapabilities'].get('layoutArrangement')):
         inset = _inset_layout(builder, oid, content_id, content_name)
-    attrs, limitations = scrollbar_motion(builder, owner, track, thumb, vertical=axis == 'vertical',
-                                          owner_id=oid, bar_id=bid, thumb_id=tid, content_id=content_id,
-                                          normalize_inset=inset is not None)
-    arrows = [_source_arrow(builder, owner, owner_cfg.get(key, '')) for key in arrow_keys]
-    if arrows[0] == arrows[1] or thumb in arrows:
-        raise ValueError('The thumb and two source direction buttons need distinct controls')
+    attrs, limits = scrollbar_motion(builder, owner, candidate['track'], candidate['thumb'],
+                                     vertical=axis == 'vertical', owner_id=oid, bar_id=bid,
+                                     thumb_id=candidate['handleId'], content_id=content_id,
+                                     normalize_inset=inset is not None)
     area = 'height' if axis == 'vertical' else 'width'
     no_overflow = builder.objects[content_id]['_contentSize'][area] <= builder.objects[oid]['_contentSize'][area]
-    return {'scroll': owner, 'ownerId': oid, 'track': track, 'axis': axis, 'arrowKeys': arrow_keys,
-            'trackId': bid, 'scrollId': sid, 'thumb': thumb,
-            'handle': hid, 'handlePath': handle_path, 'arrows': arrows,
-            'engine': attrs, 'limitations': list(limitations), 'noOverflow': no_overflow,
-            'contentId': content_id, 'contentInset': inset}
+    candidate.update(contentId=content_id, contentInset=inset, engine=attrs, noOverflow=no_overflow)
+    candidate['limitations'].extend(limits)
 
 
 def _activate_when_content_grows(builder, candidate, arrows):
@@ -251,7 +316,7 @@ def _activate_when_content_grows(builder, candidate, arrows):
     if not candidate['noOverflow']:
         return
     names = [candidate['track'], *arrows]
-    if _bool(builder.sections[candidate['track']].get('AutoHideSlideButton')):
+    if candidate['thumb'] and _bool(builder.sections[candidate['track']].get('AutoHideSlideButton')):
         names.append(candidate['thumb'])
     for name in names:
         # Hidden-layout probes reveal controls to measure their geometry. Only
@@ -279,8 +344,8 @@ def _place_on_track(builder, candidate, arrow):
 
     objects = builder.objects
     node, bar = objects[arrow_node_id], objects[track]
-    if not _transform_ok(node):
-        raise ValueError('Direction control uses incompatible transforms')
+    if not _transform_ok(node) or not _transform_ok(bar):
+        raise ValueError('方向按钮与轨道使用独立变换，保留按钮原层级')
     if node['_active'] and not bar['_active']:
         visibility = (builder.layout_facts or {}).get('nodes', {}).get(candidate['track'], {}).get('visibility', {})
         if not candidate['noOverflow'] or visibility.get('blockingAncestor') != candidate['track']:
@@ -301,7 +366,7 @@ def _place_on_track(builder, candidate, arrow):
 
 
 def _resize_thumb_image(builder, candidate):
-    if candidate['engine']['fixedHandleLength']:
+    if candidate['handle'] is None or candidate['handleField'] != 'handleButton' or candidate['engine']['fixedHandleLength']:
         return
     thumb = candidate['thumb']
     cfg = builder.sections[thumb]
@@ -338,16 +403,23 @@ def _bind(builder, candidate, arrow_uses):
     bid, sid = candidate['trackId'], candidate['scrollId']
     limitations = candidate['limitations']
     axis = candidate['axis']
-    references = {'handleButton': candidate['handlePath']}
+    references = {}
     bound_arrows = []
     moved = set()
     owner_id = candidate['ownerId']
     owner_children = _children(builder, owner_id)
     component = {'__type__': 'cc.Scrollbar', '_name': '', '_objFlags': 0,
-                 '_enabled': True, '_id': '', 'node': {'__id__': bid},
+                 '_enabled': candidate['handle'] is not None, '_id': '', 'node': {'__id__': bid},
                  '_N$direction': int(axis == 'vertical'), '_scrollView': {'__id__': sid},
-                 'handleButton': {'__id__': candidate['handle']}, **candidate['engine']}
+                 **candidate['engine']}
+    if component['_enabled']:
+        component[candidate['handleField']] = {'__id__': candidate['handle']}
+        references[candidate['handleField']] = candidate['handlePath']
+    if builder.objects[bid]['_opacity'] != 255:
+        component['_opacity'] = builder.objects[bid]['_opacity']
     for key, field, arrow in zip(candidate['arrowKeys'], ARROW_FIELDS, candidate['arrows']):
+        if not arrow:
+            continue
         try:
             if arrow_uses[arrow] > 1:
                 raise ValueError('Direction control is shared by multiple scrollbar slots')
@@ -381,14 +453,18 @@ def _bind(builder, candidate, arrow_uses):
     builder.objects[bid]['_components'].append({'__id__': cid})
     scroll = builder.objects[sid]
     scroll['_N$' + axis + 'ScrollBar'] = {'__id__': cid}
-    scroll['showScrollBar'] = True
+    track_node = builder.objects[bid]
+    if component['_enabled'] and track_node['_active'] and track_node['_opacity'] and not _bool(
+            builder.sections[track].get('LockShowAndHide')):
+        scroll['showScrollBar'] = True
     scroll[axis] = True
     other = next(entry for entry in AXES if entry[1] != axis)
     if not builder.sections[owner].get(other[0]):
         scroll[other[1]] = False
     binding = {'scroll': owner, 'direction': axis, 'thumb': candidate['thumb'],
-               'interactionMapped': True, 'references': references,
-               'sourceArrows': dict(zip(candidate['arrowKeys'], candidate['arrows'])),
+               'interactionMapped': component['_enabled'] and candidate['handleField'] == 'handleButton', 'references': references,
+               'sourceArrows': {key: arrow or builder.sections[owner].get(key)
+                                for key, arrow in zip(candidate['arrowKeys'], candidate['arrows'])},
                **candidate['engine'], 'limitations': limitations}
     if structure := candidate.get('structure'):
         binding['handleViewport'] = {k: v for k, v in structure.items() if k not in ('ownerId', 'limitations')}
@@ -401,7 +477,8 @@ def _bind(builder, candidate, arrow_uses):
     declared_thumb = builder.sections[track].get('SlideBtn')
     if declared_thumb and declared_thumb != candidate['thumb']:
         binding['sourceSlideBtn'] = declared_thumb
-        limitations.append(f"INI SlideBtn={declared_thumb} 与 KGUI 实际绑定的直属按钮 {candidate['thumb']} 不同")
+        if candidate['thumb']:
+            limitations.append(f"INI SlideBtn={declared_thumb} 与 KGUI 实际绑定的直属按钮 {candidate['thumb']} 不同")
     if moved:
         binding['reparentedArrows'] = [{'node': builder.objects[i]['_name'], 'sourceParent': owner,
                                        'targetParent': track} for i in before + after]
@@ -429,50 +506,68 @@ def _bind(builder, candidate, arrow_uses):
 def bind_hd_scrollbars(builder):
     from .hd_scroll_structure import normalize_handle_view
 
-    declarations = [(owner, cfg[field], axis, (decrement, increment))
-                    for owner, cfg in builder.sections.items()
-                    for field, axis, decrement, increment in AXES if cfg.get(field)]
-    track_uses = Counter(track for _, track, _, _ in declarations)
     candidates = []
-    arrow_uses = Counter()
-    for owner in dict.fromkeys(row[0] for row in declarations):
-        group = [row for row in declarations if row[0] == owner]
-        # Stage structural changes on a private graph. If any axis cannot bind,
-        # keep every source node and component intact, including other scrolls.
+    uses = Counter()
+    groups = defaultdict(list)
+    for owner, cfg in builder.sections.items():
+        if cfg.get('._WndType') != 'WndScroll':
+            continue
+        for field, axis, decrement, increment in AXES:
+            track = cfg.get(field)
+            if not track:
+                continue
+            try:
+                if track not in builder.node_ids or not _within(builder, builder.node_ids[track], builder.node_ids[owner]):
+                    matches = [name for name in builder._subtree_names(owner) if name.casefold() == track.casefold()]
+                    if len(matches) == 1:
+                        track = matches[0]
+                candidate = _resolve_axis(builder, owner, track, axis, (decrement, increment))
+            except ValueError as exc:
+                builder.report['warnings'].append({'code': 'native_scrollbar_unmapped', 'node': track,
+                                                   'scroll': owner, 'direction': axis, 'reason': str(exc)})
+                continue
+            groups[track].append(candidate)
+
+    # One physical track can belong to one ScrollView axis. Prefer its nearest
+    # declaring ancestor and, for a two-axis claim, the track's own direction.
+    by_owner = defaultdict(list)
+    for track, claims in groups.items():
+        owners = {row['ownerId'] for row in claims}
+        parent = _parent(builder, claims[0]['trackId'])
+        while parent not in owners:
+            parent = _parent(builder, parent)
+        direction = 'vertical' if _ini_int(builder.sections[track], 'Type') else 'horizontal'
+        local = [row for row in claims if row['ownerId'] == parent]
+        selected = next((row for row in local if row['axis'] == direction), local[0])
+        by_owner[selected['scroll']].append(selected)
+        for row in claims:
+            if row is not selected:
+                builder.report['warnings'].append({'code': 'native_scrollbar_unmapped', 'scroll': row['scroll'],
+                    'node': track, 'direction': row['axis'],
+                    'reason': f"同一轨道只能归属一个轴，已绑定 {selected['scroll']} / {selected['axis']}"})
+    # Node IDs are allocated parent-first. Lift descendants before their
+    # ancestors so a promoted track cannot carry another owner's track away.
+    selected_tracks = [row for group in by_owner.values() for row in group]
+    for row in sorted(selected_tracks, key=lambda r: r['trackId'], reverse=True):
+        _promote_track(builder, row)
+        uses.update(arrow for arrow in row['arrows'] if arrow)
+    for owner, group in by_owner.items():
         trial = copy(builder)
         trial.objects = deepcopy(builder.objects)
         try:
-            if any(track_uses[track] != 1 for _, track, _, _ in group):
-                raise ValueError('Source track is declared by multiple owners or axes')
-            structure = normalize_handle_view(trial, owner)
-            if structure is None:
-                # Existing direct content does not require a structural transaction.
-                # Keep its independent-axis behavior if the other track is invalid.
-                for _, track, axis, keys in group:
-                    try:
-                        candidate = _candidate(builder, owner, track, axis, keys)
-                    except ValueError as exc:
-                        builder.report['warnings'].append({'code': 'native_scrollbar_unmapped', 'node': track,
-                                                          'scroll': owner, 'direction': axis, 'reason': str(exc)})
-                    else:
-                        candidates.append(candidate)
-                        arrow_uses.update(candidate['arrows'])
-                continue
-            staged = [_candidate(trial, owner, track, axis, keys,
-                                 owner_id=structure['ownerId'])
-                      for _, track, axis, keys in group]
+            structure = normalize_handle_view(trial, owner, group, uses)
         except ValueError as exc:
-            for _, track, axis, _ in group:
-                builder.report['warnings'].append({'code': 'native_scrollbar_unmapped', 'node': track,
-                                                  'scroll': owner, 'direction': axis, 'reason': str(exc)})
-        else:
+            structure = None
+            for row in group:
+                row['limitations'].append(f'保留源内容层级和滚动引用：{exc}')
+        if structure:
             builder.objects[:] = trial.objects
+            builder.report['warnings'][:] = [w for w in builder.report['warnings']
+                if not (w.get('code') == 'scroll_nested_viewport_review' and w.get('node') == owner)]
+        for row in group:
             if structure:
-                builder.report['warnings'][:] = [w for w in builder.report['warnings']
-                    if not (w.get('code') == 'scroll_nested_viewport_review' and w.get('node') == owner)]
-            for candidate in staged:
-                candidate['structure'] = structure
-                candidates.append(candidate)
-                arrow_uses.update(candidate['arrows'])
-    for candidate in candidates:
-        _bind(builder, candidate, arrow_uses)
+                row.update(ownerId=structure['ownerId'], structure=structure)
+            _prepare_motion(builder, row)
+            candidates.append(row)
+    for row in candidates:
+        _bind(builder, row, uses)

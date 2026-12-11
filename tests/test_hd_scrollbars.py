@@ -54,7 +54,7 @@ def inset_scene(content_overrides=None):
 @pytest.mark.parametrize(('base_top', 'base_bottom'), [(0, 0), (3, 4)])
 def test_inset_window_container_keeps_initial_row_position_and_binds_scrollbar(base_top, base_bottom):
     sections = inset_scene({'PaddingTop': str(base_top), 'PaddingBottom': str(base_bottom)})
-    baseline, before, _ = build_hd(sections)
+    baseline, before, _ = build(sections)
     builder, objects, report = build_hd(sections, layout_arrangement=True,
                                         lua_referenced_sections={'ArrowNext'})
     scroll_id, content_id = (builder.node_ids[name] for name in ('Scroll', 'Content'))
@@ -117,8 +117,8 @@ def test_unsupported_inset_window_container_keeps_source_geometry(content_overri
     source_height = int(content_overrides.get('Height', '175'))
     assert content['_contentSize']['height'] == source_height
     assert content['_trs']['array'][1] == 194 / 2 - 7 - source_height / 2
-    assert not scroll['showScrollBar'] and '_N$verticalScrollBar' not in scroll
-    assert any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
+    assert objects[scroll['_N$verticalScrollBar']['__id__']]['node'] == {'__id__': builder.node_ids['Track']}
+    assert not any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
 
 
 @pytest.mark.parametrize(('vertical', 'implicit', 'step'), [(True, False, 20), (False, True, 10)])
@@ -295,35 +295,81 @@ def test_no_overflow_scroll_controls_use_visibility_before_hidden_probe(locked_a
     assert any(obj['__type__'] == 'cc.Scrollbar' for obj in objects)
 
 
-@pytest.mark.parametrize(('overrides', 'cause'), [
-    ({'Scroll': {'ScrollButtonDown': ''}}, 'both direction buttons'),
-    ({'ArrowNext': {'._WndType': 'Image'}}, 'not a WndButton'),
-    ({'Track': {'Type': '0'}}, 'axis differs'),
-    ({'Track': {'._Parent': 'Content'}}, 'direct WndNewScrollBar'),
-    ({'Scroll': {'ScrollHandle': 'Track'}}, 'source handle or container type'),
-    ({'ExtraThumb': {'._WndType': 'WndButton', '._Parent': 'Track'}}, 'unambiguous direct WndButton'),
-    ({'Track': {'LockShowAndHide': '1'}}, 'locked source visibility'),
+@pytest.mark.parametrize('overrides', [
+    {'Scroll': {'ScrollButtonDown': ''}}, {'ArrowNext': {'._WndType': 'Image'}},
+    {'Track': {'Type': '0'}}, {'Track': {'._Parent': 'Content'}},
+    {'Scroll': {'ScrollHandle': 'Track'}}, {'Scroll': {'ScrollHandle': ''}},
+    {'ExtraThumb': {'._WndType': 'WndButton', '._Parent': 'Track'}},
+    {'Track': {'LockShowAndHide': '1'}}, {'Thumb': {'PivotScaleX': '.8'}},
+    {'Track': {'Alpha': '0'}}, {'ExtraTrack': {'._WndType': 'WndNewScrollBar', '._Parent': 'Scroll', 'Type': '1'}},
 ])
-def test_invalid_source_relations_keep_static_scroll_tree(overrides, cause):
+def test_bind_resolvable_references_independently(overrides):
     builder, objects, report = build_hd(scene(**overrides))
-    assert not any(o['__type__'] == 'cc.Scrollbar' for o in objects)
-    assert not next(o for o in objects if o['__type__'] == 'cc.ScrollView')['showScrollBar']
-    assert 'nativeScrollbar' not in builder.visual_bindings.get('Track', {})
-    assert any(w['code'] == 'native_scrollbar_unmapped' and cause in w['reason'] for w in report['warnings'])
+    scroll, = [o for o in objects if o['__type__'] == 'cc.ScrollView']
+    bar = objects[scroll['_N$verticalScrollBar']['__id__']]
+    assert scroll['_enabled'] and scroll['vertical'] and not scroll['horizontal']
+    assert scroll['content'] == {'__id__': builder.node_ids['Content']}
+    assert bar['node'] == {'__id__': builder.node_ids['Track']}
+    assert objects[bar['node']['__id__']]['_parent'] == scroll['node']
+    thumb = 'ExtraThumb' if 'ExtraThumb' in overrides else 'Thumb'
+    assert objects[bar['handleButton']['__id__']]['node'] == {'__id__': builder.node_ids[thumb]}
+    assert 'decrementButton' in bar
+    missing_next = overrides.get('Scroll', {}).get('ScrollButtonDown') == '' or 'ArrowNext' in overrides
+    assert ('incrementButton' in bar) is not missing_next
+    hidden = 'LockShowAndHide' in overrides.get('Track', {})
+    transparent = 'Alpha' in overrides.get('Track', {})
+    assert scroll['showScrollBar'] is not (hidden or transparent)
+    assert (bar['wheelScrollStep'] == 0) is (hidden or transparent)
+    assert objects[builder.node_ids['Track']]['_active'] is not hidden
+    if transparent:
+        assert bar['_opacity'] == objects[builder.node_ids['Track']]['_opacity'] == 0
+    assert not any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
 
 
-def test_conflicting_declarations_do_not_let_first_owner_steal_track():
+def test_missing_thumb_preserves_track_reference_and_optional_buttons():
+    sections = scene()
+    del sections['Thumb']
+    b, objects, report = build_hd(sections)
+    scroll = next(o for o in objects if o['__type__'] == 'cc.ScrollView')
+    bar = objects[scroll['_N$verticalScrollBar']['__id__']]
+    assert bar['node'] == {'__id__': b.node_ids['Track']} and not bar['_enabled']
+    assert 'handleButton' not in bar and 'decrementButton' in bar and 'incrementButton' in bar
+    assert scroll['vertical'] and scroll['content'] == {'__id__': b.node_ids['Content']}
+    assert any(w['code'] == 'native_scrollbar_partial' for w in report['warnings'])
+
+
+def test_shared_track_binds_its_actual_owner_and_keeps_other_view():
     sections = scene(OtherScroll={'._WndType': 'WndScroll', '._Parent': 'Root', 'VerScrollBar': 'Track'})
-    _, objects, report = build_hd(sections)
-    assert not any(obj['__type__'] == 'cc.Scrollbar' for obj in objects)
-    assert {w['scroll'] for w in report['warnings'] if w['code'] == 'native_scrollbar_unmapped' and
-            'multiple owners' in w['reason']} == {'Scroll', 'OtherScroll'}
+    b, objects, report = build_hd(sections)
+    views = {o['node']['__id__']: o for o in objects if o['__type__'] == 'cc.ScrollView'}
+    assert views[b.node_ids['Scroll']]['_N$verticalScrollBar']
+    other = views[b.node_ids['OtherScroll']]
+    assert other['vertical'] and '_N$verticalScrollBar' not in other
+    assert objects[other['content']['__id__']]['_parent'] == other['node']
+    assert [w['scroll'] for w in report['warnings'] if w['code'] == 'native_scrollbar_unmapped'] == ['OtherScroll']
 
 
-def test_button_with_authored_scale_or_custom_content_geometry_preserves_static_fallback():
-    _, objects, report = build_hd(scene(Thumb={'PivotScaleX': '.8'}))
-    assert not any(obj['__type__'] == 'cc.Scrollbar' for obj in objects)
-    assert any(w['code'] == 'native_scrollbar_unmapped' and 'transforms' in w['reason'] for w in report['warnings'])
+def test_two_axes_claiming_one_track_keep_both_scroll_directions():
+    b, objects, report = build_hd(scene(Scroll={'HorScrollBar': 'track'}, Track={'Type': '0'}))
+    view = next(o for o in objects if o['__type__'] == 'cc.ScrollView')
+    assert view['horizontal'] and view['vertical'] and '_N$verticalScrollBar' not in view
+    assert objects[view['_N$horizontalScrollBar']['__id__']]['node'] == {'__id__': b.node_ids['Track']}
+    assert [w['direction'] for w in report['warnings'] if w['code'] == 'native_scrollbar_unmapped'] == ['vertical']
+
+
+def test_track_lift_preserves_position_scale_and_inherited_visibility():
+    sections = scene(Wrapper={'._WndType': 'WndWindow', '._Parent': 'Scroll', 'Width': '50', 'Height': '60',
+                              'PivotScaleX': '2', 'Alpha': '128', 'LockShowAndHide': '1'},
+                     Track={'._Parent': 'Wrapper', 'Left': '3', 'Alpha': '128'})
+    old, before, _ = build(sections)
+    b, objects, _ = build_hd(sections)
+    track = objects[b.node_ids['Track']]
+    wrapper_trs = before[old.node_ids['Wrapper']]['_trs']['array']
+    source_trs = before[old.node_ids['Track']]['_trs']['array']
+    assert track['_parent'] == {'__id__': b.node_ids['Scroll']}
+    assert track['_trs']['array'][0] == pytest.approx(wrapper_trs[0] + wrapper_trs[7] * source_trs[0])
+    assert track['_trs']['array'][7] == pytest.approx(wrapper_trs[7] * source_trs[7])
+    assert not track['_active'] and track['_opacity'] == 64
 
 
 def test_shared_direction_button_is_not_attached_to_either_axis():

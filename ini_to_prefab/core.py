@@ -1478,6 +1478,9 @@ class PrefabBuilder:
                   "scrollEvents": [], "cancelInnerEvents": True, "bounceWhenNeeded": True,
                   "whiteSwallowTouches": True, "_N$content": {"__id__": content_id} if content_id else None,
                   "content": {"__id__": content_id} if content_id else None, "_id": ""}
+        if self.visual_assets.get('hdCapabilities', {}).get('interactiveScrollbar') and (
+                cfg.get('VerScrollBar') or cfg.get('HorScrollBar')):
+            scroll.update(vertical=bool(cfg.get('VerScrollBar')), horizontal=bool(cfg.get('HorScrollBar')))
         return [self.add(scroll)]
 
     def _component_for_node(self, component_ids: list[int], typ: str) -> int | None:
@@ -1742,9 +1745,28 @@ class PrefabBuilder:
     def scroll_content(self, name):
         """Return the selected content section and whether it was inferred from a sole child."""
         explicit = self.scroll_specs.get(name, {}).get('content')
+        cfg = self.sections[name]
+        if (cfg.get('._WndType') == 'WndScroll'
+                and self.visual_assets.get('hdCapabilities', {}).get('interactiveScrollbar')):
+            controls = {cfg[key].casefold() for key in ('VerScrollBar', 'HorScrollBar', 'ScrollButtonUp',
+                        'ScrollButtonDown', 'ScrollButtonLeft', 'ScrollButtonRight') if cfg.get(key)}
+            descendants = set(self._subtree_names(name)) - {name}
+            eligible = descendants.copy()
+            for control in descendants:
+                if control.casefold() in controls:
+                    eligible.difference_update(self._subtree_names(control))
+            for target in (explicit, cfg.get('ScrollHandle'), cfg.get('ScrollContainer')):
+                if target in eligible:
+                    return target, False
+            children = [child for child in self.children.get(name, []) if child in eligible
+                        and self.sections[child].get('._WndType') in {
+                            'Handle', 'FlexHandle', 'TreeLeaf', 'WndContainer', 'WndList', 'WndTreeList', 'WndFlexContainer'}]
+            if len(children) == 1:
+                return children[0], True
+            if controls or explicit or cfg.get('ScrollHandle') or cfg.get('ScrollContainer'):
+                return None, False
         if explicit:
             return explicit, False
-        cfg = self.sections[name]
         links = {cfg[k] for k in ('ScrollHandle', 'ScrollContainer') if cfg.get(k)}
         if len(links) == 1:
             return next(iter(links)), False
@@ -1771,6 +1793,17 @@ class PrefabBuilder:
             content_id = self.node_ids.get(content_name)
             if content_id is None or content_name not in self._subtree_names(name) or content_name == name:
                 self.report["warnings"].append({"code": "scroll_content_missing", "node": name, "target": content_name})
+                if (self.sections[name].get('._WndType') == 'WndScroll'
+                        and self.visual_assets.get('hdCapabilities', {}).get('interactiveScrollbar')):
+                    # The HD exporter dereferences content even for an empty/dynamic list.
+                    # Leave ambiguous source children in place; no business content is inferred.
+                    view = self.objects[node_id]
+                    size = view['_contentSize']
+                    empty = self.add_internal_node(name, self.internal_child_name(node_id, 'Content'),
+                                                   'empty-scroll-content', node_id, size['width'], size['height'], 0, 0)
+                    self.objects[empty]['_anchorPoint'] = copy.deepcopy(view['_anchorPoint'])
+                    for component_id in scroll_ids:
+                        self.objects[component_id].update({'content': {'__id__': empty}, '_N$content': {'__id__': empty}})
                 continue
             for component_id in scroll_ids:
                 self.objects[component_id]["content"] = {"__id__": content_id}

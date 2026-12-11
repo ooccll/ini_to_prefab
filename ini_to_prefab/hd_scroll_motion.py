@@ -39,57 +39,67 @@ def _local_edge(node, parent, direction, *, leading=True):
 
 def scrollbar_motion(builder, owner_name, bar_name, thumb_name, *,
                      vertical, owner_id, bar_id, thumb_id, content_id, normalize_inset=False):
-    """Return native scalar fields and observable differences for one validated axis."""
-    owner, bar, thumb, content = (builder.objects[i] for i in (owner_id, bar_id, thumb_id, content_id))
+    """Report geometry differences independently from the axis wiring."""
+    owner, bar, content = (builder.objects[i] for i in (owner_id, bar_id, content_id))
     cfg, bar_cfg = builder.sections[owner_name], builder.sections[bar_name]
-    if _ini_int(bar_cfg, 'LockShowAndHide'):
-        raise ValueError('Linked scrollbar has locked source visibility')
+    limits = ['拖动使用连续位置，旧滑块按整数步更新内容']
+    hidden = bool(_ini_int(bar_cfg, 'LockShowAndHide'))
+    declared_step = _ini_int(cfg, 'SetpSize') if vertical else 0
+    step = declared_step if declared_step > 0 else DEFAULT_STEP
+    fixed = not _ini_int(bar_cfg, 'AutoResizeSlideButton')
+    # Creator's authored wheel handler rejects a transparent track. Use the
+    # ScrollView wheel handler directly when the track starts hidden.
+    native_wheel = hidden or not bar['_opacity'] or _ini_int(cfg, 'AnimateWheelScrolling')
+    attrs = {'fixedHandleLength': fixed, 'scrollStep': step, 'wheelScrollStep': 0 if native_wheel else step,
+             'enableAutoHide': False, 'autoHideTime': 1}
+    if thumb_id is None:
+        return attrs, []
+    thumb = builder.objects[thumb_id]
+    if hidden:
+        limits.append('轨道保留初始隐藏状态，视口仍可滚动')
     if bar['_opacity'] != 255 or thumb['_opacity'] != 255:
-        raise ValueError('Native scrollbar rewrites track and handle opacity; source alpha would change')
+        limits.append('保留轨道与滑块的初始透明度；Creator 刷新滑块时会重设透明度')
     if not all(_transform_ok(n) for n in (owner, bar, thumb, content)):
-        raise ValueError('Scrollbar, viewport, content or thumb uses incompatible transforms')
+        limits.append('按源变换绑定，拖动位移使用目标滚动条的局部坐标')
     # Track and thumb are separate interaction areas, but a Layout invalidates
     # the measured start edge or size once the editor refreshes.
     for node in (owner, bar):
         components = [builder.objects[r['__id__']] for r in node.get('_components', [])]
         if any(c['__type__'] == 'cc.Layout' and c.get('_enabled', True) for c in components):
-            raise ValueError('Layout controls scrollbar or thumb placement')
+            limits.append('Layout 刷新后可能重新排列轨道或滑块')
     axis = 'height' if vertical else 'width'
     cross = 'width' if vertical else 'height'
     viewport, track, handle, extent = (n['_contentSize'][axis] for n in (owner, bar, thumb, content))
     cross_size = (bar['_contentSize'][cross], thumb['_contentSize'][cross])
     if not all(math.isfinite(v) for v in (viewport, track, handle, extent, *cross_size)):
-        raise ValueError('Scrollbar geometry is non-finite')
-    if min(viewport, track, handle, *cross_size) <= 0 or extent < 0:
-        raise ValueError('Scrollbar or viewport has invalid or empty geometry')
-    fixed = not _ini_int(bar_cfg, 'AutoResizeSlideButton')
-    overflow = max(0, extent - viewport)
+        limits.append('滚动几何包含非有限值，无法核对初始行程')
+    elif min(viewport, track, handle, *cross_size) <= 0 or extent < 0:
+        limits.append('轨道、滑块或视口存在空尺寸，交互行程取决于最终布局')
+    distance = extent - viewport
+    overflow = max(0, distance) if math.isfinite(distance) else 0
     if fixed and track - handle < 1 - EPSILON:
-        raise ValueError('Fixed scrollbar handle needs at least one pixel of track travel')
+        limits.append('固定滑块的初始行程不足 1 像素')
     if not normalize_inset and not _same(_local_edge(content, owner, vertical), 0):
-        raise ValueError('Source viewport content does not start at the scroll origin')
+        limits.append('保留内容起点偏移；目标引擎按原生视口边界滚动')
     if overflow and not _same(_local_edge(thumb, bar, vertical), 0):
-        raise ValueError('Source scrollbar handle does not start at the leading edge')
+        limits.append('滑块保留初始偏移，滚动后由目标引擎定位')
 
     # KWndScroll overrides authored StepCount at every content format. Only
     # the vertical axis can change its pixel step via the historical SetpSize.
-    declared_step = _ini_int(cfg, 'SetpSize') if vertical else 0
-    step = declared_step if declared_step > 0 else DEFAULT_STEP
     page = _ini_int(bar_cfg, 'PageStepCount')
     total_steps = math.ceil(overflow / step)
     if not fixed:
         offset = _local_edge(thumb, bar, not vertical, leading=False)
         if not _same(offset, (cross_size[0] - cross_size[1]) / 2):
-            raise ValueError('Auto-sized native scrollbar centers its thumb on the cross axis')
-        if overflow:
+            limits.append('自动缩放滑块在目标引擎中会沿横截方向居中')
+        if overflow and extent > 0:
             ratio = page / (total_steps + page) if page > 0 else 1 / total_steps
             native_ratio = viewport / extent
             if not _same(ratio, native_ratio) or not _same(handle, track * native_ratio):
-                raise ValueError('Source step-based thumb length differs from native viewport/content sizing')
+                limits.append('自动滑块按目标视口与内容比例更新长度，与旧步数比例不同')
             if track - handle < 1 - EPSILON:
-                raise ValueError('Scrollbar handle needs at least one pixel of track travel')
+                limits.append('自动滑块的初始行程不足 1 像素')
 
-    limits = ['拖动使用连续位置，旧滑块按整数步更新内容']
     if _ini_int(builder.sections[thumb_name], 'LockShowAndHide'):
         limits.append(f'{thumb_name} 保留初始隐藏状态，显示滑块后才能拖动')
     if overflow and not _same(total_steps * step, overflow):
@@ -109,6 +119,4 @@ def scrollbar_motion(builder, owner_name, bar_name, thumb_name, *,
         limits.append('初始无溢出，目标原生 ScrollView 按内容变化更新轨道可见性')
     if not fixed:
         limits.append('内容或画布尺寸变化后，旧离散步进比例可能与目标连续比例产生差异')
-    return {'fixedHandleLength': fixed, 'scrollStep': step,
-            'wheelScrollStep': 0 if _ini_int(cfg, 'AnimateWheelScrolling') else step,
-            'enableAutoHide': False, 'autoHideTime': 1}, limits
+    return attrs, limits

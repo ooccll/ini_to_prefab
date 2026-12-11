@@ -46,17 +46,15 @@ def test_fixed_handle_preserves_cross_axis_and_uses_owner_step(vertical, step):
     assert any('PageStepCount' in reason for reason in limits)
 
 
-def test_auto_size_requires_equal_ratio_and_cross_axis_center():
+def test_auto_size_reports_ratio_and_cross_axis_differences():
     eps = _test_bar(extent=200, handle_length=50, wire={'AutoResizeSlideButton': '1', 'PageStepCount': '10'})
     attrs, limits = _motion(eps, True)
     assert not attrs['fixedHandleLength']
     assert not any('PageStepCount' in reason for reason in limits)
     eps.objects[2]['_trs']['array'][0] += 2
-    with pytest.raises(ValueError, match='cross axis'):
-        _motion(eps, True)
+    assert any('居中' in reason for reason in _motion(eps, True)[1])
     mismatch = _test_bar(extent=225, handle_length=50, wire={'AutoResizeSlideButton': '1', 'PageStepCount': '10'})
-    with pytest.raises(ValueError, match='thumb length'):
-        _motion(mismatch, True)
+    assert any('比例不同' in reason for reason in _motion(mismatch, True)[1])
 
 
 @pytest.mark.parametrize('extent', [0, 99, 100])
@@ -85,7 +83,7 @@ def test_inertia_and_dual_axis_not_reported_as_equivalent():
 
 
 @pytest.mark.parametrize('bad', ['transformed', 'alpha', 'thumb-travel', 'content-offset', 'thumb-offset', 'locked'])
-def test_unsafe_geometry_keeps_static_bar(bad):
+def test_geometry_differences_preserve_motion_fields(bad):
     builder = _test_bar(handle_length=100 if bad == 'thumb-travel' else 20)
     if bad == 'transformed':
         builder.objects[3]['_trs']['array'][8] = 2
@@ -97,5 +95,8 @@ def test_unsafe_geometry_keeps_static_bar(bad):
         builder.objects[2]['_trs']['array'][1] -= 1
     elif bad == 'locked':
         builder.sections['Bar']['LockShowAndHide'] = '1'
-    with pytest.raises(ValueError):
-        _motion(builder, True)
+    attrs, limits = _motion(builder, True)
+    assert attrs['fixedHandleLength'] and attrs['scrollStep'] == 10
+    warning = {'transformed': '变换', 'alpha': '透明度', 'thumb-travel': '行程',
+               'content-offset': '内容起点', 'thumb-offset': '初始偏移', 'locked': '隐藏'}[bad]
+    assert any(warning in reason for reason in limits)

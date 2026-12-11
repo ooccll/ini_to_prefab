@@ -191,7 +191,7 @@ DX r7137 为现有 `cc.Widget` 增加两个独立的全屏目标。转换器分�
 | 交互滚动条 | [hd_scrollbars.py](../ini_to_prefab/hd_scrollbars.py) 和[滚动步长](../ini_to_prefab/hd_scroll_motion.py)已有横/竖轨道、交互滑块、固定滑块、方向按钮和滚轮映射。回归拖滑块、点轨道翻页、点箭头与滚轮步长。覆盖 `AutoResizeSlideButton`、`ScrollButtonUp/Down/Left/Right` 和纵向 `SetpSize`（源键拼写），保留旧步数与像素距离不等价的报告。当前生成显式关闭自动隐藏。ScrollView/PageView 的 `innerContainerWidgetNodeId` 由 DX 导出器根据内容引用分配，验收最终引用与节点。 |
 | Sprite 实时背景模糊 | 已在实际绘图 Sprite 的 `cc.SpriteExt.bBackgroundBlur` 上处理 `ImageType=16/17/18/19`，分别为普通、九宫、横三宫、纵三宫。复核切片、缺帧回退、背景随场景变化，以及与 CommonAlpha 同时使用时的结果。[毛玻璃导出回归](../tests/test_hd_sliced_blur_export.py) |
 
-交互滚动条按 KGUI 的 `LinkScroll` 识别唯一直属 `WndButton` 滑块。以 `LoginRoleList.ini` 为例，`Scroll_RoleList` 的实际滑块是 `Btn_RoleList`，声明的 `SlideBtn=Btn_MasterSplit` 保留在 `sourceSlideBtn` 中并记录告警。直属滑块不唯一时保留静态结果。没有初始溢出时，转换器按默认快照识别被隐藏的滚动条控件，由原生 ScrollView 在内容改变时管理显隐。
+交互滚动条按 KGUI 的 `LinkScroll` 选取最后链接的直属 `WndButton` 滑块。以 `LoginRoleList.ini` 为例，`Scroll_RoleList` 的实际滑块是 `Btn_RoleList`，声明的 `SlideBtn=Btn_MasterSplit` 保留在 `sourceSlideBtn` 中并记录告警。轨道的显隐和透明度与绑定分别处理；缺失方向按钮只影响对应按钮引用。没有初始溢出时，转换器按默认快照识别被隐藏的滚动条控件，由原生 ScrollView 在内容改变时管理显隐。
 
 **工程工作流。** DX 由 `creator-luacpp-support` 绑定同级引擎、校验 `JX3Native/ui` 目标、编译暂存产物并检查字体依赖。转换器沿用自己的[计划校验](../ini_to_prefab/planning.py)与[发布流程](../ini_to_prefab/publication.py)，验证其生成物能交给 DX。PNG 导出、帧动画表的 XLS/Lua 菜单以及 Inspector 上的颜色和引用管理均由 Creator 提供。兼容这些工具的交付物是可重开、可编辑、可再次导出的预制及资源引用。
 
