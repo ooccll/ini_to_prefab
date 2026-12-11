@@ -91,8 +91,9 @@ def load_current_manifest(path: Path, ini: Path, client: Path, *, include_ai=Fal
             raise
     if progress:
         progress(f'动态模板检测结果已过期，正在重新扫描 {ini.name}（变更文件 {source.relative_to(client)}）')
-    from ui_dependency_tool.report import refresh_conversion_report
     try:
+        from ui_dependency_tool.report import refresh_conversion_report
+
         refresh_conversion_report(path, ini, stale_source=source, progress=progress)
     except ModuleNotFoundError as exc:
         if exc.name not in {'tree_sitter', 'tree_sitter_lua'}:
