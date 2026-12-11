@@ -75,7 +75,8 @@ def test_old_script_plans_are_rejected_before_any_write(tmp_path, runtime_assets
 
 
 @pytest.mark.parametrize('settings,mode,partial', [
-    ({'Type': '2', 'MultiLine': '0', 'Password': '0'}, 0, True),  # LoginRename / Edit_Answer
+    ({'Type': '2', 'MultiLine': '0', 'Password': '0'}, 6, False),  # LoginRename / Edit_Answer
+    ({'Type': '2'}, 6, False),
     ({'Type': '2', 'MultiLine': '1'}, 0, False),
     ({'Type': '2', 'MultiLine': '1', 'Password': '1'}, 6, False),
     ({'Type': '1'}, 6, True),

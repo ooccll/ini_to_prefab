@@ -1389,13 +1389,10 @@ class PrefabBuilder:
         edit_type = _int(cfg.get('Type'))
         multiline = _bool(cfg.get('MultiLine')) and not password
         reason = None
-        if edit_type == 2:  # Chinese IME
-            mode = EDITBOX_SINGLE_LINE if password else EDITBOX_ANY
-            if not password and not multiline:
-                reason = 'ANY enables Chinese input and also allows line breaks in this single-line field.'
-        elif edit_type == 1:  # English
+        if edit_type in (1, 2):  # English or Chinese IME
             mode = EDITBOX_ANY if multiline else EDITBOX_SINGLE_LINE
-            reason = 'The native text mode also accepts characters outside the source English input range.'
+            if edit_type == 1:
+                reason = 'The native text mode also accepts characters outside the source English input range.'
         else:  # InitWndEdit defaults to numeric with the character filter flags cleared.
             mode = EDITBOX_NUMERIC
             if multiline:
