@@ -213,6 +213,34 @@ def test_layout_probes_do_not_make_hidden_pages_and_dialogs_visible():
     assert nodes['Shown']['_active'] is True
 
 
+@pytest.mark.parametrize('lock_hide', ['0', '1'])
+def test_transparent_button_keeps_its_own_visibility_and_child_text(lock_hide):
+    sections = {
+        'Root': {'._WndType': 'WndFrame'},
+        'Button': {'._WndType': 'WndButton', '._Parent': 'Root', 'Alpha': '0', 'LockShowAndHide': lock_hide},
+        'Handle': {'._WndType': 'Handle', '._Parent': 'Button'},
+        'Text': {'._WndType': 'Text', '._Parent': 'Handle', 'Alpha': '220'},
+    }
+    rectangle = {'x': 0, 'y': 0, 'w': 100, 'h': 20}
+    blocked = {'blockingAncestor': 'Button', 'paintEligible': False, 'reason': 'alpha-zero'}
+    layout = {
+        'clipOwners': [],
+        'snapshots': [{'nodes': [{'name': name, 'visibility': blocked} for name in ('Button', 'Handle', 'Text')]}],
+        'nodes': {name: {'status': 'final', 'rect': rectangle, 'parentRect': rectangle if name != 'Root' else None}
+                  for name in sections},
+    }
+    builder = PrefabBuilder('Root', sections, {'warnings': []}, Resolver(), layout_facts=layout)
+    objects = builder.build()
+    nodes = {obj['_name']: obj for obj in objects if obj['__type__'] == 'cc.Node'}
+
+    assert nodes['Button']['_active'] is (lock_hide == '0')
+    assert builder.source_active('Button') == nodes['Button']['_active']
+    assert nodes['Button']['_opacity'] == 255
+    assert nodes['Image_Bg']['_active'] and nodes['Image_Bg']['_opacity'] == 0
+    assert nodes['Handle']['_active'] and nodes['Text']['_active']
+    assert nodes['Text']['_opacity'] == 220
+
+
 @pytest.mark.parametrize('base_visibility', [
     {'paintEligible': False, 'blockingAncestor': 'HiddenPage'},
     {'paintEligible': False, 'blockingAncestor': 'Wnd_Shadow'},

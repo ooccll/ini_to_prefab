@@ -574,8 +574,12 @@ class PrefabBuilder:
 
     def source_active(self, name: str) -> bool:
         visibility = self.base_visibility.get(name, {})
-        blocked = visibility.get('blockingAncestor') == name and visibility.get('paintEligible') is False
-        return not (blocked or _bool(self.sections[name].get('LockShowAndHide')))
+        # Older snapshots omit the blocker's reason. Current snapshots distinguish
+        # hidden nodes from transparent ones, which still participate in layout.
+        hidden = (visibility.get('blockingAncestor') == name
+                  and visibility.get('paintEligible') is False
+                  and visibility.get('reason', 'hidden-state') in ('hidden-state', 'inactive-page'))
+        return not (hidden or _bool(self.sections[name].get('LockShowAndHide')))
 
     def _node_size(self, name: str) -> tuple[float, float]:
         cfg = self.sections[name]
@@ -672,9 +676,7 @@ class PrefabBuilder:
         centered = self.centered_layouts.get(name, {})
         if centered.get('kind') == 'row':
             width = centered['width']
-        # Preserve each source node's own initial visibility, including windows.
-        # Runtime show/hide locking is not implemented by the active flag.
-        active = not _bool(cfg.get("LockShowAndHide"))
+        active = self.source_active(name)
         if cfg.get('._WndType') == 'WndSFX':
             # InitWndSFX reads normalized Alpha, multiplies by 255 and truncates;
             # KWndSFX::SetAlpha then clamps to the byte range. Item SFX uses bytes.
@@ -1828,14 +1830,6 @@ class PrefabBuilder:
                     self.report["warnings"].append({"code":"clip_render_node_required","node":name})
                     continue
                 node["_components"].append({"__id__":self._mask(name,node_id,{})})
-            # Source probes materialize hidden pages only to measure geometry. They must not
-            # overwrite the original default visibility, and parent blocking must stay inherited.
-            for name,node_id in self.node_ids.items():
-                visibility=self.base_visibility.get(name,{})
-                if visibility.get("blockingAncestor")==name and visibility.get("paintEligible") is False:
-                    self.objects[node_id]["_active"]=False
-                elif visibility.get("paintEligible") is True:
-                    self.objects[node_id]["_active"]=not _bool(self.sections[name].get("LockShowAndHide"))
         self._apply_page_defaults()
         from .transforms import apply_pivots, apply_sfx_scales
         apply_pivots(self)
