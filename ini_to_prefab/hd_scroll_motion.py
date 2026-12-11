@@ -42,10 +42,8 @@ def scrollbar_motion(builder, owner_name, bar_name, thumb_name, *,
     """Return native scalar fields and observable differences for one validated axis."""
     owner, bar, thumb, content = (builder.objects[i] for i in (owner_id, bar_id, thumb_id, content_id))
     cfg, bar_cfg = builder.sections[owner_name], builder.sections[bar_name]
-    thumb_cfg = builder.sections[thumb_name]
-    for control in (bar_cfg, thumb_cfg):
-        if _ini_int(control, 'LockShowAndHide'):
-            raise ValueError('Linked scrollbar or handle has locked source visibility')
+    if _ini_int(bar_cfg, 'LockShowAndHide'):
+        raise ValueError('Linked scrollbar has locked source visibility')
     if bar['_opacity'] != 255 or thumb['_opacity'] != 255:
         raise ValueError('Native scrollbar rewrites track and handle opacity; source alpha would change')
     if not all(_transform_ok(n) for n in (owner, bar, thumb, content)):
@@ -90,10 +88,10 @@ def scrollbar_motion(builder, owner_name, bar_name, thumb_name, *,
                 raise ValueError('Source step-based thumb length differs from native viewport/content sizing')
             if track - handle < 1 - EPSILON:
                 raise ValueError('Scrollbar handle needs at least one pixel of track travel')
-        elif page <= 0 or not _same(page * step, viewport):
-            raise ValueError('Empty-content scrollbar cannot establish an equivalent auto-sized thumb ratio')
 
     limits = ['拖动使用连续位置，旧滑块按整数步更新内容']
+    if _ini_int(builder.sections[thumb_name], 'LockShowAndHide'):
+        limits.append(f'{thumb_name} 保留初始隐藏状态，显示滑块后才能拖动')
     if overflow and not _same(total_steps * step, overflow):
         limits.append('末端限制为内容边界，旧滚动总长度会向上取整到整数步')
     if page <= 0 or not _same(page * step, viewport):

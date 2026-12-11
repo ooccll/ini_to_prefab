@@ -66,14 +66,13 @@ def test_no_initial_overflow_does_not_prevent_fixed_handle_mapping(extent):
     assert any('初始无溢出' in reason for reason in limits)
 
 
-def test_empty_auto_size_requires_nominal_page_distance():
+@pytest.mark.parametrize('page', [0, 3, 10])
+def test_no_overflow_auto_size_preserves_binding_and_reports_page_distance(page):
     builder = _test_bar(extent=100, handle_length=100,
-                        wire={'AutoResizeSlideButton': '1', 'PageStepCount': '10'})
+                        wire={'AutoResizeSlideButton': '1', 'PageStepCount': str(page)})
     attrs, limits = _motion(builder, True)
     assert not attrs['fixedHandleLength'] and any('初始无溢出' in reason for reason in limits)
-    builder.sections['Bar']['PageStepCount'] = '3'
-    with pytest.raises(ValueError, match='auto-sized thumb ratio'):
-        _motion(builder, True)
+    assert any('PageStepCount' in reason for reason in limits) is (page != 10)
 
 
 def test_inertia_and_dual_axis_not_reported_as_equivalent():

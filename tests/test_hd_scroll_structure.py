@@ -84,7 +84,8 @@ def test_normalized_handle_preserves_background_and_world_positions(tmp_path, ne
     {'Content': {'Left': '-4'}},
     {'Content': {'AutoSize': '1'}},
     {'Content': {'Alpha': '128'}},
-    {'Content': {'LockShowAndHide': '1'}},
+    {'Background': {'EventID': '1'}},
+    {'Background': {'EventID': '512', 'LockShowAndHide': '1'}},
     {'Track': {'Type': '0'}},
 ])
 def test_failed_normalization_leaves_original_tree_intact(overrides):
@@ -95,6 +96,44 @@ def test_failed_normalization_leaves_original_tree_intact(overrides):
     assert objects[b.node_ids['Track']]['_parent'] == {'__id__': b.node_ids['Scroll']}
     assert next(o for o in objects if o['__type__'] == 'cc.ScrollView')['node'] == {'__id__': b.node_ids['Scroll']}
     assert any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
+
+
+@pytest.mark.parametrize('hidden', [False, True], ids=['mouse-area', 'initially-hidden'])
+def test_nested_menu_handle_binds_hidden_thumb_and_retains_content_geometry(hidden):
+    sections = inset_handle(layout=not hidden, Background={} if hidden else {'EventID': '512', 'AutoSize': '1'},
+                            Content={'LockShowAndHide': '1'} if hidden else {'EventID': '512'},
+                            Track={'AutoResizeSlideButton': '0' if hidden else '1', 'PageStepCount': '1'},
+                            Thumb={'LockShowAndHide': '1', 'Width': '14'})
+    old, before, _ = build(sections)
+    b, objects, report = build_hd(sections, layout_arrangement=True)
+    scroll, = [o for o in objects if o['__type__'] == 'cc.ScrollView']
+    bar = objects[scroll['_N$verticalScrollBar']['__id__']]
+    assert scroll['showScrollBar'] and objects[bar['_scrollView']['__id__']] is scroll
+    for field, name in [('handleButton', 'Thumb'), ('decrementButton', 'ArrowPrev'), ('incrementButton', 'ArrowNext')]:
+        assert objects[bar[field]['__id__']]['node'] == {'__id__': b.node_ids[name]}
+    assert not objects[b.node_ids['Thumb']]['_active']
+    assert world(objects, b.node_ids['Row']) == pytest.approx(world(before, old.node_ids['Row']))
+    handle = objects[b.node_ids['Content']]
+    assert handle['_active'] is (not hidden)
+    binding = b.visual_bindings['Track']['nativeScrollbar']
+    if hidden:
+        inner = objects[scroll['content']['__id__']]
+        assert scroll['content'] == scroll['_N$content'] == handle['_parent']
+        assert inner['_active'] and inner['_parent'] == scroll['node']
+        assert inner['_contentSize'] == objects[scroll['node']['__id__']]['_contentSize']
+        assert inner['_children'] == [{'__id__': b.node_ids['Content']}]
+        siblings = objects[scroll['node']['__id__']]['_children']
+        assert siblings.index(scroll['content']) < siblings.index(bar['node'])
+        assert handle['_contentSize'] == before[old.node_ids['Content']]['_contentSize']
+        assert binding['handleViewport']['targetPaths']['Content'] == binding['handleViewport']['nativeContentPath'] + '/Content'
+    else:
+        assert scroll['content'] == {'__id__': b.node_ids['Content']}
+        assert handle['_parent'] == scroll['node']
+        assert objects[b.node_ids['Decoration']]['_parent'] == {'__id__': b.node_ids['Background']}
+        for name in ('Content', 'Background'):
+            assert any(objects[r['__id__']]['__type__'] == 'cc.Button' for r in objects[b.node_ids[name]]['_components'])
+        assert any('冒泡路径' in line and 'Background' in line for line in binding['limitations'])
+    assert not any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
 
 
 def test_existing_typed_scroll_lua_variable_follows_component_only():
@@ -153,10 +192,13 @@ def test_invalid_second_axis_is_atomic_only_when_structure_changes(nested):
 
 @pytest.mark.skipif(not DEFAULT_ASSETS_ROOT.is_dir() or not shutil.which('node'),
                     reason='requires the installed HD Creator project and Node.js')
-@pytest.mark.parametrize('special_state', [False, True])
-def test_normalized_scroll_background_layout_and_controls_survive_hd_export(special_state):
+@pytest.mark.parametrize('special_state,hidden_content', [(False, False), (True, False), (True, True)])
+def test_normalized_scroll_background_layout_and_controls_survive_hd_export(special_state, hidden_content):
     state = {'ButtonDisable': '1', 'LockShowAndHide': '1', 'Alpha': '0'} if special_state else {}
-    b, objects, _ = build_hd(inset_handle(ArrowPrev=state, ArrowNext=state), layout_arrangement=True)
+    sections = inset_handle(ArrowPrev=state, ArrowNext=state,
+                            Content={'LockShowAndHide': str(int(hidden_content))},
+                            Thumb={'LockShowAndHide': str(int(hidden_content))})
+    b, objects, _ = build_hd(sections, layout_arrangement=True)
     # Export the actual generated graph through the installed parser and FlatBuffers.
     result = subprocess.run(['node', str(Path(__file__).with_name('verify_hd_export.js')), '-',
                              str(DEFAULT_ASSETS_ROOT.parent)], input=json.dumps(objects),
@@ -182,5 +224,16 @@ def test_normalized_scroll_background_layout_and_controls_survive_hd_export(spec
             assert control['object']['node']['enabled'] is False
             assert control['children'][0]['object']['opacity'] == 0
     assert view['innerContainerSize'] == {'w': 100, 'h': 100}
-    assert scroll['children'][0]['object']['name'] == 'Row'
-    assert scroll['children'][0]['object']['position'] == {'x': 18, 'y': 83}
+    child, = scroll['children']
+    if hidden_content:
+        assert child['object_type'] == 'Layout'
+        assert child['object']['node']['name'] == 'Content'
+        assert child['object']['node']['enabled'] is False
+        assert child['object']['node']['contentSize'] == {'w': 80, 'h': 85}
+        assert child['children'][0]['object']['name'] == 'Row'
+        thumb, = [c for c in view['verticalScrollBar']['track']['children']
+                  if c['object'].get('node', c['object'])['name'] == 'Thumb']
+        assert thumb['object']['node']['enabled'] is False
+    else:
+        assert child['object']['name'] == 'Row'
+        assert child['object']['position'] == {'x': 18, 'y': 83}

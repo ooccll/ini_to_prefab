@@ -4,6 +4,8 @@ import math
 
 from .core import _bool
 from .hd_scroll_motion import _local_edge, _same, _transform_ok
+from .item_events import MOUSE_EVENT_AREA, event_mask
+from .node_identity import source_section
 
 
 def normalize_handle_view(builder, owner):
@@ -29,23 +31,30 @@ def normalize_handle_view(builder, owner):
                                   ('HorScrollBar', ('ScrollButtonLeft', 'ScrollButtonRight')))
               if cfg.get(field) for key in keys]
     controls = {builder.node_ids.get(n) for n in (*tracks, *arrows)}
-    # Compute the content position through passive wrappers. Moving it through
-    # a transformed, clipped, hidden or layout-controlled ancestor changes semantics.
+    # A mouse-area Handle keeps its Button and fixed siblings at the old path.
+    # Moving its scroll content only changes which ancestors receive item events.
+    limits = []
     position = list(content['_trs']['array'][:2])
     ancestor = _parent(builder, cid)
     while ancestor != oid:
         if ancestor is None:
             raise ValueError('Scroll Handle is outside its declared owner')
         node = objects[ancestor]
+        components = {objects[r['__id__']]['__type__'] for r in node['_components']}
+        wrapper = builder.sections.get(source_section(node), {})
+        mouse_area = (components == {'cc.Button'} and wrapper.get('._WndType') == 'Handle'
+                      and event_mask(wrapper.get('EventID')) == MOUSE_EVENT_AREA)
         if (not _transform_ok(node) or node['_opacity'] != 255 or not node['_active']
-                or node['_components']):
+                or (components and not mouse_area)):
             raise ValueError('Nested scroll Handle crosses an active layout, clip, component or transform')
+        if mouse_area:
+            limits.append(f"{name} 移入滚动视图后，事件冒泡路径不再经过 {node['_name']}，该节点保留原按钮和固定子项")
         position = [a + b for a, b in zip(position, node['_trs']['array'][:2])]
         ancestor = _parent(builder, ancestor)
     if not _transform_ok(content) or not _transform_ok(host):
         raise ValueError('Scroll Handle or owner has incompatible transforms')
-    if content['_opacity'] != 255 or not content['_active']:
-        raise ValueError('Scroll Handle visibility or opacity cannot be projected into native content')
+    if content['_opacity'] != 255:
+        raise ValueError('Scroll Handle opacity cannot be projected into native content')
     if _component_ids(builder, oid, 'cc.Layout'):
         raise ValueError('Layout controls the scroll viewport')
     source = builder.sections[name]
@@ -56,9 +65,11 @@ def normalize_handle_view(builder, owner):
     if types - {'cc.Mask', 'cc.Layout', 'cc.Button'}:
         raise ValueError('Scroll Handle contains components that cannot be projected safely')
     if 'cc.Button' in types:
-        from .item_events import event_mask
-        if event_mask(source.get('EventID')) != 0x800:
-            raise ValueError('Scroll Handle has interaction beyond the wheel event')
+        events = event_mask(source.get('EventID'))
+        if events not in (0x800, MOUSE_EVENT_AREA):
+            raise ValueError('Scroll Handle has unsupported interaction on its content node')
+        if content['_active'] and events == MOUSE_EVENT_AREA:
+            limits.append(f'{name} 的鼠标区域按钮保留在 Creator，HD 导出 content 的布局和子项，鼠标区域回调由界面逻辑处理')
     target = {'__id__': cid}
     if any(obj.get('__type__') == 'cc.Widget' and obj.get('_enabled', True)
            and (obj.get('_target') == target or obj.get('sizeAnchorTarget') == target)
@@ -116,17 +127,33 @@ def normalize_handle_view(builder, owner):
         node['_parent'] = {'__id__': view}
         objects[view]['_children'].append({'__id__': i})
     content['_trs']['array'][:2] = position
-    new_position = [(content['_anchorPoint'][axis] - host['_anchorPoint'][axis]) * size
-                    for axis, size in (('x', width), ('y', height))]
-    for child in _children(builder, cid):
-        xy = objects[child]['_trs']['array']
-        xy[:2] = [value + old - new for value, old, new in zip(xy[:2], position, new_position)]
-    content['_trs']['array'][:2] = new_position
-    content['_contentSize'].update(width=width, height=height)
-    if layouts:
-        layout['_layoutSize'].update(width=width, height=height)
-        for key, delta in (('Left', left), ('Right', right), ('Top', top), ('Bottom', bottom)):
-            layout['_N$padding' + key] += max(0, delta)
+    if not content['_active']:
+        # HD flattens ScrollView.content and discards its own visibility. Export
+        # the authored Handle as a real child so Show() can reveal it later.
+        inner = builder.add_internal_node(owner, builder.internal_child_name(view, 'Content'),
+                                          'handle-scroll-content', view, width, height, 0, 0)
+        objects[inner]['_anchorPoint'] = deepcopy(host['_anchorPoint'])
+        # Keep the revealed content behind its track in Creator's draw/touch order.
+        siblings = objects[view]['_children']
+        siblings.remove({'__id__': inner})
+        siblings[siblings.index({'__id__': cid})] = {'__id__': inner}
+        objects[inner]['_children'].append({'__id__': cid})
+        content['_parent'] = {'__id__': inner}
+        objects[sid].update({'content': {'__id__': inner}, '_N$content': {'__id__': inner}})
+        limits.append(f'{name} 保留原始尺寸和初始隐藏状态，可通过该节点显示滚动内容')
+    else:
+        inner = cid
+        new_position = [(content['_anchorPoint'][axis] - host['_anchorPoint'][axis]) * size
+                        for axis, size in (('x', width), ('y', height))]
+        for child in _children(builder, cid):
+            xy = objects[child]['_trs']['array']
+            xy[:2] = [value + old - new for value, old, new in zip(xy[:2], position, new_position)]
+        content['_trs']['array'][:2] = new_position
+        content['_contentSize'].update(width=width, height=height)
+        if layouts:
+            layout['_layoutSize'].update(width=width, height=height)
+            for key, delta in (('Left', left), ('Right', right), ('Top', top), ('Bottom', bottom)):
+                layout['_N$padding' + key] += max(0, delta)
     # A mask on moving content would scroll its clipping rectangle too. HD's
     # native ScrollView clips at its outer bounds; retain that limitation explicitly.
     for mask in _component_ids(builder, cid, 'cc.Mask'):
@@ -137,9 +164,10 @@ def normalize_handle_view(builder, owner):
         objects[view]['_components'].append({'__id__': builder._mask(name, view, {})})
     fill = builder._content_widget(view)
     objects[view]['_components'].append({'__id__': fill})
-    limits = ['Handle 视口边距映射为内容留白，滚动中按外视口矩形裁剪；源渐隐遮罩保留为源事实',
-              '动态内容增删后需由界面逻辑更新 content 尺寸，保留所记录的视口留白']
+    limits.extend(['Handle 视口边距映射为内容留白，滚动中按外视口矩形裁剪；源渐隐遮罩保留为源事实',
+                   '动态内容增删后需由界面逻辑更新 content 尺寸，保留所记录的视口留白'])
     return {'ownerId': view, 'content': name, 'sourcePaths': source_paths,
             'targetPaths': {objects[i]['_name']: path(i) for i in moved},
+            'nativeContentPath': path(inner),
             'viewPath': path(view), 'padding': dict(left=left, right=right, top=top, bottom=bottom),
             'sourceSize': dict(width=old_width, height=old_height), 'limitations': limits}

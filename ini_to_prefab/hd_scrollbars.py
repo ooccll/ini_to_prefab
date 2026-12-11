@@ -200,8 +200,13 @@ def _candidate(builder, owner, track, axis, arrow_keys, *, owner_id=None):
     content_name = owner_cfg[source_content[0]]
     allowed_content = ({'Handle', 'FlexHandle', 'TreeLeaf'} if source_content[0] == 'ScrollHandle'
                        else {'WndContainer', 'WndList', 'WndTreeList', 'WndFlexContainer'})
-    if (builder.node_ids.get(content_name) != content_id or
-            builder.sections[content_name].get('._WndType') not in allowed_content):
+    authored_id = builder.node_ids.get(content_name)
+    origin = builder.objects[content_id].get('_migrationOrigin', {})
+    wrapped_handle = (source_content[0] == 'ScrollHandle' and origin.get('role') == 'handle-scroll-content'
+                      and origin.get('owner') == owner and authored_id is not None
+                      and _parent(builder, authored_id) == content_id)
+    if ((authored_id != content_id and not wrapped_handle) or
+            builder.sections.get(content_name, {}).get('._WndType') not in allowed_content):
         raise ValueError('Declared scroll content does not have its source handle or container type')
     cfg = builder.sections.get(track, {})
     bid = builder.node_ids.get(track)

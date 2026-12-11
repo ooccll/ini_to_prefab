@@ -114,12 +114,16 @@ DX r6191 的五态字体字段写在 `cc.Toggle`，仅支持旧字段的 DX 写�
 | 界面 | 本次检查结果 |
 | --- | --- |
 | `LoginServerList.ini` | 修复区服、服务器的嵌套 Handle，以及 EULA 的偏移 Handle；实际一键转换的三处轨道均绑定，保留 LuaBind 与动态 Widget。 |
-| `PopupMenuPanel` 四个变体 | 条目列表的中间 Handle 有自动尺寸/组件约束；颜色列表还有轨道或滑块锁定显隐。维持静态结果及具体告警，不跨过这些约束重挂。 |
+| `PopupMenuPanel` 四个变体 | 当时的检查因嵌套内容和显隐约束跳过了部分绑定。主界面的当前转换结果见下文。 |
 | `LoginRoleList.ini` | 当前源配置可解析唯一滑块，旧报告中的滑块缺失告警未复现。 |
 | `CharacterPanel.ini` | 当前 HD 能力支持固定长度滑块，旧报告中的能力不足告警未复现。 |
 | `ActivityList.ini` | 5 条轨道可绑定；ModeC 内容视口超出外层边界，GiftModList 轨道或滑块锁定显隐，保留告警。 |
 
 上述其他界面检查使用源配置与当前 PrefabBuilder，不代表业务 Lua 执行或客户端实测，也没有覆盖发布这些界面。登录界面另执行正式转换、Prefab 引用及 LuaBind 类型验证；回归测试包括布局刷新和安装工程的 HD 导出器/FlatBuffers 往返。
+
+`PopupMenuPanel.ini` 的 `WndScroll_Item` 通过生成的 `ScrollView` 绑定 `ScrollBar_Item`。仅带鼠标区域事件（`EventID=512`）的中间 Handle 可以保留原按钮和背景，内容移入视图后，事件冒泡路径随之改变。`Handle_ItemGroup` 的 Layout 随原生滚动内容导出。报告的 `handleViewport.targetPaths` 记录重挂后的 Creator 路径。
+
+`WndScroll_Color` 绑定 `ScrollBar_Item_0`。HD 导出器会展开原生 content，因此转换器将初始隐藏的嵌套 `Handle_Color` 放在独立的 content 节点下，保留原名、尺寸和初始隐藏状态。业务脚本可以单独显示它。两组滑块都保留 `LockShowAndHide=1` 的初始隐藏状态及轨道引用。自动缩放滑块在初始内容未溢出时也能绑定，实际翻页距离与旧 `PageStepCount` 的差异写入报告。
 
 布局报告的裁剪链同时包含源遮罩和滚动内容关系。`WndScroll` 的 `ScrollContainer` 绑定保留给 `cc.ScrollView`，源内容容器启用 `DrawStyle` 遮罩时只在该容器生成矩形 `cc.Mask`，使轨道和方向按钮处于列表遮罩范围之外。
 
