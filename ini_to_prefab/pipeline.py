@@ -335,7 +335,7 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
             page_frame_asset = {transparent_page_frame['uuid']: asset,
                                 transparent_page_frame['atlasUuid']: asset.split('@', 1)[0]}
         external_assets = page_frame_asset | {clip['uuid']: clip['asset'] for clip in clips.values()}
-        if shadow_frame := visual.get('shadowBlackFrame'):
+        if shadow_frame := visual.get('shadowWhiteFrame') or visual.get('shadowBlackFrame'):
             external_assets[shadow_frame['uuid']] = shadow_frame['asset']
         external_assets.update(plan.get('luaBindMerge', {}).get('assets', {}))
         external_uuids = external_font_uuids | external_assets.keys()

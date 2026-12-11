@@ -6,12 +6,20 @@ from uuid import UUID
 
 from PIL import Image
 
+from .hd_atlas_fill import verified_atlas_fill
 
+
+WHITE_ATLAS = Path('UIAtlas/UItimate/UICommon/PanelBg')
+WHITE_FRAME = 'UItimate_UICommon_PanelBg_maobolitongyong.png'
 BLACK_TEXTURE = Path('Texture/UItimate/UIMask/Null_Black.png')
 
 
 def prepare_shadow_fill(hd, manifest, section_sets):
     if not any(cfg.get('._WndType') == 'Shadow' for sections in section_sets for cfg in sections.values()):
+        return
+    white = verified_atlas_fill(hd, manifest, WHITE_ATLAS, WHITE_FRAME, transparent=False)
+    if white:
+        manifest['shadowWhiteFrame'] = white
         return
     project_asset = hd.project / 'assets' / BLACK_TEXTURE
     staged = Path(manifest['assetsRoot']) / BLACK_TEXTURE if manifest.get('assetsRoot') else None
@@ -51,19 +59,28 @@ def shadow_sprite(builder, name, node_id, cfg):
             'reason': '未在源颜色表核实阴影色名，沿用旧端解码缺省黑色。',
         })
     color = builder.colors.get(color_name, (0, 0, 0))
-    frame = builder.visual_assets.get('shadowBlackFrame')
-    if color != (0, 0, 0) or frame is None:
-        builder.report['warnings'].append({
-            'code': 'hd_shadow_unmapped', 'node': name, 'source': source, 'rgb': list(color),
-            'reason': ('目标工程没有经过像素核验的纯色贴图' if color != (0, 0, 0)
-                       else '目标工程缺少已验证的纯黑 SpriteFrame'),
-        })
-        return None
-    # The legacy decoder replaces the alpha byte and defaults it to 128.
+    # KGUI replaces the alpha byte from the color table and defaults it to 128.
     opacity = _int(cfg.get('Alpha'), 128) & 255
     node = builder.objects[node_id]
     node['_opacity'] = opacity
-    node['_color'] = _color(255, 255, 255, opacity)
+    node['_color'] = _color(*color, opacity)
+    frame = builder.visual_assets.get('shadowWhiteFrame')
+    sprite_type = 1  # SLICED, with CUSTOM size from the source node.
+    black_frame = builder.visual_assets.get('shadowBlackFrame')
+    if frame is None and color == (0, 0, 0) and black_frame:
+        frame = black_frame
+        sprite_type = 0
+        node['_color'] = _color(255, 255, 255, opacity)
+        builder.report['warnings'].append({
+            'code': 'hd_shadow_black_fallback', 'node': name, 'source': source,
+            'reason': '示例白色图集帧缺失或校验失败，使用旧黑图保留初始黑色填充。',
+        })
+    if frame is None:
+        builder.report['warnings'].append({
+            'code': 'hd_shadow_unmapped', 'node': name, 'source': source, 'rgb': list(color),
+            'reason': '目标工程缺少可用于该颜色的已验证填充帧。',
+        })
+        return None
     builder.visual_bindings.setdefault(name, {})['shadowFill'] = {
         'source': source, 'rgb': list(color), 'opacity': opacity, 'asset': frame['asset'],
     }
@@ -71,4 +88,4 @@ def shadow_sprite(builder, name, node_id, cfg):
         'code': 'hd_shadow_runtime_partial', 'node': name, 'source': source,
         'reason': '初始纯色矩形已映射。旧 Lua 的改色、描线与多边形等绘图操作需由目标脚本承接。',
     })
-    return builder.add(builder._sprite_object(node_id, frame))
+    return builder.add(builder._sprite_object(node_id, frame, sprite_type))

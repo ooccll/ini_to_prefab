@@ -1,14 +1,13 @@
 """Map the KGUI check box's two sets of image groups to HD Toggle sprites."""
 import hashlib
 from io import BytesIO
-import json
 from pathlib import Path
-import plistlib
 from subprocess import CalledProcessError, TimeoutExpired
 from uuid import UUID
 
 from PIL import Image
 
+from .hd_atlas_fill import verified_atlas_fill
 from .single_image import IMAGE_EXTENSIONS
 from .toolkit import sha256
 from .visual import BUTTON_GROUP_KEYS, control_animation_group, image_key
@@ -87,48 +86,9 @@ def prepare_transparent_page_frame(hd, manifest, section_sets):
         for sections in section_sets for cfg in sections.values()
     ):
         return
-    # The staged atlas is the one the converted Prefab will resolve first.
-    staged = Path(manifest['assetsRoot']) / TRANSPARENT_ATLAS if manifest.get('assetsRoot') else None
-    base = staged if staged is not None and staged.with_suffix('.plist').exists() else (
-        hd.project / 'assets' / TRANSPARENT_ATLAS)
-    suffixes = ('.plist', '.plist.meta', '.png', '.png.meta', '.json')
-    paths = {suffix: base.with_suffix(suffix) for suffix in suffixes}
-    if not all(path.is_file() for path in paths.values()):
-        return
-    files = hd.read_inputs(paths.values())
-    entries = {suffix: files[path.resolve()] for suffix, path in paths.items()}
-    try:
-        from .creator_atlas import parse_numbers
-        plist = plistlib.loads(entries['.plist'])
-        frame = plist['frames'][TRANSPARENT_FRAME]
-        meta = json.loads(entries['.plist.meta'].decode('utf-8-sig'))
-        sprite = meta['subMetas'][TRANSPARENT_FRAME]
-        atlas_uuid = str(UUID(meta['uuid']))
-        sprite_uuid = str(UUID(sprite['uuid']))
-        texture_uuid = str(UUID(json.loads(entries['.png.meta'].decode('utf-8-sig'))['uuid']))
-        x, y, w, h = parse_numbers(frame['frame'], 4)
-        if (frame['rotated'] or plist['metadata']['textureFileName'] != base.with_suffix('.png').name
-                or sprite['importer'] != 'sprite-frame' or sprite['rawTextureUuid'] != texture_uuid
-                or meta['rawTextureUuid'] != texture_uuid
-                or [sprite[key] for key in ('trimX', 'trimY', 'width', 'height')] != [x, y, w, h]):
-            return
-        game_frames = json.loads(entries['.json'].decode('utf-8-sig'))
-        game_frame = next(entry for entry in game_frames if entry.get('name') == TRANSPARENT_FRAME)
-        if game_frame['rotated'] or game_frame['rect'] != {'x': x, 'y': y, 'w': w, 'h': h}:
-            return
-        with Image.open(BytesIO(entries['.png'])) as png:
-            # Include a surrounding pixel so bilinear filtering stays transparent.
-            if not (x > 0 and y > 0 and 0 < w < png.width - x and 0 < h < png.height - y):
-                return
-            alpha = png.convert('RGBA').getchannel('A')
-            if alpha.crop((x - 1, y - 1, x + w + 1, y + h + 1)).getbbox():
-                return
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration, plistlib.InvalidFileException):
-        return
-    manifest['transparentPageFrame'] = {
-        'uuid': sprite_uuid, 'atlasUuid': atlas_uuid,
-        'asset': TRANSPARENT_ATLAS.with_suffix('.plist').as_posix() + '@' + TRANSPARENT_FRAME,
-    }
+    frame = verified_atlas_fill(hd, manifest, TRANSPARENT_ATLAS, TRANSPARENT_FRAME, transparent=True)
+    if frame:
+        manifest['transparentPageFrame'] = frame
 
 
 def _transparent_source_origin(builder, image, record):

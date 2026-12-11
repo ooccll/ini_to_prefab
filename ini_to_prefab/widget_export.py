@@ -295,7 +295,7 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
     external.update(plan.get('luaBindMerge', {}).get('assets', {}))
     frame = visual.get('transparentPageFrame', {})
     external.update(v for k, v in frame.items() if k in ('uuid', 'atlasUuid'))
-    if shadow_frame := visual.get('shadowBlackFrame'):
+    if shadow_frame := visual.get('shadowWhiteFrame') or visual.get('shadowBlackFrame'):
         external.add(shadow_frame['uuid'])
     missing = [r for r in refs.get('refs', []) if r.get('asset') == '(未找到)' and r.get('uuid') not in external | {SPRITE_MATERIAL_UUID}]
     if missing:

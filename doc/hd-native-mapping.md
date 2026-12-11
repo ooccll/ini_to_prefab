@@ -53,9 +53,13 @@ HD 转换器为以下四种 `ImageType` 启用 `cc.SpriteExt` 的「实时背景
 
 `Box` 保留节点和布局，图标由客户端在运行时设置。转换器跳过 Box 图标资源，在报告中保留源 `IconID`。普通 `Image` 的 `Image=FromIconID` 仍会解析并绑定图标。
 
-## 黑色矩形 Shadow
+## 实心可拉伸色块 Shadow
 
-源 `Shadow` 以黑色填充矩形时，转换器使用固定尺寸的 `cc.Sprite` 和 DX 已有的 `Texture/UItimate/UIMask/Null_Black.png`。绑定前检查纹理像素、SpriteFrame 和导出引用。尺寸和显隐沿用源节点，未声明的 `Alpha` 按源默认值 128。转换报告的 `shadowFill` 记录来源和资源，彩色填充及 Lua 绘图保留对应告警。
+转换器按 `UILock/Handle_Total/Shadow_Default` 的做法，在原节点上创建九宫拉伸（Sliced）、自定义尺寸（Custom）的 `cc.Sprite`。底图复用 `UIAtlas/UItimate/UICommon/PanelBg.plist` 中的纯白帧 `UItimate_UICommon_PanelBg_maobolitongyong.png`，绑定前校验像素和资源引用。宽高沿用 INI，在 Creator 中可直接修改节点颜色或尺寸。
+
+`ShadowColor` 按源颜色表解析为节点 RGB，缺省为黑色，未知色名回退黑色并告警。`Alpha` 写入节点透明度，缺省为 128。例如 `UILock.ini` 的 `Shadow_Default` 初始为 200×200、黑色、透明度 70。转换报告的 `shadowFill` 记录源属性、RGB、透明度和实际用到的帧。
+
+白帧缺失或校验失败时，黑色矩形可沿用已验证的 `Texture/UItimate/UIMask/Null_Black.png` 并报告回退。其他缺少合适填充帧的节点保留布局和源属性并告警。旧 Lua 的动态绘图仍由业务脚本承接。
 
 ## 勾选框
 
