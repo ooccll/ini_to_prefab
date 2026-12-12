@@ -159,10 +159,10 @@ def _equal_flex_children(builder, children, horizontal, wrap, margins):
     return True
 
 
-def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_length=False):
+def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_length=False, use_wrap=False):
     from .hd_layout_arrangement import measure_layout_offset
 
-    for field in ('Direction', 'AlignItems', 'AlignContent'):
+    for field in (('Direction',) if use_wrap else ('Direction', 'AlignItems', 'AlignContent')):
         if float(cfg.get(field, ROW_DEFAULTS[field])) != ROW_DEFAULTS[field]:
             raise ValueError(f'{field}={cfg[field]} 超出固定矩形、正向起点对齐的布局范围')
     direction = float(cfg.get('FlexDirection', ROW_DEFAULTS['FlexDirection']))
@@ -191,7 +191,7 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
     horizontal = direction == 2
     size_followers = set()
     if auto_length:
-        if justify not in (0, 1):
+        if not use_wrap and justify not in (0, 1):
             raise ValueError('自动长度暂不支持该主轴间距')
         cross_axis = 1 if horizontal else 0
         size_anchor = builder.size_anchors.get(name)
@@ -226,6 +226,21 @@ def _arranged_flex(builder, name, cfg, children, justify, cell_margins, *, auto_
                 raise ValueError(f'{child}.{field}={item[field]} 需要逐项尺寸或边距规则')
         if _has_independent_position(facts.get(child, {}), name):
             raise ValueError(f'{child} 的源坐标由其它布局控制')
+
+    if use_wrap:
+        from .hd_wrap import measure_wrap, wrap_options
+        from .hd_label_layout import fixed_text_box, source_vertical
+
+        for child in children:
+            item = builder.sections[child]
+            if item.get('._WndType') == 'Text':
+                meta = (builder.visual_facts or {}).get('nodes', {}).get(child, {}).get('text', {})
+                if not fixed_text_box(item) or source_vertical(builder, item, meta):
+                    raise ValueError(f'{child} 需要保持独立的 Flex 文本尺寸')
+        options = wrap_options(int(justify), int(cfg.get('AlignItems', 1)) - 1,
+                               int(cfg.get('AlignContent', 1)) - 1, auto_height=auto_length)
+        delta = measure_wrap(builder, name, options, padding, margins=cell_margins, size_followers=size_followers)
+        return {**padding, '_layoutOptions': options}, delta
 
     centered = justify == 1
     options = {
@@ -389,14 +404,22 @@ def flex_row_grids(builder):
                 raise ValueError('滚动内容使用显式指定的 Layout')
             if auto_length and name in scroll_contents:
                 raise ValueError('滚动内容尺寸由 ScrollView 内部容器接管')
-            if justify not in {0, 1, 4}:
+            # Keep Grid for the rows it already expresses, including SPACE_AROUND.
+            use_wrap = (capabilities.get('layoutWrap') and typ in FLEX_TYPES and name not in scroll_contents
+                        and float(cfg.get('FlexDirection', 2)) == 2 and float(cfg.get('Wrap', 1)) == 1
+                        and justify in {0, 1, 2} and (justify == 2 or float(cfg.get('AlignItems', 1)) != 1
+                                                    or float(cfg.get('AlignContent', 1)) != 1))
+            if not use_wrap and justify not in {0, 1, 4}:
                 raise ValueError(f'JustifyContent={justify:g} 缺少等价的 DX Layout 主轴对齐方式')
             if cell_margins and justify == 4:
                 raise ValueError('有效子项外边距会关闭自动均分，无法同时保持 SPACE_AROUND')
-            if not supports_arrangement and typ == 'WndFlexContainer' and not cell_margins:
+            if not use_wrap and not supports_arrangement and typ == 'WndFlexContainer' and not cell_margins:
                 raise ValueError('目标工程缺少可导出的 DX 布局居中和平均分布能力')
             row_grid = justify == 0 and float(cfg.get('FlexDirection', 2)) == 2 and float(cfg.get('Wrap', 1)) == 1
-            if auto_length:
+            if use_wrap:
+                grid, max_delta = _arranged_flex(builder, name, cfg, children, justify, cell_margins,
+                                                 auto_length=auto_length, use_wrap=True)
+            elif auto_length:
                 if not supports_arrangement or not capabilities.get('layoutAutoLength'):
                     raise ValueError('目标工程缺少可导出的 Grid 自动长度排列')
                 grid, max_delta = _arranged_flex(builder, name, cfg, children, justify, cell_margins, auto_length=True)
@@ -477,7 +500,7 @@ def pin_auto_length_origins(builder):
             builder.objects[ref['__id__']]['_trs']['array'][index] -= offset
         binding = builder.visual_bindings[name]['layoutArrangement']
         binding['autoLengthAxis'] = field
-        binding['keepsSizeWhileEmpty'] = True
+        binding['keepsSizeWhileEmpty'] = options['layout_type'] != 4
         if float(builder.sections[name].get('Wrap', 1)) == 0:
             binding['singleBandChildren'] = list(builder.children.get(name, []))
             binding['singleBandLimit'] = '按 INI 声明的子项证明单行或单列；运行时追加或改变多项的主轴尺寸需重新核对。'

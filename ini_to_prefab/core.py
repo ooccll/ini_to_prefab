@@ -1048,15 +1048,19 @@ class PrefabBuilder:
             return True, 'KGUI blurs diced UITex blocks in proportion to the frame; the Sliced mask can differ'
         return True, None
 
+    def label_font_uuid(self, cfg, metadata):
+        from .visual import path_key
+        fonts = self.visual_assets.get('fonts', {})
+        record = fonts.get(path_key(metadata['fontPath'])) if metadata.get('fontPath') else None
+        style = self.visual_assets.get('fontStyles', {}).get(cfg.get('FontScheme', '0'), {})
+        return record['uuid'] if record else (style.get('fontUuid') or self.font_uuid
+                                              or self.visual_assets.get('fallbackFont', {}).get('uuid'))
+
     def _label(self, name: str, node_id: int, cfg: dict[str, str], *, use_visual=True) -> int:
         font_size, text_color = self._text_style(cfg)
         metadata=self.visual_facts["nodes"].get(name,{}).get("text",{}) if self.visual_facts and use_visual else {}
         text = metadata['resolved'] if cfg.get('._WndType')=='Text' and 'resolved' in metadata else self._text_value(cfg, '$Text')
-        from .visual import path_key
-        font_record=self.visual_assets.get("fonts",{}).get(path_key(metadata["fontPath"])) if metadata.get("fontPath") else None
-        fallback_font=self.visual_assets.get('fallbackFont',{})
-        style = self.visual_assets.get('fontStyles', {}).get(cfg.get('FontScheme', '0'), {})
-        target_font=font_record["uuid"] if font_record else (style.get('fontUuid') or self.font_uuid or fallback_font.get('uuid'))
+        target_font = self.label_font_uuid(cfg, metadata)
         if not target_font and self.visual_assets.get('fontPolicy') == 'existing-or-fzht':
             raise ValueError(f'font_mapping_unresolved: {name}: 缺少有效 Cocos 字体或 fzht_GBK.TTF')
         source_text_metadata = bool(metadata)
@@ -1376,7 +1380,7 @@ class PrefabBuilder:
                 rich_size = binding.get('richTextSize', {})
                 if (self.layout_facts and self._layout_resize(cfg) and
                         cfg.get('._Parent') not in self.flex_row_grids and not rich_size.get('mapped')
-                        and not binding.get('labelAutoSize', {}).get('mapped')):
+                        and not binding.get('labelAutoSize', {}).get('mapped') and not binding.get('wrapInline')):
                     fields.append('AutoSize')
             elif typ == 'WndNewScrollBar' and not self.visual_bindings.get(name, {}).get('nativeScrollbar', {}).get('interactionMapped'):
                 fields = ['scrollbar interaction']
@@ -1494,6 +1498,7 @@ class PrefabBuilder:
                 vertical_direction: int = 1, horizontal_direction: int = 0,
                 spacing_x: float | None = None, spacing_y: float | None = None,
                 spacing_mode_x: int = 0, spacing_mode_y: int = 0,
+                wrap_row_reverse: int = 0, wrap_item_vertical_align: int = 0,
                 cell_width: float | None = None, cell_height: float | None = None) -> int:
         if layout_type is None:
             horizontal = _bool(cfg.get("Horizontal"))
@@ -1518,6 +1523,10 @@ class PrefabBuilder:
         }
         if spacing_mode_x or spacing_mode_y:
             component.update({"_N$spacingModeX": spacing_mode_x, "_N$spacingModeY": spacing_mode_y})
+        if layout_type == 4:
+            # Both DX defaults differ from KItemHandleData. In particular, -1
+            # would reverse rows whenever the content is bottom-aligned.
+            component.update(_wrapRowReverse=wrap_row_reverse, _wrapItemVerticalAlign=wrap_item_vertical_align)
         return self.add(component)
 
     def _layout_warning(self, name: str, typ: str, fields: list[str], reason: str) -> None:
@@ -2104,7 +2113,7 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
     source_nodes = source_node_ids(objects)
     layout_nodes = (layout or {}).get('nodes', {})
     static_handles = {source_nodes[w['node']] for w in report.get('warnings', [])
-                      if w.get('code') == 'handle_centering_static' and w.get('node') in source_nodes}
+                      if w.get('code') in {'handle_centering_static', 'hd_wrap_static'} and w.get('node') in source_nodes}
 
     def component_types(node: dict[str, Any]) -> set[str]:
         return {objects[ref["__id__"]].get("__type__", "") for ref in node.get("_components", [])

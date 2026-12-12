@@ -169,6 +169,51 @@ def test_old_layout_arrangement_does_not_offer_cell_margins(layout_creator):
     assert load_hd_project(dx, manifest)
     assert manifest['hdCapabilities']['layoutArrangement']
     assert not manifest['hdCapabilities']['layoutCellMargin']
+    assert not manifest['hdCapabilities']['layoutWrap']
+
+
+def test_wrap_requires_engine_widget_parser_and_schema_and_probes_fonts_separately(layout_creator):
+    dx, sources = layout_creator
+    core = sources['engine'].parent.parent
+    additions = {
+        sources['engine']: '''WRAP: 4, this._doWrapLayout() this.wrapRowReverse this.wrapItemVerticalAlign
+            _wrapRowReverse: -1, _wrapItemVerticalAlign: 2, this.horizontalDirection this.verticalDirection
+            getInlineMetrics(label) item.label._creatorInlineLayout = layout''',
+        core / 'base-ui/CCWidgetManager.js': '''type === types.WRAP containerWrite: container ? HEIGHT : 0
+            assembler.getInlineMetrics(label)''',
+        sources['layout']: '''WRAP_LAYOUT = 4 layoutType: component._N$layoutType,
+            wrapRowReverse: component._wrapRowReverse, wrapItemVerticalAlign: component._wrapItemVerticalAlign''',
+        sources['schema']: '''Wrap = 4, wrapRowReverse:byte = -1; wrapItemVerticalAlign:ubyte = 2;
+            bitmapSpacingX:float = 0;''',
+        core / 'components/CCLabel.js': 'this._creatorInlineLayout.owner._doLayoutDirty()',
+        sources['layout'].with_name('Label.js'): '''Label.OVERFLOW_TYPE[component._N$overflow]
+            'enableWrap', '_enableWrapText' bitmapSpacingX = Number.isFinite(component._spacingX)''',
+        core / 'renderer/utils/label/ttf.js': 'getInlineMetrics (comp) Overflow.NONE this._calculateInlineFont()',
+        core / 'renderer/utils/label/bmfont.js': 'getInlineMetrics (comp) Overflow.NONE this._alignInlineText( comp.spacingX',
+    }
+    for path, content in additions.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a', encoding='utf8') as file:
+            file.write(content)
+
+    def capabilities():
+        manifest = {'inputs': []}
+        assert load_hd_project(dx, manifest)
+        return tuple(manifest['hdCapabilities'][k] for k in ('layoutWrap', 'layoutWrapTTF', 'layoutWrapBMFont'))
+
+    assert capabilities() == (True, True, True)
+    for path in additions:
+        original = path.read_bytes()
+        path.write_bytes(b'')
+        if path.name == 'ttf.js':
+            assert capabilities() == (True, False, True)
+        elif path.name == 'bmfont.js':
+            assert capabilities() == (True, True, False)
+        elif path.name in ('CCLabel.js', 'Label.js'):
+            assert capabilities() == (True, False, False)
+        else:
+            assert capabilities() == (False, False, False)
+        path.write_bytes(original)
 
 
 @pytest.mark.parametrize('tables', [(), ('Widget',), ('WidgetSizeAnchor',), ('Widget', 'WidgetSizeAnchor')])

@@ -105,6 +105,8 @@ DX r6763 和 r6770 的 RichText 面板沿用 `cc.RichText._N$maxWidth`，游戏�
 
 DX r6800 为已有的 `cc.Layout` 加入横向、纵向 `CENTER` 和两轴 `SPACE_AROUND`。转换器检查目标引擎、普通 Layout 与 ScrollView 导出器和 FlatBuffers 字段，探测结果见 `hdCapabilities.layoutArrangement`。
 
+本节描述 Grid 和线性布局路径。DX r7794 起，支持 Wrap 的工程优先按[自动换行规则](#313-wrap-自动换行)转换固定尺寸 Handle，旧工程沿用下表。
+
 | 源布局 | 写入 Prefab |
 |---|---|
 | 固定尺寸的 `HandleType=3`，使用 `HAlign=1` 或 `ContentVAlign=1` | 使用固定尺寸 Grid，分别将横向方向设为 2（逐行居中）、纵向方向设为 2（整组行垂直居中）。 |
@@ -117,7 +119,7 @@ DX r6800 为已有的 `cc.Layout` 加入横向、纵向 `CENTER` 和两轴 `SPAC
 
 通常使用 `Resize Mode=NONE`。单行、没有子项外边距且所有直属子项都能证明等分时，可用 `CHILDREN`。转换器核对包括初始隐藏项在内的固定尺寸 Image、Box、普通 Handle、WndWindow、WndButton 和 WndCheckBox。各项的有效 FlexBasis 相同且大于零，FlexGrow 和 FlexShrink 各自相同且均至少为 1。旧端忽略的零基准使用 INI 的原始宽或高。自动尺寸、尺寸限制、宽高比及独立挂靠会使等分判定回退。可见项还要通过源矩形两端的半像素核对。运行时追加的子项也须遵循同一尺寸规则。
 
-可映射的自动排版按 INI 声明生成并启用 `cc.Layout`。以 `MessageBox_Prop.ini` 的 `Handle_Message` 为例，容器初始为空，仍使用横向逐行居中的 Grid 和源行距，供运行时追加消息项。初始没有活动子项时，`visualBindings.<节点>.layoutArrangement.maxInitialOffset` 为 `null`。有活动子项时，转换器按 DX 的换行和分布规则核对源快照中的位置；差值超过半像素时保留源初始坐标和 Layout，并在 `hd_layout_initial_offset` 告警中记录首次重排的最大偏移。
+沿用 Grid 的自动排版按 INI 声明生成并启用 `cc.Layout`。以 `MessageBox_Prop.ini` 的 `Handle_Message` 为例，容器初始为空，仍使用横向逐行居中的 Grid 和源行距，供运行时追加消息项。初始没有活动子项时，`visualBindings.<节点>.layoutArrangement.maxInitialOffset` 为 `null`。有活动子项时，转换器按 DX 的换行和分布规则核对源快照中的位置；差值超过半像素时保留源初始坐标和 Layout，并在 `hd_layout_initial_offset` 告警中记录首次重排的最大偏移。
 
 反向居中、影响可见子项的隐藏占位、不同高度的行内对齐、特殊文字拆行及弹性伸缩等仍按目标组件能力处理，无法表达时保留静态结果及源字段，并记录原因。显式 Scroll 布局设置优先。[居中映射](../ini_to_prefab/hd_layout_arrangement.py) · [Flex 映射](../ini_to_prefab/flex_layout.py)
 
@@ -156,25 +158,49 @@ DX r7137 为现有 `cc.Widget` 增加两个独立的全屏目标。转换器分�
 
 支持 `FlexHandle`、`WndFlexContainer` 以及布局可独立确定的 `WndList`、`WndTreeList`。多层树的展开关系、树节点专用缩进、增长轴的尺寸挂靠、滚动内容接管、逐项伸缩及无法匹配源矩形的配置保留静态结果，原因写入 `container_mapping_requires_decision`。列表的选择和数据绑定仍需由业务实现。
 
-`MessageBox_Prop.ini` 的外层 `WndFlexContainer_Msg` 通过 `AutoLength=1` 声明自动增高，生成 `Grid + CONTAINER`。`Handle_Message` 声明 500 × 50、`HAlign=1` 和 1 像素行距，按固定尺寸生成逐行居中的 `Grid + NONE`。子窗口依据 INI 的 `StretchAnchorDst` 跟随直属 Handle。窗口快照仍为零高度时，工具核对 Handle 的静态尺寸来源；报告 `hd_size_widget_initial_mismatch` 记录窗口与目标的尺寸。
+`MessageBox_Prop.ini` 的外层 `WndFlexContainer_Msg` 通过 `AutoLength=1` 声明自动增高，生成 `Grid + CONTAINER`。`Handle_Message` 声明 500 × 50、`HAlign=1` 和 1 像素行距，在旧版 DX 生成 `Grid + NONE`，支持 Wrap 时优先生成 `Wrap + NONE`。子窗口依据 INI 的 `StretchAnchorDst` 跟随直属 Handle。窗口快照仍为零高度时，工具核对 Handle 的静态尺寸来源；报告 `hd_size_widget_initial_mismatch` 记录窗口与目标的尺寸。
 
 普通布局只使用 INI 静态声明和引擎默认值。消息框脚本的正文测高、天气提示脚本设置的底边间距和面板高度均留给目标业务逻辑。滚动框的 Lua 绑定单独用于已支持的滚动结构和步长转换，见[登录公告滚动示例](hd-native-mapping.md#由-lua-联动的公告滚动框)。
 
 已有正文的 `MessageBox_SkipAnimation.ini` 使用 INI 声明的 Handle 尺寸。转换器核对 `Wnd_Msg` 和其直属 `Handle_Message` 的尺寸后，把宽高跟随交给 Widget，把子窗口位置交给外层 Flex 的自动增高 Grid。占位窗口按源显隐参与重排。外层居中 Grid 的单个子项超出容器 1 像素时，DX 从起始边排版，报告 `hd_layout_initial_offset` 记录与源位置的差异。
 
-`HandleType=3` 的普通矩形子项用横向 Grid 换行，按每行最高项确定行高。可独占整行的纯文本可用自动增高 Label，其宽度通过原生 Widget 跟随 Handle，源文字度量差异记入 `handle_inline_text_row_partial`。共用一行的旧端富文本、不同高度子项的行内居中以及其它无法用现有字段表达的规则保留源事实和告警。
+缺少 Wrap 的目标工程中，`HandleType=3` 的普通矩形子项用横向 Grid 换行，按每行最高项确定行高。可独占整行的纯文本可用自动增高 Label，其宽度通过原生 Widget 跟随 Handle，源文字度量差异记入 `handle_inline_text_row_partial`。共用一行的旧端富文本、不同高度子项的行内居中以及其它无法用现有字段表达的规则保留源事实和告警。
 
 独占行的横排文字有已核对的字体和行框时，转换器按当前文案实测总高校准 Label 的整数行高。单行取实测行高，多行在源文字换行宽度与目标行宽一致时取每行平均高度的最近整数。DX 使用同一行高计算总高和基线间距。两者不能同时吻合时，`handle_text_line_height_partial` 记录源行数、总高、基线间距和目标行高。Skip 的补充说明在默认文案下为一行，源高和刷新后的 Label 高均为 16。
 
 `layoutRefresh.textRowGaps` 对照默认源快照与 Prefab 静态刷新结果，检查固定高容器中的自动增高文字和后续可见行。每侧记录容器高、正文高、正文越出容器底部的距离、容器到下一行的间距和正文到下一行的间距。间距为负表示下一行在正文底边之前开始。两侧分开测量，缺少可比矩形时该侧为 `null`。越界或负间距会产生 `text_row_overflow` 告警。Skip 默认正文为 92 高，所在容器为 70 高，说明行离容器 5 像素，离正文底边为 −17 像素。
 
-自动长度容器直接使用源子项参与布局。DX 在没有活动子项时跳过布局刷新，容器保留当前尺寸，子项重新激活后继续随内容调整。`visualBindings.<容器>.layoutArrangement` 记录增长轴、源字段和初始几何偏差。
+自动长度容器直接使用源子项参与布局。Grid 在没有活动子项时跳过布局刷新，容器保留当前尺寸，子项重新激活后继续随内容调整。`visualBindings.<容器>.layoutArrangement` 记录增长轴、源字段和初始几何偏差。
 
 `Wrap=0` 只在 INI 可证明现有子项始终属于同一行或列时启用。单个子项可以超出主轴；多项须计入全部初始隐藏项和主轴外边距，确认固定尺寸之和能放下。其余情况保留旧端单行或单列的初始矩形。报告的 `singleBandChildren` 列出据以判定的子项；运行时追加子项或修改多个子项的主轴尺寸，需要重新核对这项条件。
 
 在 `FiltersCommon.ini` 的筛选布局上，旧端 INI 布局探针、DX Creator Layout 和 KMUI 原生运行时在至少一项可见时测得相同的换行高度。两个 130×24 的选项各有 4 像素右边距和 8 像素底边距，宽 268 时高 32，宽 267 时高 64，隐藏一项回到 32。KMUI 中第二项相对第一项的坐标从 (134, 0) 变为 (0, -32)。列向父容器在子项溢出后仍保持 81 像素高，内容宽 260 时容器宽 260。原生验证保留了筛选布局的 Layout、Widget 和外边距，另用完整生成的列表和同级树列表 Prefab 核对了显隐恢复。
 
 整页验收还涉及独立的拖动与滚动条配置。HD 导出器要求拖动目标的预制根绑定脚本；在隔离副本中关闭拖动后，改动前后的整页均在 KMUI 创建 `WndScroll_Options` 的滚动条时失败。上述测量覆盖布局子树。
+
+### 3.13 Wrap 自动换行
+
+DX r7794 新增 `cc.Layout.Type.WRAP = 4`。[目标能力检测](../ini_to_prefab/target_creator.py)核对引擎、WidgetManager、普通及滚动布局导出器和 FlatBuffers 字段，分别记录 `layoutWrap`、`layoutWrapTTF`、`layoutWrapBMFont`。旧版 DX 和 VK 沿用原有映射。无需增加脚本或运行时组件。
+
+固定尺寸的 `HandleType=3` 使用 `Wrap + NONE`。例如 `FurnitureSetCollect.ini` 中的 `Handle_Label` 宽 165，三个子项宽度依次为 25、50、56。整行靠右后，三个起点分别为 34、59、109，子项顺序不变。
+
+| INI | Prefab 字段 | 取值 |
+|---|---|---|
+| `HAlign` | `_N$horizontalDirection` | 左、中、右依次写 0、2、1，每行单独计算剩余宽度 |
+| `VAlign` | `_wrapItemVerticalAlign` | 同行上、中、下依次写 0、1、2。缺省显式写 0 |
+| `ContentVAlign` | `_N$verticalDirection` | 整组上、中、下依次写 1、2、0 |
+| `RowReverse` | `_wrapRowReverse` | 正向写 0，自下向上换行写 1。避免 DX 缺省值 −1 将换行方向与整组对齐联动 |
+| `RowSpacing` | `_N$spacingY` | 只在相邻行之间加入，同行间距为 0 |
+
+**行内文字。** KGUI 在自动换行 Handle 内按 `Text.RichText` 判断文字是否参与行内拆分，缺省开启，即使没有写 `MultiLine` 也生效。横排纯文字具备目标字体和源分行度量时，保留原节点与本地化引用，写 `cc.Label + Overflow.NONE`，由 Wrap 根据剩余宽度拆行。文字行高取源字高。BMFont 通过 Label 的 `_spacingX` 导出 `bitmapSpacingX`。TTF 的额外字间距无法等价测量时记录 `hd_wrap_ttf_spacing`。空行内 Label 不占空间。固定尺寸的 `RichText=0` 使用独立的 Clamp 文字框，可能裁剪全显内容时记录告警。
+
+**适用范围。** `HandleType=1/2` 仅在直属矩形子项高度固定且均符合行高时使用 Wrap。`HandleType=4` 只映射排列，聊天业务逻辑留给脚本。普通 Handle 的 `AutoSize` 可能同时改变宽高，继续按原规则处理。树、Tab 分栏、WndContainer 和显式滚动布局保留专用路径。
+
+**Flex。** 正向横排且允许换行的 FlexHandle 和 WndFlexContainer，在 `JustifyContent=2` 或需要同行、整组垂直对齐时尝试 Wrap。支持 `JustifyContent=0/1/2`、`AlignItems=1/2/3`、`AlignContent=1/2/3`。固定内外边距参与换行。固定宽度且 `AutoLength=1` 时只增长高度，空内容收至上下内边距之和。依赖逐项伸缩、反向排列、自动边距或独立自适应文字的组合不走该路径。原有平均分布仍由 Grid 处理。
+
+**核对与回退。** [Wrap 映射](../ini_to_prefab/hd_wrap.py)用同一源快照的父子矩形和文字分行核对首次排版，单轴偏差容许 0.5 像素。无法核对、已隐藏子项仍占位、特殊文字或排列冲突时，保留静态位置和源配置，检查 `hd_wrap_static` 或 `container_mapping_requires_decision`。仅用于预览的 `PreviewCount` 副本不会写入 Prefab。动态隐藏可能改变占位时记录 `hd_layout_hidden_space_partial`。
+
+在 `visualBindings` 查看父级 `layoutArrangement` 和文字 `wrapInline`。预览器尚未支持 Wrap 时，`layoutRefresh.skipped` 标注 `dx_wrap_requires_engine`，无行内文字的布局可在 `dxLayouts` 查看基于预览尺寸的估算，标记为 `wrap_projection_from_preview_sizes`。[回归测试](../tests/test_hd_wrap.py)包含对齐组合、换行、尺寸依赖和 DX 导出往返。字体重测、标点挤压和游戏端刷新仍需在对应客户端确认。
 
 ## 4. 多语言扩展与现有映射回归
 

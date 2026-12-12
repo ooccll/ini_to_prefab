@@ -45,6 +45,58 @@ def measured_layouts(graph, supported, preview_nodes):
     return result
 
 
+def projected_wrap_layouts(graph, owners, preview_nodes):
+    """Report a separate projection for boxes. A pre-Wrap renderer cannot measure inline glyphs."""
+    from collections import defaultdict
+    from .hd_wrap import EDGES, project_wrap
+
+    components = defaultdict(dict)
+    children = defaultdict(list)
+    for component in graph['components']:
+        if component['attrs'].get('_enabled', True):
+            components[component['node']][component['type']] = component['attrs']
+    for node in graph['nodes']:
+        children[node['parent']].append(node)
+    result = {}
+    for owner in graph['nodes']:
+        key = owner['key']
+        if key not in owners or not preview_nodes.get(key, {}).get('activeInHierarchy'):
+            continue
+        layout = components[key]['cc.Layout']
+        size = preview_nodes[key]['contentSize']
+        padding = {'Padding' + side: layout.get('_N$padding' + side, 0) for side in EDGES}
+        cells, boxes = [], []
+        for child in children[key]:
+            cid = child['key']
+            state = preview_nodes.get(cid)
+            if not state:
+                break
+            if not state.get('activeInHierarchy'):
+                continue
+            label = components[cid].get('cc.Label')
+            if label and label.get('_N$overflow', 0) == 0:
+                break
+            margin = components[cid].get('cc.LayoutCellMargin', {})
+            edges = {side: margin.get('_N$margin' + side, 0) for side in EDGES}
+            w, h = (state['contentSize'][field] for field in ('width', 'height'))
+            cells.append((cid, [(w, h)], edges, False))
+            boxes.append(dict(key=cid, node=child['name'], width=w, height=h))
+        else:
+            options = dict(resize=layout['_resize'], horizontal_direction=layout['_N$horizontalDirection'],
+                           vertical_direction=layout['_N$verticalDirection'], spacing_y=layout['_N$spacingY'],
+                           wrap_item_vertical_align=layout['_wrapItemVerticalAlign'],
+                           wrap_row_reverse=layout['_wrapRowReverse'])
+            try:
+                positions, height = project_wrap(size['width'], size['height'], options, padding, cells)
+            except ValueError:
+                continue
+            for box in boxes:
+                box['left'], box['top'] = positions[box['key']]
+            result[key] = dict(node=owner['name'], width=size['width'], height=height, children=boxes,
+                               basis='wrap_projection_from_preview_sizes', runtimeVerified=False)
+    return result
+
+
 def _hd_profile(project):
     if not project or not (project / 'project.json').is_file():
         return False

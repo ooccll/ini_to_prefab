@@ -70,6 +70,7 @@ def centered_layouts(builder):
         if (cfg.get('._WndType') != 'Handle' or _int(cfg.get('HandleType')) not in {1, 2, 3, 4}
                 or _int(cfg.get('HAlign')) != 1 or builder._layout_resize(cfg) != 0
                 or builder.layout_arrangements.get(name)
+                or (name in builder.layout_arrangements and builder.visual_assets.get('hdCapabilities', {}).get('layoutWrap'))
                 or not any(builder.source_active(child) for child in children.get(name, ()))):
             continue
         try:

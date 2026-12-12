@@ -260,6 +260,31 @@ def bind_label_writing_modes(builder):
         if cfg.get('._WndType') != 'Text':
             continue
         parent_layout = builder.visual_bindings.get(cfg.get('._Parent'), {}).get('layoutArrangement', {})
+        if parent_layout.get('target', {}).get('layout_type') == 4:
+            label_id = builder._component(name, 'cc.Label')
+            if label_id is None:
+                continue
+            label = builder.objects[label_id]
+            plan = parent_layout.get('inlineLabels', {}).get(name)
+            if plan:
+                label.update({'_N$overflow': NONE, '_enableWrapText': False})
+                # KGUI uses the glyph height here. The Handle contributes the row gap once.
+                if plan['lineHeight'] is not None:
+                    label['_lineHeight'] = plan['lineHeight']
+                binding = {'font': plan['font'], 'lineHeight': label['_lineHeight'], 'overflow': 'None'}
+                if plan['font'] == 'BMFont':
+                    binding['bitmapSpacingX'] = label['_spacingX']
+                elif label['_spacingX']:
+                    builder.report['warnings'].append({'code': 'hd_wrap_ttf_spacing', 'node': name,
+                        'fontSpacing': cfg.get('FontSpacing'), 'reason': 'DX 行内 TTF 测量不计额外字间距。'})
+                builder.visual_bindings.setdefault(name, {})['wrapInline'] = binding
+            else:
+                # Overflow.NONE would opt a fixed text box or Yoga cell into inline splitting.
+                label.update({'_N$overflow': CLAMP, '_enableWrapText': _literal_text_flag(cfg.get('MultiLine'))})
+                if name in parent_layout.get('fixedLabels', ()) and source_show_all(cfg):
+                    builder.report['warnings'].append({'code': 'hd_wrap_fixed_label_clamp', 'node': name,
+                        'reason': '独立文字框保持原尺寸参与换行，超出框的文字可能被裁剪。'})
+            continue
         row_width = parent_layout.get('textRowWidths', {}).get(name)
         if row_width is not None:
             label_id = builder._component(name, 'cc.Label')

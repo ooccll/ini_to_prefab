@@ -169,7 +169,38 @@ class HdCreator:
             parser / 'Node.js': ('data.sizeAnchorWidthOffset', 'data.sizeAnchorHeightOffset'),
             schema: ('sizeAnchor:WidgetSizeAnchor;',),
         })
+        wrap = self.supports({
+            components / 'CCLayout.js': ('WRAP: 4', 'this._doWrapLayout()', 'this.wrapRowReverse',
+                                          '_wrapRowReverse:', '_wrapItemVerticalAlign:', 'this.wrapItemVerticalAlign',
+                                          'this.horizontalDirection', 'this.verticalDirection'),
+            widget_manager: ('type === types.WRAP', 'containerWrite: container ? HEIGHT : 0'),
+            parser / 'Layout.js': ('WRAP_LAYOUT = 4', 'layoutType: component._N$layoutType',
+                                   'horizontalDirection: component._N$horizontalDirection',
+                                   'verticalDirection: component._N$verticalDirection',
+                                   'wrapRowReverse: component._wrapRowReverse',
+                                   'wrapItemVerticalAlign: component._wrapItemVerticalAlign',
+                                   'Object.assign(this._properties, Layout.arrangementProperties(lay_component))'),
+            parser / 'ScrollView.js': ('Layout.arrangementProperties(lay_component)',),
+            schema: ('Wrap = 4', 'wrapRowReverse:byte = -1;', 'wrapItemVerticalAlign:ubyte = 2;'),
+        })
+        inline = wrap and self.supports({
+            components / 'CCLayout.js': ('getInlineMetrics(label)', 'item.label._creatorInlineLayout ='),
+            components / 'CCLabel.js': ('this._creatorInlineLayout.owner._doLayoutDirty()',),
+            widget_manager: ('assembler.getInlineMetrics(label)',),
+            parser / 'Label.js': ('Label.OVERFLOW_TYPE[component._N$overflow]', "'enableWrap', '_enableWrapText'"),
+        })
+        assemblers = components.parent / 'renderer/utils/label'
         return {
+            'layoutWrap': wrap,
+            'layoutWrapTTF': inline and self.supports({
+                assemblers / 'ttf.js': ('getInlineMetrics (comp)', 'Overflow.NONE', 'this._calculateInlineFont()'),
+            }),
+            'layoutWrapBMFont': inline and self.supports({
+                assemblers / 'bmfont.js': ('getInlineMetrics (comp)', 'Overflow.NONE', 'this._alignInlineText(',
+                                           'comp.spacingX'),
+                parser / 'Label.js': ('bitmapSpacingX = Number.isFinite(component._spacingX)',),
+                schema: ('bitmapSpacingX:float = 0;',),
+            }),
             'spriteExt': self.supports({
                 components / 'CCSpriteExt.js': ("name: 'cc.SpriteExt'", 'sync:', 'flippedX:', 'flippedY:',
                                                'bBackgroundBlur:'),

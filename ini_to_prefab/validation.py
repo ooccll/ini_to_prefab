@@ -31,6 +31,7 @@ def inspect_layout_refresh(prefab: Path, graph: dict, *, layout=None, target_pro
     # A path plus occurrence disambiguates equal sibling names in source/internal nodes.
     actual = {(n['path'], n.get('pathOccurrence', 0)): n for n in state['nodes']}
     layouts = [c for c in graph['components'] if c['type'] == 'cc.Layout' and c['attrs'].get('_enabled', True)]
+    wraps = {c['node'] for c in layouts if c['attrs'].get('_N$layoutType') == 4}
     arrangements = {c['node'] for c in layouts
                     if any(c['attrs'].get(key) == value for key, value in (
                         ('_N$horizontalDirection', 2), ('_N$verticalDirection', 2),
@@ -44,7 +45,8 @@ def inspect_layout_refresh(prefab: Path, graph: dict, *, layout=None, target_pro
     capabilities = preview_layout_capabilities() if dx_preview else set()
     unverified_margins = set() if 'layoutCellMargin' in capabilities else margin_layouts
     unverified_arrangements = set() if 'layoutArrangement' in capabilities else arrangements
-    unverified = unverified_margins | unverified_arrangements
+    unverified_wraps = set() if 'layoutWrap' in capabilities else wraps
+    unverified = unverified_margins | unverified_arrangements | unverified_wraps
     paths, occurrences, preview_nodes = {}, {}, {}
     checked, differences, skipped = 0, [], []
     for node in graph['nodes']:
@@ -62,6 +64,9 @@ def inspect_layout_refresh(prefab: Path, graph: dict, *, layout=None, target_pro
             continue
         if node['key'] in fullscreen:
             skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'dx_fullscreen_widget_requires_viewport'})
+            continue
+        if node['parent'] in unverified_wraps or node['key'] in unverified_wraps:
+            skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'dx_wrap_requires_engine'})
             continue
         if node['parent'] in unverified_margins:
             skipped.append({'node': node['name'], 'key': node['key'], 'reason': 'dx_layout_cell_margin_requires_engine'})
@@ -92,9 +97,13 @@ def inspect_layout_refresh(prefab: Path, graph: dict, *, layout=None, target_pro
     from .text_row_gaps import measure_text_row_gaps
     row_gaps = measure_text_row_gaps(graph, preview_nodes, (layout or {}).get('nodes', {}),
                                      unverified_layouts=unverified)
-    return {'status': 'needs_review' if differences else ('static_only' if custom or arrangements or margin_layouts or fullscreen else 'matched'), 'checked': checked,
+    measured = measured_layouts(graph, (arrangements | margin_layouts | wraps) - unverified, preview_nodes)
+    if unverified_wraps and dx_preview:
+        from .layout_preview import projected_wrap_layouts
+        measured.update(projected_wrap_layouts(graph, unverified_wraps, preview_nodes))
+    return {'status': 'needs_review' if differences else ('static_only' if custom or arrangements or margin_layouts or fullscreen or wraps else 'matched'), 'checked': checked,
             'textRowGaps': row_gaps, 'previewProfile': 'hd' if dx_preview else 'default',
-            'dxLayouts': measured_layouts(graph, (arrangements | margin_layouts) - unverified, preview_nodes),
+            'dxLayouts': measured,
             'differences': differences, 'skipped': skipped, 'runtimeVerified': False,
             'customComponentsNotExecuted': custom,
             'basis': 'serialized_graph_vs_prefab_render_after_layout'}

@@ -158,7 +158,9 @@ def record_arrangement(builder, name, source, options, max_delta):
 
 
 def centered_arrangements(builder):
-    if not builder.visual_assets.get('hdCapabilities', {}).get('layoutArrangement'):
+    from .hd_wrap import handle_wrap
+    caps = builder.visual_assets.get('hdCapabilities', {})
+    if not (caps.get('layoutArrangement') or caps.get('layoutWrap')):
         return {}
     result = {}
     explicit = {spec.get('content') for spec in builder.scroll_specs.values()
@@ -171,7 +173,12 @@ def centered_arrangements(builder):
         wnd = typ == 'WndContainer' and _int(cfg.get('ContainerType')) in {1, 2, 3, 4}
         centered = 1 in (horizontal, vertical)
         row_max = handle and _int(cfg.get('HandleType')) == 3
-        if not (centered and (handle or wnd) or row_max) or builder._layout_resize(cfg):
+        if builder._layout_resize(cfg):
+            continue
+        if handle and caps.get('layoutWrap') and name not in explicit:
+            result[name] = handle_wrap(builder, name, cfg)
+            continue
+        if not caps.get('layoutArrangement') or not (centered and (handle or wnd) or row_max):
             continue
         source = {key: cfg[key] for key in ARRANGEMENT_FIELDS if key in cfg}
         options = {'layout_type': 3, 'resize': 0, 'start_axis': 0,

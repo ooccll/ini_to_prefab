@@ -34,6 +34,8 @@ def _layout_fields(layout, *, disable_autosize=False):
     resize = 0 if disable_autosize else layout.get('_resize', 0)
     if kind == 0:
         return _LayoutFields(0, SIZE, POSITION | SIZE, 0) if resize == 1 else _LayoutFields(0, 0, 0, 0)
+    if kind == 4:
+        return _LayoutFields(WIDTH if resize == 1 else SIZE, HEIGHT if resize == 1 else 0, SIZE, POSITION)
     size = {1: WIDTH, 2: HEIGHT, 3: SIZE}[kind]
     position = size >> 2
     if resize == 1:
@@ -62,8 +64,8 @@ def _positions(objects, components):
     return links
 
 
-def _size_dependencies(objects, layouts, positions, sizes):
-    def writers(node, fields):
+def _size_dependencies(objects, layouts, positions, sizes, inline_sizes):
+    def writers(reader, node, fields):
         if node in positions:
             _, position, stretch = positions[node]
             if fields & (position | stretch):
@@ -75,22 +77,25 @@ def _size_dependencies(objects, layouts, positions, sizes):
             yield node, LAYOUT
         if node is not None:
             parent = _parent(objects, node)
-            if parent in layouts and fields & layouts[parent].child_write:
+            # DX WidgetManager orders an external reader after its target's Wrap.
+            # A sibling in the same flow reads the Label directly.
+            inline = node in inline_sizes and fields & SIZE and _parent(objects, reader) != parent
+            if parent in layouts and (fields & layouts[parent].child_write or inline):
                 yield parent, LAYOUT
 
     def dependencies(node, task):
         if task in (WIDTH, HEIGHT):
-            yield from writers(sizes[node, task], task)
+            yield from writers(node, sizes[node, task], task)
         elif task == LAYOUT:
             layout = layouts[node]
-            yield from writers(node, layout.container_read)
+            yield from writers(node, node, layout.container_read)
             if not layout.child_read:
                 return
             children = deque(_children(objects, node))
             while children:
                 child = children.popleft()
                 if objects[child].get('_active', True):
-                    yield from writers(child, layout.child_read)
+                    yield from writers(node, child, layout.child_read)
                     # Layout.Type.NONE with CONTAINER measures all descendants.
                     if layout.child_read & POSITION:
                         children.extend(_children(objects, child))
@@ -99,12 +104,12 @@ def _size_dependencies(objects, layouts, positions, sizes):
             if target in positions and positions[target][0] == node:
                 yield target, POSITION
             source_path, target_path = _path(objects, node, target)
-            yield from writers(node, (position << 2) & ~stretch)
-            yield from writers(target, position << 2)
+            yield from writers(node, node, (position << 2) & ~stretch)
+            yield from writers(node, target, position << 2)
             # Cross-node alignment already checks for untransformed paths.
             for part in source_path + target_path:
                 if part != node:
-                    yield from writers(part, position if target_path else POSITION)
+                    yield from writers(node, part, position if target_path else POSITION)
 
     graph = {}
     pending = deque(sizes)
@@ -130,8 +135,8 @@ def _dependency_finish_order(graph):
                 pending.extend((other, False) for other in graph[task])
 
 
-def _cycle_blocked_axes(objects, layouts, positions, sizes):
-    graph = _size_dependencies(objects, layouts, positions, sizes)
+def _cycle_blocked_axes(objects, layouts, positions, sizes, inline_sizes):
+    graph = _size_dependencies(objects, layouts, positions, sizes, inline_sizes)
     followers = defaultdict(set)
     for task, deps in graph.items():
         for dep in deps:
@@ -213,6 +218,10 @@ def bind_size_widgets(objects, sections, report, specs):
                        for refs in components.values()
                        if (scroll := refs.get('cc.ScrollView') or refs.get('cc.PageView'))}
     layouts = _layouts(components)
+    inline_sizes = {child for parent in layouts if components[parent]['cc.Layout'].get('_N$layoutType') == 4
+                    for child in _children(objects, parent) if objects[child].get('_active', True)
+                    and (label := _enabled(components, child, 'cc.Label')) and label.get('_string')
+                    and label.get('_N$overflow', 0) == 0 and label.get('_writingMode', 0) == 0}
     positions = _positions(objects, components)
     handle_autosizes = {}
     for name in specs:
@@ -264,7 +273,7 @@ def bind_size_widgets(objects, sections, report, specs):
     blocked = set()
     while sizes:
         active_layouts = layouts | {node: without_autosize[node] for node, _ in sizes if node in without_autosize}
-        cyclic = _cycle_blocked_axes(objects, active_layouts, positions, sizes)
+        cyclic = _cycle_blocked_axes(objects, active_layouts, positions, sizes, inline_sizes)
         if not cyclic:
             break
         blocked.update(cyclic)

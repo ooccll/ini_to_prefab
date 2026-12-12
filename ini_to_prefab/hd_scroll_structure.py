@@ -78,7 +78,7 @@ def normalize_handle_view(builder, owner, candidates, arrow_uses):
     if layouts:
         layout = objects[layouts[0]]
         if (not layout.get('_enabled', True) or layout.get('_resize') != 0
-                or layout.get('_N$layoutType') not in (1, 2, 3)
+                or layout.get('_N$layoutType') not in (1, 2, 3, 4)
                 or not builder.visual_assets.get('hdCapabilities', {}).get('layoutArrangement')):
             raise ValueError('Scroll Handle needs a fixed, supported Layout to preserve its inset')
     virtual = deepcopy(content)

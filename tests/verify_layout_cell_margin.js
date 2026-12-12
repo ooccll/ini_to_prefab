@@ -276,4 +276,47 @@ assert.deepEqual([options.width, options.height], [260, 81]);
 group.setActive(true);
 column.updateLayout();
 assert.deepEqual([options.width, options.height], [260, 81]);
+if (Layout.Type.WRAP === 4) {
+    // Exercise the installed Layout with deterministic advances, independent of OS fonts.
+    const phrase = new SceneNode('Phrase', 100, 80, root);
+    const icon = new SceneNode('Icon', 28, 20, phrase);
+    const caption = new SceneNode('Caption', 90, 16, phrase);
+    const tail = new SceneNode('Tail', 12, 12, phrase);
+    const label = {
+        string: '一二三四五六七八九',
+        setVertsDirty() { this._creatorInlineLayout?.owner._doLayoutDirty(); },
+        _assembler: {
+            getInlineMetrics: () => ({lineHeight: 16, measure: text => Array.from(text).length * 10}),
+            updateRenderData(comp) {
+                const {width, height} = comp._creatorInlineLayout;
+                caption.setContentSize(width, height);
+            },
+        },
+    };
+    caption.components.set('cc.Label', label);
+    const wrap = phrase.addComponent(Layout, {
+        type: Layout.Type.WRAP, resizeMode: Layout.ResizeMode.CONTAINER, spacingY: 4,
+        wrapItemVerticalAlign: 1, wrapRowReverse: false, verticalDirection: Layout.VerticalDirection.TOP_TO_BOTTOM,
+    });
+    wrap.updateLayout();
+    const lines = () => Array.from(label._creatorInlineLayout.lines,
+        piece => [piece.text, caption.x + piece.x, -caption.y + piece.y]);
+    assert.deepEqual(lines(), [['一二三四五六七', 28, 2], ['八九', 0, 24]]);
+    assert.deepEqual([tail.x, tail.y, phrase.height], [20, -26, 40]);
+    phrase.setContentSize(130, 80);
+    wrap.updateLayout();
+    assert.deepEqual([tail.x, tail.y, phrase.height], [118, -4, 20]);
+    label.string = '甲乙\n丙丁';
+    label.setVertsDirty();
+    wrap.updateLayout();
+    assert.deepEqual(lines(), [['甲乙', 28, 2], ['丙丁', 0, 24]]);
+    label.string = '';
+    label.setVertsDirty();
+    wrap.updateLayout();
+    assert.deepEqual([tail.x, tail.y, phrase.height], [28, -4, 20]);
+    icon.setActive(false);
+    tail.setActive(false);
+    wrap.updateLayout();
+    assert.equal(phrase.height, 0);
+}
 console.log('DX Creator Flex layout checks passed');
