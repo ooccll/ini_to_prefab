@@ -299,7 +299,10 @@ def execute_plan(plan: dict, output: Path, report_path: Path, *, dry_run=False,
     if report_path.suffix.lower() != '.json': raise ValueError('report must use .json')
     if not dry_run and progress:
         for warning in plan['warnings']:
-            if warning['code'] == 'animation_clip_missing':
+            if warning['code'] == 'lua_bind_type_mismatch':
+                progress(f"警告 {output.name} 中 LuaBind 变量 {warning['variable']} 的隐藏字段 type 指向 "
+                         f"{warning['declaredType']}，节点 {warning['node']} 未挂载该组件，已保留原绑定并继续转换。")
+            elif warning['code'] == 'animation_clip_missing':
                 detail = warning.get('detail')
                 if detail:
                     progress(f"节点 {warning['node']} 无法生成动画片段，保留静态画面。{detail}")

@@ -69,6 +69,7 @@ def test_publish_preserves_lua_bind_graph_and_external_clips_across_rebuilds(tmp
     old = authored_prefab(prefab, clip=clip_uuid)
     output = pipeline.automatic_convert(ini, **options)
     assert output.ok, output.report.get('error')
+    assert not any(w['code'] == 'lua_bind_type_mismatch' for w in output.report['warnings'])
     summary = output.report['luaBindMerge']
     assert (summary['components'], summary['valueObjects']) == (2, 4)
     assert summary['assets'] == {clip_uuid: 'Animation/Fade.anim'}
@@ -146,13 +147,37 @@ def test_stable_file_id_wins_and_a_duplicate_name_alone_cannot_rebind(tmp_path, 
     assert sha256(prefab) == before
 
 
-def test_invalid_local_id_and_missing_typed_component_are_reported(tmp_path, monkeypatch):
+def test_hidden_type_mismatches_warn_and_preserve_variables_and_table(tmp_path, monkeypatch):
     ini, prefab, options = conversion(tmp_path, monkeypatch)
     old = authored_prefab(prefab)
-    variable = old['ids']['actionVar']
-    call_json('prefab_tool', 'set', prefab, '--id', variable, '--attr', 'type', '--value', '2', '--force')
-    failed = pipeline.automatic_convert(ini, **options)
-    assert not failed.ok and 'cc.Label' in failed.report['error'] and 'Confirm' in failed.report['error']
+    for key, kind in [('actionVar', '2'), ('handleVar', '1')]:
+        call_json('prefab_tool', 'set', prefab, '--id', old['ids'][key], '--attr', 'type', '--value', kind, '--force')
+    messages = []
+    result = pipeline.automatic_convert(ini, progress=messages.append, **options)
+    assert result.ok, result.report.get('error')
+    warnings = [w for w in result.report['warnings'] if w['code'] == 'lua_bind_type_mismatch']
+    assert [(w['variable'], w['node'], w['declaredType']) for w in warnings] == [
+        ('Confirm', 'Action', 'cc.Label'), ('Panel', 'BoundHandle', 'cc.Sprite')]
+    assert 'cc.Button' in warnings[0]['actualComponents']
+    assert sum('LuaBind' in line and 'cc.Label' in line and 'Confirm' in line for line in messages) == 1
+
+    objects = call_json('prefab_tool', 'info', prefab, '--id', 'all')['objects']
+    bind, = [o for o in objects if o.get('scriptPath') == 'Lua/UI/Test.lua']
+    table = objects[bind['variablesTable'][0]['__id__']]
+    assert table['luaVariableTable'][1] == bind['variables'][0]
+    for ref, name, kind, node_name, missing in [
+        (bind['variables'][0], 'Confirm', 2, 'Action', 'cc.Label'),
+        (table['luaVariableTable'][0], 'Panel', 1, 'BoundHandle', 'cc.Sprite'),
+    ]:
+        variable = objects[ref['__id__']]
+        node = objects[variable['_node']['__id__']]
+        assert (variable['name'], variable['type'], node['_name']) == (name, kind, node_name)
+        assert missing not in {objects[c['__id__']]['__type__'] for c in node['_components']}
+
+
+def test_invalid_local_id_still_blocks_publication(tmp_path, monkeypatch):
+    ini, prefab, options = conversion(tmp_path, monkeypatch)
+    variable = authored_prefab(prefab)['ids']['actionVar']
     call_json('prefab_tool', 'set', prefab, '--id', variable, '--attr', '_node', '--value', '{"__id__":-1}', '--force')
     before = sha256(prefab)
     failed = pipeline.automatic_convert(ini, **options)

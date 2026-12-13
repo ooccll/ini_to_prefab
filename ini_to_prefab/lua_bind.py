@@ -1,4 +1,5 @@
 """Carry authored Creator LuaBind settings into a newly generated symbolic graph."""
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
@@ -22,10 +23,21 @@ class LuaBindings:
     assets: dict[str, str] = field(default_factory=dict)
 
     def apply(self, graph, warnings):
-        types = {(c['node'], c['type']) for c in graph['components']}
-        for key, required, label in self.typed_nodes:
-            if (key, required) not in types:
-                raise ValueError(f'LuaBind 变量 {label} 要求节点 {key} 带有 {required}')
+        # The Creator inspector binds a node and hides LuaVariable.type. Retain
+        # that metadata even when it no longer describes the node's components.
+        names = {n['key']: n['name'] for n in graph['nodes']}
+        types = defaultdict(set)
+        for component in graph['components']:
+            types[component['node']].add(component['type'])
+        for key, declared, label in self.typed_nodes:
+            if key not in names:
+                raise ValueError(f'LuaBind 变量 {label} 引用的节点 {key} 缺失')
+            if declared not in types[key]:
+                warnings.append({
+                    'code': 'lua_bind_type_mismatch', 'variable': label, 'node': names[key], 'nodeKey': key,
+                    'declaredType': declared, 'actualComponents': sorted(types[key]),
+                    'reason': 'LuaBind 隐藏的 type 与节点组件不匹配，已保留原类型和节点绑定。',
+                })
         graph['components'].extend(self.components)
         if self.values:
             graph['objects'] = self.values

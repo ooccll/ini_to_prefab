@@ -352,9 +352,11 @@ def test_existing_widget_is_overwritten_with_its_bindings(interface, tmp_path, m
                   {'key': 'old', 'name': 'OldContainer', 'parent': 'root'},
                   {'key': 'badge', 'name': 'Image_Badge', 'parent': 'old'}],
         'components': [{'key': 'bind', 'type': 'cc.LuaBind', 'node': 'root', 'attrs': {
-            'scriptPath': 'Lua/UI/Cell.lua', 'variables': [{'$ref': 'variable'}]}}],
+            'scriptPath': 'Lua/UI/Cell.lua', 'variables': [{'$ref': 'variable'}, {'$ref': 'container'}]}}],
         'objects': [{'key': 'variable', 'type': 'cc.LuaVariable', 'attrs': {
-            'name': 'Badge', 'type': 0, '_node': {'$ref': 'badge'}}}],
+            'name': 'Badge', 'type': 0, '_node': {'$ref': 'badge'}}},
+            {'key': 'container', 'type': 'cc.LuaVariable', 'attrs': {
+                'name': 'Container', 'type': 1, '_node': {'$ref': 'root'}}}],
     }
     call_json('prefab_tool', 'create', widget, '--plan', '-', '--force', '--allow-unknown', request=graph)
     meta = widget.with_suffix('.prefab.meta')
@@ -375,6 +377,8 @@ def test_existing_widget_is_overwritten_with_its_bindings(interface, tmp_path, m
     assert result.ok, result.report.get('error')
     row = next(w for w in result.report['widgets'] if w['sourceNode'] == 'Handle_Cell')
     assert Path(row['prefab']) == widget and row['luaBindMerge']['components'] == 1
+    warning, = [w for w in row['warnings'] if w['code'] == 'lua_bind_type_mismatch']
+    assert (warning['variable'], warning['declaredType']) == ('Container', 'cc.Sprite')
     assert [source, 'Handle_Cell', widget.stem] in read_json(state)['names']
     assert meta.read_bytes() == original_meta
     expected_names = {'Screen', 'WidgetHandle_Cell', 'WidgetHandle_Cross'}
@@ -389,6 +393,8 @@ def test_existing_widget_is_overwritten_with_its_bindings(interface, tmp_path, m
     variable = objects[bind['variables'][0]['__id__']]
     assert variable['name'] == 'Badge'
     assert objects[variable['_node']['__id__']]['_name'] == 'Image_Badge'
+    container = objects[bind['variables'][1]['__id__']]
+    assert container['type'] == 1 and container['_node'] == objects[0]['data']
 
 
 def test_same_source_relocates_main_and_preserves_legacy_meta_when_layout_changes(interface, tmp_path, monkeypatch):
