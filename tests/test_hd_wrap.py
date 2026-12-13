@@ -15,8 +15,7 @@ from test_existing_components_only import build, plan_for
 from test_hd_label_layout import DX, EXPORTER, FONT_UUID, labels_in
 
 
-CAPS = dict(layoutArrangement=True, layoutWrap=True, layoutWrapTTF=True,
-            layoutWrapBMFont=True, layoutCellMargin=True, labelResizeHeight=True)
+CAPS = dict(layoutArrangement=True, layoutCellMargin=True, labelResizeHeight=True)
 
 
 def flow(boxes, *, owner=None, items=None, caps=CAPS, metadata=None, font='test.ttf', scroll=None):
@@ -59,16 +58,13 @@ def test_wrap_four_independent_alignments(h, v, c, r):
     assert _layout_fields(layout) == (SIZE, 0, SIZE, POSITION)
 
 
-def test_wrap_defaults_do_not_inherit_bottom_or_reverse_and_legacy_paths_stay_unchanged():
+def test_wrap_defaults_do_not_depend_on_target_probes_or_override_scroll_layout():
     boxes = {'A': (0, 0, 20, 15)}
-    for caps in ({}, {'layoutArrangement': True}):
+    for caps in ({}, {'layoutArrangement': True}, {'layoutWrap': False}):
         _, objects, _ = flow(boxes, caps=caps)
-        old = layout_of(objects)
-        assert old['_N$layoutType'] == 3
-        assert not any(k.startswith('_wrap') for k in old)
-    _, objects, _ = flow(boxes)
-    layout = layout_of(objects)
-    assert layout['_wrapRowReverse'] == layout['_wrapItemVerticalAlign'] == 0
+        layout = layout_of(objects)
+        assert layout['_N$layoutType'] == 4
+        assert layout['_wrapRowReverse'] == layout['_wrapItemVerticalAlign'] == 0
     _, objects, _ = flow(boxes, scroll={'Root': dict(content='Flow', layout='vertical')})
     assert layout_of(objects)['_N$layoutType'] == 2
     assert len([o for o in objects if o['__type__'] == 'cc.Layout']) == 1
@@ -77,9 +73,9 @@ def test_wrap_defaults_do_not_inherit_bottom_or_reverse_and_legacy_paths_stay_un
 @pytest.mark.parametrize('owner,item', [
     ({'HandleType': '1', 'MinRowHeight': '25'}, {}),
     ({'HandleType': '2', 'MinRowHeight': '12', 'MaxRowHeight': '16'}, {}),
-    ({'RowReverse': '2'}, {}),
-    ({}, {'PivotRotate': '30'}),
-    ({}, {'AnchorDst': '..'}),
+    ({'HandleType': '4', 'RowReverse': '2'}, {}),
+    ({'HandleType': '4'}, {'PivotRotate': '30'}),
+    ({'HandleType': '4'}, {'AnchorDst': '..'}),
 ])
 def test_wrap_incompatible_flow_preserves_static_rects_and_source(owner, item):
     b, objects, report = flow({'A': (0, 0, 30, 20)}, owner=owner, items={'A': item})
@@ -87,6 +83,24 @@ def test_wrap_incompatible_flow_preserves_static_rects_and_source(owner, item):
     assert objects[b.node_ids['A']]['_trs']['array'][:2] == [-35, 35]
     warning, = [w for w in report['warnings'] if w['code'] == 'hd_wrap_static']
     assert warning['source']['HandleType'] == owner.get('HandleType', '3') and warning['reason']
+
+
+@pytest.mark.parametrize('owner,item', [
+    ({'RowReverse': '2', 'HAlign': '1'}, {}),
+    ({'$AppendString': 'dynamic'}, {}),
+    ({'SpacingX': '2'}, {}),
+    ({}, {'PivotRotate': '30'}),
+    ({}, {'AnchorDst': '..'}),
+    ({}, {'StretchAnchorArgs': 'true,0,false,0'}),
+])
+def test_type_three_keeps_wrap_when_projection_is_incomplete(owner, item):
+    b, objects, report = flow({'A': (0, 0, 30, 20)}, owner=owner, items={'A': item}, caps={})
+    layout = layout_of(objects)
+    assert layout['_enabled'] and layout['_N$layoutType'] == 4 and layout['_wrapRowReverse'] == 0
+    assert layout['_N$horizontalDirection'] == (2 if owner.get('HAlign') == '1' else 0)
+    assert b.visual_bindings['Flow']['layoutArrangement']['runtimeVerified'] is False
+    assert any(w['code'] == 'hd_wrap_partial' for w in report['warnings'])
+    assert not any(w['code'] == 'hd_wrap_static' for w in report['warnings'])
 
 
 def test_handle_wrap_keeps_hidden_children_and_warns_about_initial_offset():
@@ -179,15 +193,34 @@ def test_wrap_splits_one_label_across_rows_without_multiline_or_richtext_keys(fo
         assert any(w['code'] == 'hd_wrap_ttf_spacing' for w in report['warnings'])
 
 
+@pytest.mark.parametrize('font,kind', [('test.ttf', 'TTF'), ('test.fnt', 'BMFont')])
+def test_inline_fonts_ignore_stale_target_flags(font, kind):
+    b, objects, _ = mixed(font=font, caps=dict(layoutWrap=False, layoutWrapTTF=False, layoutWrapBMFont=False))
+    assert layout_of(objects)['_N$layoutType'] == 4
+    assert b.visual_bindings['Text']['wrapInline']['font'] == kind
+
+
 @pytest.mark.parametrize('kwargs', [
-    dict(caps={**CAPS, 'layoutWrapTTF': False}), dict(font='bad.otf'),
-    dict(font='test.fnt', caps={**CAPS, 'layoutWrapBMFont': False}),
+    dict(font='bad.otf'),
     dict(caption={'Vertical': '1'}), dict(caption={'EventID': '1'}), dict(caption={'AutoTip': '1'}),
 ])
-def test_unsupported_inline_modes_do_not_generate_wrap(kwargs):
-    _, objects, report = mixed(**kwargs)
-    assert layout_of(objects) is None
-    assert any(w['code'] == 'hd_wrap_static' for w in report['warnings'])
+def test_independent_label_does_not_block_parent_wrap(kwargs):
+    b, objects, report = mixed(**kwargs)
+    assert layout_of(objects)['_N$layoutType'] == 4
+    assert b.visual_bindings['Flow']['layoutArrangement']['independentLabels'] == ['Text']
+    assert any(w['code'] == 'hd_wrap_partial' and w['child'] == 'Text' for w in report['warnings'])
+
+
+def test_special_label_does_not_disable_inline_siblings_or_require_source_measurements():
+    text = {'._WndType': 'Text', 'OrgText': '1', '$Text': '图文', 'Width': '30', 'Height': '16'}
+    b, objects, report = flow({'Tip': (0, 0, 30, 16), 'Next': (30, 0, 30, 16)},
+        items={'Tip': dict(text, AutoTip='1'), 'Next': text}, caps={'labelOverflow': True})
+    assert layout_of(objects)['_N$layoutType'] == 4
+    assert labels_in(objects)['Tip']['_autoTip']
+    assert labels_in(objects)['Next']['_N$overflow'] == 0
+    assert b.visual_bindings['Next']['wrapInline']['font'] == 'TTF'
+    assert b.visual_bindings['Flow']['layoutArrangement']['maxInitialOffset'] is None
+    assert {w['child'] for w in report['warnings'] if w['code'] == 'hd_wrap_partial'} == {'Tip', 'Next'}
 
 
 def test_wrap_size_cannot_follow_its_own_inline_text():
@@ -258,8 +291,6 @@ def test_wrap_preview_does_not_claim_to_have_measured_inline_text(tmp_path, monk
 def test_installed_wrap_layout_and_label_round_trip(tmp_path):
     if not shutil.which('node') or not (EXPORTER / 'bin/flatc.exe').is_file():
         pytest.skip('requires installed DX exporter and Node')
-    if 'Wrap = 4' not in (EXPORTER / 'CreatorReader.fbs').read_text(encoding='utf-8-sig'):
-        pytest.skip('installed DX predates Wrap')
     manifest = {'inputs': []}
     assert load_hd_project(DX, manifest)
     assert all(manifest['hdCapabilities'][k] for k in ('layoutWrap', 'layoutWrapTTF', 'layoutWrapBMFont'))

@@ -72,8 +72,10 @@ def test_explicit_auto_size_keeps_geometry_owned_by_parent_layout_or_anchor_user
                      'AnchorArgs': 'TOPLEFT,TOPLEFT,0,0'},
     }, visual_assets={'hdCapabilities': {'labelResizeHeight': True}}, font_uuid=FONT_UUID)
     labels = labels_in(objects)
+    assert labels['FlowText']['_N$overflow'] == 0
+    assert builder.visual_bindings['FlowText']['wrapInline']['overflow'] == 'None'
+    assert labels['Target']['_N$overflow'] == 1
     for name in ('FlowText', 'Target'):
-        assert labels[name]['_N$overflow'] == 1
         assert 'labelAutoSize' not in builder.visual_bindings.get(name, {})
 
 
@@ -130,7 +132,8 @@ def test_fixed_auto_tip_does_not_get_measured_as_a_centered_row():
                             visual_assets={'hdCapabilities': {'labelOverflow': True}})
     objects = builder.build()
 
-    assert builder.centered_layouts['Row']['kind'] == 'static'
+    assert builder.layout_arrangements['Row']['layout_type'] == 4
+    assert 'Value' in builder.visual_bindings['Row']['layoutArrangement']['independentLabels']
     assert objects[builder.node_ids['Row']]['_contentSize']['width'] == 222
     assert labels_in(objects)['Value']['_autoTip'] is True
 

@@ -46,7 +46,7 @@ def test_dx_centered_handle_can_wrap_with_the_original_fixed_box():
     graph, bindings, _ = centered_handle()
     layout, = [c for c in graph['components'] if c['type'] == 'cc.Layout']
     assert layout['node'] == 'n/source/Flow'
-    assert layout['attrs']['_N$layoutType'] == 3
+    assert layout['attrs']['_N$layoutType'] == 4
     assert layout['attrs']['_resize'] == 0
     assert layout['attrs']['_N$horizontalDirection'] == layout['attrs']['_N$verticalDirection'] == 2
     assert layout['attrs']['_N$spacingY'] == 5
@@ -62,13 +62,16 @@ def test_dx_centered_handle_can_wrap_with_the_original_fixed_box():
     {'updates': {'IgnoreInvisibleChild': '0'}, 'initially_hidden': True},
     {'child_updates': {'StretchAnchorArgs': 'true,5,false,0'}},
 ])
-def test_ineligible_centered_handle_keeps_static_positions(options):
+def test_centered_handle_retains_wrap_for_reversal_visibility_and_size_constraints(options):
     graph, bindings, warnings = centered_handle(**options)
-    assert not bindings
-    assert all(c['type'] != 'cc.Layout' for c in graph['components'])
-    warning, = [w for w in warnings if w['code'] == 'hd_layout_arrangement_static']
-    assert warning['source']['HAlign'] == '1'
-    assert warning['reason']
+    layout, = [c['attrs'] for c in graph['components'] if c['type'] == 'cc.Layout']
+    assert layout['_N$layoutType'] == 4 and layout['_N$horizontalDirection'] == 2
+    assert layout['_wrapRowReverse'] == int(options.get('updates', {}).get('RowReverse', 0))
+    assert bindings['Flow']['layoutArrangement']['source']['HAlign'] == '1'
+    if options.get('updates', {}).get('IgnoreInvisibleChild') == '0':
+        assert any(w['code'] == 'hd_layout_hidden_space_partial' for w in warnings)
+    if 'StretchAnchorArgs' in options.get('child_updates', {}):
+        assert any(w['code'] == 'hd_wrap_partial' for w in warnings)
 
 
 @pytest.mark.parametrize('all_hidden', [False, True])
@@ -78,13 +81,13 @@ def test_message_handle_keeps_declared_layout_until_items_are_added_or_shown(all
         updates={'ContentVAlign': '0', 'IgnoreInvisibleChild': '0', 'RowSpacing': '1'})
     layout, = [c['attrs'] for c in graph['components'] if c['type'] == 'cc.Layout' and c['node'] == 'n/source/Flow']
     assert layout['_enabled'] and layout['_resize'] == 0
-    assert (layout['_N$layoutType'], layout['_N$startAxis'], layout['_N$spacingY']) == (3, 0, 1)
+    assert (layout['_N$layoutType'], layout['_N$startAxis'], layout['_N$spacingY']) == (4, 0, 1)
     assert (layout['_N$horizontalDirection'], layout['_N$verticalDirection']) == (2, 1)
     assert bindings['Flow']['layoutArrangement']['maxInitialOffset'] is None
-    assert not any(w['code'] in {'hd_layout_arrangement_static', 'handle_centering_static'} for w in warnings)
+    assert not any(w['code'] == 'hd_wrap_static' for w in warnings)
 
 
-def test_declared_grid_reports_initial_position_difference():
+def test_declared_wrap_reports_initial_position_difference():
     graph, bindings, warnings = centered_handle(displaced=True)
     layout, = [c for c in graph['components'] if c['type'] == 'cc.Layout']
     assert layout['attrs']['_enabled']
@@ -92,24 +95,18 @@ def test_declared_grid_reports_initial_position_difference():
     assert any(w['code'] == 'hd_layout_initial_offset' and w['maxPositionDelta'] == 4 for w in warnings)
 
 
-def test_empty_handle_on_older_target_uses_native_grid_with_alignment_warning():
-    graph, _, warnings = centered_handle(enabled=False, empty=True)
+@pytest.mark.parametrize('empty', [False, True])
+def test_handle_alignment_is_independent_of_grid_capability(empty):
+    graph, _, warnings = centered_handle(enabled=False, empty=empty)
     layout, = [c['attrs'] for c in graph['components'] if c['type'] == 'cc.Layout']
-    assert layout['_enabled'] and layout['_N$layoutType'] == 3
-    assert layout['_N$horizontalDirection'] == 0
-    assert any(w['code'] == 'layout_component_partial' and 'HAlign' in w['fields'] for w in warnings)
+    assert layout['_enabled'] and layout['_N$layoutType'] == 4
+    assert layout['_N$horizontalDirection'] == 2
+    assert not any(w['code'] == 'layout_component_partial' for w in warnings)
 
 
 def test_empty_handle_with_manual_layout_stays_manual():
     graph, _, _ = centered_handle(empty=True, updates={'HandleType': '0'})
     assert not any(c['type'] == 'cc.Layout' for c in graph['components'])
-
-
-def test_older_target_uses_its_existing_centered_handle_fallback():
-    graph, bindings, warnings = centered_handle(enabled=False)
-    assert not bindings
-    assert all(c['type'] != 'cc.Layout' for c in graph['components'])
-    assert any(w['code'] == 'handle_centering_static' for w in warnings)
 
 
 @pytest.mark.parametrize('empty', [False, True])
@@ -126,7 +123,7 @@ def test_scroll_layout_respects_an_explicit_choice(override):
     graph, bindings, _ = centered_handle(scroll={'Root': {'content': 'Flow', 'layout': override}})
     layout, = [c for c in graph['components'] if c['type'] == 'cc.Layout']
     if override == 'none':
-        assert layout['attrs']['_N$layoutType'] == 3
+        assert layout['attrs']['_N$layoutType'] == 4
         assert layout['attrs']['_N$verticalDirection'] == 2
         assert bindings['Flow']['layoutArrangement']
     else:
@@ -137,7 +134,7 @@ def test_scroll_layout_respects_an_explicit_choice(override):
 
 @pytest.mark.parametrize('hd_without_capability', [False, True])
 def test_static_preview_skips_arrangement_without_dx_profile_or_capability(tmp_path, monkeypatch, hd_without_capability):
-    graph, _, _ = centered_handle()
+    graph, _, _ = centered_handle(window_container=True)
     nodes = []
     paths = {}
     for node in graph['nodes']:

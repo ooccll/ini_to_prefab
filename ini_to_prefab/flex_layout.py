@@ -405,7 +405,7 @@ def flex_row_grids(builder):
             if auto_length and name in scroll_contents:
                 raise ValueError('滚动内容尺寸由 ScrollView 内部容器接管')
             # Keep Grid for the rows it already expresses, including SPACE_AROUND.
-            use_wrap = (capabilities.get('layoutWrap') and typ in FLEX_TYPES and name not in scroll_contents
+            use_wrap = (typ in FLEX_TYPES and name not in scroll_contents
                         and float(cfg.get('FlexDirection', 2)) == 2 and float(cfg.get('Wrap', 1)) == 1
                         and justify in {0, 1, 2} and (justify == 2 or float(cfg.get('AlignItems', 1)) != 1
                                                     or float(cfg.get('AlignContent', 1)) != 1))

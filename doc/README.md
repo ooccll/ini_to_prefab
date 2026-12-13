@@ -97,26 +97,22 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 **转换边界：只使用目标工程已有功能。** 不新增组件类型，不生成或发布适配脚本和额外运行时库。原有 Layout、Widget、Button、Toggle、ToggleObject、EditBox、Label、Sprite 等组件继续按源事实设置；不能等价表达的行为保留静态结果、原始约束和告警。
 
-**保留节点的单行动态居中：** 固定尺寸且 `HandleType=3、HAlign=1` 的纯文字 Handle，在最终矩形证明文字连续、单行居中，且直接父 Handle 的子项按原顺序独占一行时，使用现有 Layout 组合映射。父级改用纵向 Layout（尺寸不变、保留各子项横坐标及行距），文字 Handle 使用横向 Layout + `ResizeMode.CONTAINER`，水平锚点保持 0.5，中心和高度不变，宽度随各 Label 的实际宽度变化。独立文字节点、名称、路径和 fileId 均保留，仍分别更新原 Label；不添加容器、RichText 或脚本组件。报告的 `handle_dynamic_centering` 保留源宽度和映射边界，Label 字体重新测量的变化继续由 `layoutRefresh` 记录。
+**图文自动换行。** 固定尺寸的 `HandleType=3` 直接生成 `cc.Layout` 的 `Wrap + NONE`，按每行最高项确定行高。`HAlign=1` 时逐行居中，父子 Handle 各自保留原尺寸和节点层级。行内 Label 清空时不占位，业务脚本可直接更新文案。特殊文字、锚点冲突或测量数据不完整时保留父级 Wrap 并记录 `hd_wrap_partial`。显式滚动布局优先，自动尺寸 Handle 另按原有尺寸规则转换。
 
-此映射不换行、不自动增高；超长内容从原中心向两侧延伸，父级固定为单列。缺少最终矩形、父级多列、非连续行、Pivot/变换、显式滚动布局、初始隐藏项或不兼容文字等情况不强行套用；固定居中的 Handle 保留静态位置并报告 `handle_centering_static`。动态显隐的隐藏项占位、父容器以后改成多列及文本内换行均不在保证范围。已有 AutoSize 单行左锚点映射保持原行为。
-
-**空文字更新边界：** 目标引擎的 Label 设为 `string=""` 时保留旧宽度。业务逻辑若希望空文字不占位，需同时设置该文字节点 `active=false`，恢复非空文字时设回 `active=true`；布局会按剩余可见节点重新居中，报告记录 `emptyTextRequiresHide=true`。全部文字隐藏时 Layout 可以保留上次宽度，重新显示后继续排版。编辑器按需停止绘制时结果可能等待后续帧；运行中的连续帧会通过原生 Label 尺寸事件更新 Layout。
-
-可运行 `python tests/verify_dynamic_centering.py` 在隔离 Creator 2.4.9 工程中验证同一实例的 Label 连续更新，检查原生生命周期自动重新排版、中心和兄弟位置以及节点身份；测试持续请求普通编辑器重绘帧，不调用 Label 或 Layout 的刷新方法，空文字按上述显隐约定测试。生成的验证工程、编辑器脚本和报告仅放在 `temp/dynamic-centering/`，不发布到目标工程。
+可运行 `node tests/verify_layout_cell_margin.js` 核对 DX 引擎的换行、动态居中与空文字行为。使用已配置 DX 引擎的 Creator 2.4.9 时，可运行 `python tests/verify_dynamic_centering.py` 在隔离工程中检查连续更新 Label 后的居中、节点身份和兄弟位置。验证工程和报告仅写入 `temp/dynamic-centering/`。
 
 **节点定位。** 转换后的普通子节点使用已有 `cc.Widget`，默认按 `ON_WINDOW_RESIZE`（序列化值 `1`）刷新。HD 尺寸跟随节点使用 `ALWAYS`（值 `2`），目标改尺寸时同一个 Widget 也会刷新位置。普通非文字节点默认使用 Left/Top。文字节点按旧 INI 的 `HAlign/VAlign` 映射 Anchor 和 Widget，水平左、中、右对应 `LEFT`、`HORIZONTAL_CENTER`、`RIGHT`，垂直上、中、下对应 `TOP`、`VERTICAL_CENTER`、`BOTTOM`。直接父级 `AnchorArgs` 优先于测量结果，因此父级居中的文字会保留 HorizontalCenter/VerticalCenter。根节点由 Prefab 使用方定位。Layout、ScrollView 内容、滚动条滑块和 EditBox 内部节点由对应原生组件控制。运行期间脚本可调整 Widget 偏移或显式刷新布局。转换报告的 `positioning` 字段记录每个节点的定位方式、对齐值和跳过原因。
 
 | 功能 | 当前转换方式 | 未等价部分 |
 | --- | --- | --- |
-| Handle / WndContainer | DX r7794 的固定尺寸普通 Handle 优先使用 [Wrap 自动换行](dx-feature-integration.md#313-wrap-自动换行)，保留图文顺序、逐行水平对齐、同行和整组垂直对齐。显式滚动布局优先。WndContainer 沿用 Grid | 普通 Handle 的隐藏占位差异和首次排版预测偏差仅告警，仍生成 Wrap。无法核实初始矩形或无法满足行高限制时保留静态布局。混合装饰子节点的 WndContainer 保留静态布局 |
+| Handle / WndContainer | 固定尺寸的 `HandleType=3` 直接使用 [Wrap 自动换行](dx-feature-integration.md#313-wrap-自动换行)，保留图文顺序、逐行水平对齐、同行和整组垂直对齐。显式滚动布局优先。WndContainer 沿用 Grid | 隐藏占位和初始偏差仅告警。`HandleType=1/2/4` 仍需核对特殊排版条件。混合装饰子节点的 WndContainer 保留静态布局 |
 | 锚点 / 大小关联 | 使用现有 Widget 表达挂靠。HD 工程支持独立的尺寸目标、宽高开关及各轴增量，详见 [Widget 尺寸跟随](hd-native-mapping.md#widget-尺寸跟随) | 目标不唯一、同轴成环或无法等价表达时保留静态结果并报告原因 |
 | 按钮 / 复选框 | HD 支持普通按钮四态字体和特效、勾选框八态图和特效及五项字体。分页继续使用 ToggleObject/ToggleGroup | 多帧状态组、独立禁用悬停和无法唯一绑定的文字或特效保留源证据及告警 |
 | Animate | 优先复用界面目录中与节点同名的 `.anim`。缺少片段时，按源 UITex 动画组的帧序、每帧毫秒数、方向和循环次数生成 `assets/Animation/<Prefab 相对目录>/<Prefab 名>/<节点名>.anim`，绑定到 `cc.Animation` 并自动播放。重新转换沿用已有片段和 UUID。LoopCount=0 保持静止 | 候选有歧义、资源损坏、缺帧或帧间隔无法还原时保留静态画面并记录告警。播放使用 Cocos 累计时间，卡顿后的当前帧可能与旧客户端不同 |
 | Text | 使用 Label。支持相应能力的 DX 可转换竖排、列方向和间距。多行全显在文字框可扩张时使用横排 ResizeHeight 或竖排 ResizeWidth。在已映射的 FlexHandle Grid 内，固定宽高文字沿用固定排版尺寸。有布局快照时保留序列化初始矩形，刷新后的差异记录在 layoutRefresh | 支持相应开关的 DX 可转换横排单行固定框的 `AutoEtc` 与 `AutoTip`。不能等价表达的文字排版记录源设置与告警 |
 | WndEdit | 数字（`Type=0` 或缺省）映射为 `NUMERIC(2)`。英文（`Type=1`）和汉字（`Type=2`）在 `MultiLine=0` 或缺省时使用 `SINGLE_LINE(6)`，在 `MultiLine=1` 时使用 `ANY(0)`。密码框启用密码遮罩，文本密码使用 `SINGLE_LINE(6)`。保留文本和占位标签、背景组件引用、独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 英文模式也可输入中文。输入模式和源约束的差异见 `editbox_input_mode_partial` 告警。初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox |
 | WndNewScrollBar | HD 工程把直属轨道、滑块及方向按钮绑定到 `cc.Scrollbar` 和 `cc.ScrollView`，按源步长换算滚轮与按钮位移。满足迁移条件的同级方向按钮移入轨道 | 无法迁移的方向按钮、不能等价的翻页距离、双轴滚轮和滚动动画在报告中说明。旧工程沿用已有的显示同步映射 |
-| FlexHandle / WndFlexContainer | DX 按主轴和换行生成横排、竖排或 Grid。横向换行需要末端对齐、同行或整组垂直对齐时，可用 Wrap。支持固定外边距和经核实的自动高度 | 反向排列、非等分伸缩、自动边距、均分与有效外边距组合等情况保留静态结果与告警。旧目标沿用原有 Flex 映射。见 [DX 布局映射](dx-feature-integration.md#39-layout-居中和平均分布) |
+| FlexHandle / WndFlexContainer | DX 按主轴和换行生成横排、竖排或 Grid。横向换行需要末端对齐、同行或整组垂直对齐时，可用 Wrap。支持固定外边距和经核实的自动高度 | 反向排列、非等分伸缩、自动边距、均分与有效外边距组合等情况保留静态结果与告警。见 [DX 布局映射](dx-feature-integration.md#39-layout-居中和平均分布) |
 
 `CleanDxPanel` 的外层列表宽 401，两个信息组各宽 200，默认并排，说明文字独占下一行。外层与两个信息组都使用横向起排的 `cc.Layout` Grid，尺寸模式为 NONE。组内自适应 Label 按文字测量，固定尺寸的多行说明按自己的宽度折行。支持尺寸跟随的 HD 工程继续用 Widget 让两组高度分别跟随标题高度加 10、加 0，说明宽度跟随第二组宽度加 171。业务代码更新百分比、分钟数或节点显隐后，由引擎重新排版。
 

@@ -122,7 +122,7 @@ def text_anchor_targets(builder):
     return targets
 
 
-def text_resize_conflict(builder, name, cfg, label, axes, *, independent_row=False):
+def text_resize_conflict(builder, name, cfg, label, axes):
     owner_id = label['node']['__id__']
     # An interaction Text already has a separate display child. Its alignment
     # Widget positions it within the source interaction rectangle without resizing it.
@@ -146,8 +146,6 @@ def text_resize_conflict(builder, name, cfg, label, axes, *, independent_row=Fal
     if any(component['__type__'] == 'cc.Layout' and component.get('_enabled', True) and
            (component.get('_N$layoutType', 0) or component.get('_resize', 0)) for component in components):
         return '父级 Layout 使用原文字框的排版尺寸'
-    if not independent_row and builder.centered_layouts.get(cfg.get('._Parent'), {}).get('kind') == 'static':
-        return '父级保留源居中布局的静态矩形'
     return None
 
 
@@ -167,35 +165,6 @@ def bind_explicit_label_auto_size(builder, name, cfg, label):
     }
 
 
-def _independent_centered_row(builder, name, cfg, width):
-    parent = cfg.get('._Parent')
-    if builder.centered_layouts.get(parent, {}).get('kind') != 'static' or _int(cfg.get('HAlign')) != 1:
-        return False
-    handle = builder.sections[parent]
-    if _int(handle.get('HandleType')) != 3 or any(_num(handle.get(k)) for k in ('PaddingLeft', 'PaddingRight')):
-        return False
-    facts = (builder.layout_facts or {}).get('nodes', {})
-    fact = facts.get(name, {})
-    rect, bounds = fact.get('rect'), fact.get('parentRect')
-    if fact.get('status') != 'final' or not rect or not bounds or bounds['w'] != width:
-        return False
-    # The Handle can report the width of the current glyphs. Widening their
-    # centered Label preserves its position only when the row belongs to it.
-    if abs(rect['x'] + rect['w'] / 2 - (bounds['x'] + width / 2)) > 0.5:
-        return False
-    for sibling in builder.children[parent]:
-        if sibling == name:
-            continue
-        other = facts.get(sibling, {})
-        box = other.get('rect')
-        if (other.get('status') != 'final' or other.get('snapshot') != fact.get('snapshot')
-                or not box or other.get('parentRect') != bounds):
-            return False
-        if box['y'] < rect['y'] + rect['h'] and rect['y'] < box['y'] + box['h']:
-            return False
-    return True
-
-
 def _full_text_mode(builder, name, cfg, label, vertical, multiline):
     if _literal_text_flag(cfg.get('AutoSize')):
         # KGUI removes the wrapping limit while measuring explicit AutoSize.
@@ -210,47 +179,15 @@ def _full_text_mode(builder, name, cfg, label, vertical, multiline):
     key = 'Height' if vertical else 'Width'
     bound = _num(cfg.get(key))
     node_size = builder.objects[label['node']['__id__']]['_contentSize']
-    independent_row = (not vertical and label['node']['__id__'] == builder.node_ids[name]
-                       and _independent_centered_row(builder, name, cfg, bound))
-    size = bound if independent_row else node_size[key.lower()]
+    size = node_size[key.lower()]
     if not (math.isfinite(bound) and bound >= 1 and math.isfinite(size) and size > 0):
         return None, '缺少按行或列换行所需的固定边长'
     if _literal_text_flag(cfg.get('MlAutoAdj')):
         return None, '旧端按内容额外调整换行边长'
-    axes = (0, 1) if independent_row else (axis,)
-    conflict = text_resize_conflict(builder, name, cfg, label, axes, independent_row=independent_row)
+    conflict = text_resize_conflict(builder, name, cfg, label, (axis,))
     if conflict:
         return None, conflict
-    if independent_row:
-        node_size['width'] = bound
     return (RESIZE_WIDTH if vertical else RESIZE_HEIGHT), None
-
-
-def _fit_handle_text_height(builder, name, label, size, metadata):
-    """Fit the current wrap to DX's single integer lineHeight when both widths agree on the lines."""
-    if (not dx_label_font(builder, label) or not metadata.get('measurementKnown')
-            or metadata.get('resolved') != label['_string'] or not label['_string']
-            or metadata.get('stroke', 0) > 0):
-        return
-    lines = metadata.get('lineBoxes') or []
-    if not lines or len(lines) != metadata.get('lineCount'):
-        return
-    height = lines[-1]['y'] + lines[-1]['h'] - lines[0]['y']
-    if (not math.isfinite(height) or height <= 0 or abs(height - size['height']) > .5
-            or any(line['w'] > size['width'] for line in lines)):
-        return
-    if len(lines) > 1 and _num(builder.sections[name].get('Width')) != size['width']:
-        return  # The text probe wrapped at a different width from the Handle.
-    line_height = max(1, math.floor(height / len(lines) + .5))
-    label['_lineHeight'] = line_height
-    source_step = (lines[1]['y'] - lines[0]['y'] if len(lines) > 1
-                   else lines[0]['h'] + _num(builder.sections[name].get('RowSpacing')))
-    if source_step != line_height or height != len(lines) * line_height:
-        builder.report['warnings'].append({
-            'code': 'handle_text_line_height_partial', 'node': name, 'sourceLineCount': len(lines),
-            'sourceHeight': height, 'sourceLineStep': source_step, 'lineHeight': line_height,
-            'reason': 'DX 用同一整数行高计算基线间距和总高。按当前文案校准总高，换行后仍可能有差异。',
-        })
 
 
 def bind_label_writing_modes(builder):
@@ -260,7 +197,8 @@ def bind_label_writing_modes(builder):
         if cfg.get('._WndType') != 'Text':
             continue
         parent_layout = builder.visual_bindings.get(cfg.get('._Parent'), {}).get('layoutArrangement', {})
-        if parent_layout.get('target', {}).get('layout_type') == 4:
+        if (parent_layout.get('target', {}).get('layout_type') == 4
+                and name not in parent_layout.get('independentLabels', ())):
             label_id = builder._component(name, 'cc.Label')
             if label_id is None:
                 continue
@@ -284,23 +222,6 @@ def bind_label_writing_modes(builder):
                 if name in parent_layout.get('fixedLabels', ()) and source_show_all(cfg):
                     builder.report['warnings'].append({'code': 'hd_wrap_fixed_label_clamp', 'node': name,
                         'reason': '独立文字框保持原尺寸参与换行，超出框的文字可能被裁剪。'})
-            continue
-        row_width = parent_layout.get('textRowWidths', {}).get(name)
-        if row_width is not None:
-            label_id = builder._component(name, 'cc.Label')
-            if label_id is not None:
-                label = builder.objects[label_id]
-                node = builder.objects[label['node']['__id__']]
-                size = node['_contentSize']
-                text_anchor = .5 if _int(cfg.get('HAlign')) == 1 else 0
-                node['_trs']['array'][0] += (node['_anchorPoint']['x'] - text_anchor) * (row_width - size['width'])
-                size['width'] = row_width
-                label.update({'_N$overflow': RESIZE_HEIGHT, '_enableWrapText': True})
-                _fit_handle_text_height(builder, name, label, size, facts.get(name, {}).get('text', {}))
-                builder.visual_bindings.setdefault(name, {})['labelWritingMode'] = {
-                    'mapped': True, 'overflow': 'ResizeHeight', 'rowWidth': row_width,
-                    'widthFollowsHandle': True,
-                }
             continue
         if builder.visual_bindings.get(name, {}).get('richTextSize', {}).get('mapped') is False:
             continue  # Preserve the static RichText fallback box.

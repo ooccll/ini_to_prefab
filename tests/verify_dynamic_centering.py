@@ -39,33 +39,23 @@ async function run(request) {
     const title = row.getChildByName('Title'), value = row.getChildByName('Value');
     const others = column.children.filter(n => n !== row);
     const originalIds = [root, column, row, title, value, ...others].map(n => n.uuid);
-    check(column.getComponent(cc.Layout).type === cc.Layout.Type.VERTICAL, 'Not a vertical parent');
-    check(row.getComponent(cc.Layout).type === cc.Layout.Type.HORIZONTAL, 'Not a horizontal row');
+    check(column.getComponent(cc.Layout).type === cc.Layout.Type.WRAP, 'Expected Wrap on the parent');
+    check(row.getComponent(cc.Layout).type === cc.Layout.Type.WRAP, 'Expected Wrap on the text row');
     await delay(500);
     const baseline = others.map(n => ({x:n.x,y:n.y}));
-    const cases = [['Pets:', '1'], ['Pets:', '123456789012345678901234567890'],
+    const cases = [['Pets:', '1'], ['Pets:', '1234567890'],
       ['Pets:', ''], ['Longer title:', '123'], ['', ''], ['Pets:', '123']];
     const results = [];
     for (const [a,b] of cases) {
       const start = updates;
-      const previousWidth = value.width;
       title.getComponent(cc.Label).string = a;
       value.getComponent(cc.Label).string = b;
-      let emptyRetainedWidth = null;
-      if (!b && value.active) {
-        await delay(150);
-        emptyRetainedWidth = value.width;
-        check(close(value.width,previousWidth), 'Update the documented native empty-string behavior');
-      }
-      // Native Label retains the old width on empty strings. This is the
-      // documented business update contract, not an emitted adapter script.
-      title.active = a.length > 0;
-      value.active = b.length > 0;
       // No updateLayout(), width writes, or replacement instances: the engine
       // must deliver Label size events and ordinary Layout lifecycle updates.
       await delay(500);
       check(updates >= start + 4, 'Insufficient engine update frames');
-      const visible = [title,value].filter(n => n.active);
+      const visible = [title,value].filter(n => n.getComponent(cc.Label).string.length);
+      check(title.active && value.active, 'Empty labels must stay active');
       const left = visible.length ? visible[0].x-visible[0].width/2 : 0;
       const last = visible[visible.length-1];
       const right = last ? last.x+last.width/2 : 0;
@@ -76,16 +66,16 @@ async function run(request) {
       check(close(left+right,0), 'Text row drifted from center: '+JSON.stringify({a,b,updates,
         row:describe(row),title:describe(title),value:describe(value)}));
       if (visible.length === 2) check(close(title.x+title.width/2,value.x-value.width/2), 'Labels overlap or have a gap');
-      if (visible.length) check(close(row.width,visible.reduce((w,n)=>w+n.width,0)), 'Row width did not follow visible labels');
+      check(close(row.width,222), 'Wrap changed the fixed container width');
       check(close(row.x,-1) && close(row.y,75) && close(row.height,21), 'Row center or height changed');
       check(others.every((n,i) => close(n.x,baseline[i].x) && close(n.y,baseline[i].y)), 'Sibling moved');
       check(JSON.stringify(originalIds) === JSON.stringify([root,column,row,title,value,...others].map(n=>n.uuid)), 'Nodes replaced');
       check(title.parent === row && value.parent === row && row.parent === column, 'Hierarchy changed');
       results.push({title:a,value:b,width:row.width,height:row.height,centerX:row.x,
-        left,right,automaticFrames:updates-start,visibleLabels:visible.length,emptyRetainedWidth});
+        left,right,automaticFrames:updates-start,visibleLabels:visible.length});
     }
     return {engine:cc.ENGINE_VERSION,cases:results,nodeIdentityPreserved:true,manualLayoutUpdates:false,
-      editorRepaintRequested:true,emptyTextRequiresHide:true};
+      editorRepaintRequested:true,emptyTextRequiresHide:false};
   } finally {
     clearInterval(repaint);
     cc.director.off(cc.Director.EVENT_AFTER_UPDATE,tick);
@@ -106,7 +96,6 @@ def main():
     project = out / 'creator'
     oracle.create_project(project)
     sections, facts = fixture()
-    _, objects, _ = build(sections, facts)
     # Copy the production font into the isolated editor project only.
     font = Path('G:/HD/sword3-products/tools/CocosCreator/project/assets/Fonts/Base/fzht_GBK.TTF')
     target = project / 'assets/Fonts' / font.name
@@ -114,10 +103,7 @@ def main():
     shutil.copy2(font, target)
     shutil.copy2(Path(str(font)+'.meta'), Path(str(target)+'.meta'))
     font_uuid = read_json(Path(str(target)+'.meta'))['uuid']
-    for obj in objects:
-        if obj.get('__type__') == 'cc.Label':
-            obj['_N$file'] = {'__uuid__':font_uuid}
-            obj['_isSystemFontUsed'] = False
+    _, objects, _ = build(sections, facts, font_uuid=font_uuid)
     prefab = project / 'assets/Centered.prefab'
     call_json('prefab_tool','create',prefab,'--force','--plan','-',request=symbolic_plan(objects,'dynamic-center-oracle'))
     write_json(project / 'render-requests.json', [{'prefab':read_json(Path(str(prefab)+'.meta'))['uuid']}])

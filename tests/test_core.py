@@ -67,7 +67,7 @@ def _layout_for(objects, node_name):
 
 
 @pytest.mark.parametrize("handle_type", ["1", "2", "3", "4", "6"])
-def test_handle_flow_layout_is_serialized_as_grid(handle_type):
+def test_handle_flow_layout_without_measurements_preserves_type_three_wrap(handle_type):
     report = {"warnings": [], "errors": []}
     sections = OrderedDict({
         "Root": {"._WndType": "WndFrame", "Width": "200", "Height": "100"},
@@ -76,11 +76,19 @@ def test_handle_flow_layout_is_serialized_as_grid(handle_type):
         "Child": {"._WndType": "WndWindow", "._Parent": "Handle", "Width": "20", "Height": "10"},
     })
     objects = PrefabBuilder("Root", sections, report, Resolver()).build()
+    if handle_type in {"1", "2", "4"}:
+        assert not any(obj["__type__"] == "cc.Layout" for obj in objects)
+        assert any(w["code"] == "hd_wrap_static" for w in report["warnings"])
+        return
     layout = _layout_for(objects, "Handle")
-    assert layout["_N$layoutType"] == 3
+    assert layout["_N$layoutType"] == (4 if handle_type == "3" else 3)
     assert layout["_N$startAxis"] == 0
     assert layout["_N$spacingY"] == 7
-    assert layout["_N$verticalDirection"] == 0
+    if handle_type == "3":
+        assert layout["_wrapRowReverse"] == 1 and layout["_N$verticalDirection"] == 1
+        assert any(w["code"] == "hd_wrap_partial" for w in report["warnings"])
+    else:
+        assert layout["_N$verticalDirection"] == 0
     assert layout["_resize"] == 0
 
 

@@ -5,7 +5,6 @@ import pytest
 
 from ini_to_prefab.core import PrefabBuilder, add_position_widgets
 from ini_to_prefab.planning import symbolic_plan
-from ini_to_prefab.toolkit import call_json, read_json, write_json
 
 
 class Resolver:
@@ -39,9 +38,9 @@ def fixture():
     return sections, facts
 
 
-def build(sections, facts):
+def build(sections, facts, font_uuid='test-font'):
     report = {'warnings': [], 'errors': []}
-    builder = PrefabBuilder('Root', sections, report, Resolver(), layout_facts=facts)
+    builder = PrefabBuilder('Root', sections, report, Resolver(), layout_facts=facts, font_uuid=font_uuid)
     objects = builder.build()
     add_position_widgets(objects, sections, 'Root', report)
     return builder, objects, report
@@ -58,49 +57,43 @@ def test_mapping_preserves_identity_hierarchy_and_center():
         parent = sections[n['name']].get('._Parent')
         assert n['parent'] == (f'n/source/{parent}' if parent else None)
     layouts = {c['node']: c['attrs'] for c in graph['components'] if c['type'] == 'cc.Layout'}
-    assert layouts['n/source/Column']['_N$layoutType'] == 2
-    assert layouts['n/source/Column']['_resize'] == 0
-    assert layouts['n/source/Row']['_N$layoutType'] == 1
-    assert layouts['n/source/Row']['_resize'] == 1
+    for name in ('Column', 'Row'):
+        layout = layouts['n/source/' + name]
+        assert layout['_N$layoutType'] == 4 and layout['_resize'] == 0
+    assert layouts['n/source/Row']['_N$horizontalDirection'] == 2
+    assert layouts['n/source/Row']['_wrapItemVerticalAlign'] == 1
     row = objects[b.node_ids['Row']]
-    assert row['_contentSize']['width'] == 94
+    assert row['_contentSize']['width'] == 222
     assert row['_contentSize']['height'] == 21
     assert row['_anchorPoint']['x'] == .5
     assert row['_trs']['array'][:2] == [-1, 75]
     assert all(c['node'] not in {'n/source/Row', 'n/source/Title', 'n/source/Value'}
                for c in graph['components'] if c['type'] == 'cc.Widget')
-    assert any(w['code'] == 'handle_dynamic_centering' and w['sourceWidth'] == 222 for w in report['warnings'])
+    assert b.visual_bindings['Row']['layoutArrangement']['source']['Width'] == '222'
 
 
 @pytest.mark.parametrize('title,value', [('Pets:', '1'), ('Pets:', '123456789012345678901234567890'),
                                        ('Pets:', ''), ('Longer title:', '123'), ('', ''), ('Pets:', '123')])
-def test_native_refresh_reflows_labels_without_moving_siblings(tmp_path, title, value):
+def test_centered_text_content_does_not_change_the_layout_or_serialized_sibling_positions(title, value):
     sections, facts = fixture()
-    _, objects, _ = build(sections, facts)
-    path = tmp_path / 'centered.prefab'
-    call_json('prefab_tool', 'create', path, '--force', '--plan', '-', request=symbolic_plan(objects, 'centered'))
-    baseline = {n['name']: n for n in call_json('prefab_render', 'state', path)['nodes']}
-    data = read_json(path)
-    for obj in data:
-        if obj.get('__type__') == 'cc.Label':
-            name = data[obj['node']['__id__']]['_name']
-            obj['_string'] = obj['_N$string'] = title if name == 'Title' else value
-    write_json(path, data)
-    state = {n['name']: n for n in call_json('prefab_render', 'state', path)['nodes']}
-    a, b, row = (state[n] for n in ('Title', 'Value', 'Row'))
-    left = a['position']['x'] - a['contentSize']['width'] / 2
-    right = b['position']['x'] + b['contentSize']['width'] / 2
-    assert left + right == pytest.approx(0)
-    assert a['position']['x'] + a['contentSize']['width'] / 2 == pytest.approx(
-        b['position']['x'] - b['contentSize']['width'] / 2)
-    assert row['contentSize']['width'] == pytest.approx(right - left)
-    assert row['contentSize']['height'] == 21
+    sections['Title']['$Text'], sections['Value']['$Text'] = title, value
+    b, objects, _ = build(sections, facts)
+    row = objects[b.node_ids['Row']]
+    binding = b.visual_bindings['Row']['layoutArrangement']
+    assert binding['target']['layout_type'] == 4 and binding['target']['horizontal_direction'] == 2
+    assert set(binding['inlineLabels']) == {'Title', 'Value'}
+    assert row['_contentSize']['width'] == 222
+    for name, text in [('Title', title), ('Value', value)]:
+        label = objects[b._component(name, 'cc.Label')]
+        assert label['_string'] == text and label['_N$overflow'] == 0
     for name in ['Row', *[f'Other{i}' for i in range(5)]]:
-        assert state[name]['position'] == baseline[name]['position']
+        box = facts['nodes'][name]['rect']
+        assert objects[b.node_ids[name]]['_trs']['array'][:2] == pytest.approx(
+            [box['x'] + box['w'] / 2 - 132, 115.5 - box['y'] - box['h'] / 2])
 
 
 @pytest.mark.parametrize('conflict', ['missing', 'multicolumn', 'gap', 'pivot', 'hidden', 'multiline', 'scroll', 'anchor'])
-def test_unproven_flow_keeps_static_positions(conflict):
+def test_unproven_flow_keeps_fixed_size_and_wrap(conflict):
     sections, facts = fixture()
     if conflict == 'missing': facts['nodes']['Value']['status'] = 'missing'
     if conflict == 'multicolumn': facts['nodes']['Other0']['rect']['y'] = 30
@@ -112,9 +105,10 @@ def test_unproven_flow_keeps_static_positions(conflict):
     if conflict == 'anchor': sections['Value']['PivotX'] = '0'
     b, objects, report = build(sections, facts)
     row = objects[b.node_ids['Row']]
-    assert not any(objects[r['__id__']]['__type__'] == 'cc.Layout' for r in row['_components'])
+    layout, = [objects[r['__id__']] for r in row['_components'] if objects[r['__id__']]['__type__'] == 'cc.Layout']
+    assert layout['_N$layoutType'] == 4 and layout['_enabled']
     assert row['_contentSize']['width'] == 222
-    assert any(w['code'] == 'handle_centering_static' for w in report['warnings'])
+    assert not any(w['code'] == 'hd_wrap_static' for w in report['warnings'])
     for name in ('Title', 'Value'):
         assert not any(objects[r['__id__']]['__type__'] == 'cc.Widget'
                        for r in objects[b.node_ids[name]]['_components'])

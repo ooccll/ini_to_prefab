@@ -21,11 +21,11 @@ def box_for(label, objects):
     return size['width'], size['height']
 
 
-@pytest.mark.parametrize(('text', 'widths', 'height', 'target_step'), [
-    ('字' * 16, [224], 16, 16),
-    ('字' * 40, [504, 56], 27, 14),
+@pytest.mark.parametrize(('text', 'widths', 'height'), [
+    ('字' * 16, [224], 16),
+    ('字' * 40, [504, 56], 27),
 ])
-def test_handle_text_fits_measured_rows_with_negative_spacing(text, widths, height, target_step):
+def test_handle_wrap_uses_glyph_height_even_with_negative_text_spacing(text, widths, height):
     flow = {'._WndType': 'Handle', '._Parent': 'Root', 'Width': '514', 'Height': '80',
             'HandleType': '3', 'HAlign': '1'}
     caption = text_section(**{'._Parent': 'Flow', '$Text': text}, Width='514', Height='20',
@@ -43,11 +43,10 @@ def test_handle_text_fits_measured_rows_with_negative_spacing(text, widths, heig
         visual_facts={'nodes': {'Caption': {'text': metadata}}},
         visual_assets={'hdCapabilities': dict(CAPABILITIES, layoutArrangement=True, widgetSizeAnchor=True)})
     label = labels_in(objects)['Caption']
-    assert label['_N$overflow'] == 3 and label['_enableWrapText']
-    assert label['_lineHeight'] == target_step
-    assert abs(len(lines) * target_step - height) <= 1
-    warning, = (w for w in report['warnings'] if w['code'] == 'handle_text_line_height_partial')
-    assert warning['sourceLineStep'] == 11 and warning['sourceHeight'] == height
+    assert label['_N$overflow'] == 0 and not label['_enableWrapText']
+    assert label['_lineHeight'] == 16
+    assert box_for(label, objects) == (max(widths), height)
+    assert any(w['code'] == 'hd_wrap_font_metrics' for w in report['warnings'])
 
 
 @pytest.mark.parametrize(('settings', 'direction', 'wrap'), [
@@ -139,17 +138,19 @@ def test_multiline_show_all_keeps_conservative_overflow_under_parent_flow(vertic
     assert label['_N$overflow'] == overflow
     assert label['_enableWrapText'] is wrap
     assert box_for(label, objects) == (60, 22)
-    assert any(w['code'] == 'hd_label_writing_mode_partial' and w['node'] == 'Caption'
-               for w in report['warnings'])
+    if vertical == '1':
+        assert any(w['code'] == 'hd_label_writing_mode_partial' and w['node'] == 'Caption'
+                   for w in report['warnings'])
+    else:
+        assert any(w['code'] == 'hd_wrap_partial' and w.get('child') == 'Caption' for w in report['warnings'])
 
 
-@pytest.mark.parametrize(('sibling_y', 'text', 'measured_width', 'width', 'overflow'), [
-    (0, '补充说明' * 4, 224, 514, 3),
-    (0, '', 0, 514, 3),
-    (72, '补充说明' * 4, 224, 224, 0),
+@pytest.mark.parametrize(('sibling_y', 'text', 'measured_width'), [
+    (0, '补充说明' * 4, 224),
+    (0, '', 0),
+    (72, '补充说明' * 4, 224),
 ])
-def test_centered_handle_uses_declared_wrap_width_only_for_a_separate_row(sibling_y, text, measured_width,
-                                                                         width, overflow):
+def test_centered_handle_keeps_inline_width_with_or_without_a_sibling(sibling_y, text, measured_width):
     sections = {
         'Flow': {'._WndType': 'Handle', '._Parent': 'Root', 'HandleType': '3',
                  'Width': '514', 'Height': '100', 'HAlign': '1', 'ContentVAlign': '1'},
@@ -167,11 +168,12 @@ def test_centered_handle_uses_declared_wrap_width_only_for_a_separate_row(siblin
                                 visual_assets={'hdCapabilities': CAPABILITIES})
 
     label = labels_in(objects)['Caption']
-    assert box_for(label, objects) == (width, 16)
-    assert label['_N$overflow'] == overflow
-    assert label['_enableWrapText'] is (overflow == 3)
+    assert box_for(label, objects) == (measured_width, 16)
+    assert label['_N$overflow'] == 0
+    assert not label['_enableWrapText']
     assert objects[builder.node_ids['Caption']]['_trs']['array'][:2] == [0, -31]
-    assert builder.centered_layouts['Flow']['kind'] == 'static'
+    assert builder.layout_arrangements['Flow']['layout_type'] == 4
+    assert 'wrapInline' in builder.visual_bindings['Caption']
 
 
 @pytest.mark.parametrize(('vertical', 'anchor_args', 'overflow'), [

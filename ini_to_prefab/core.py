@@ -536,8 +536,6 @@ class PrefabBuilder:
                 self.children[parent].append(name)
         from .hd_layout_arrangement import centered_arrangements
         self.layout_arrangements = centered_arrangements(self)
-        from .centered_layout import centered_layouts
-        self.centered_layouts = centered_layouts(self)
         from .flex_layout import flex_row_grids
         self.flex_row_grids = flex_row_grids(self)
         self.objects.append({"__type__": "cc.Prefab", "_name": "", "_objFlags": 0, "_native": "",
@@ -673,9 +671,6 @@ class PrefabBuilder:
                     if height <= 0:
                         height = float(frame_data.get("height", 0))
         x, y = self._node_pos(name, parent_id, width, height)
-        centered = self.centered_layouts.get(name, {})
-        if centered.get('kind') == 'row':
-            width = centered['width']
         active = self.source_active(name)
         if cfg.get('._WndType') == 'WndSFX':
             # InitWndSFX reads normalized Alpha, multiplies by 255 and truncates;
@@ -1557,14 +1552,6 @@ class PrefabBuilder:
         if arrangement:
             return self._layout(name, node_id, cfg, **arrangement)
         if typ == "Handle":
-            centered = self.centered_layouts.get(name, {})
-            if centered.get('kind') == 'static':
-                return None
-            if centered.get('kind') == 'row':
-                return self._layout(name, node_id, cfg, layout_type=1, resize=1, spacing_x=0)
-            if centered.get('kind') == 'column':
-                return self._layout(name, node_id, cfg, layout_type=2, resize=0,
-                                    spacing_y=centered['spacingY'])
             if name in self.layout_arrangements:
                 return None
             handle_type = _int(cfg.get("HandleType"))
@@ -2113,7 +2100,7 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
     source_nodes = source_node_ids(objects)
     layout_nodes = (layout or {}).get('nodes', {})
     static_handles = {source_nodes[w['node']] for w in report.get('warnings', [])
-                      if w.get('code') in {'handle_centering_static', 'hd_wrap_static'} and w.get('node') in source_nodes}
+                      if w.get('code') == 'hd_wrap_static' and w.get('node') in source_nodes}
 
     def component_types(node: dict[str, Any]) -> set[str]:
         return {objects[ref["__id__"]].get("__type__", "") for ref in node.get("_components", [])

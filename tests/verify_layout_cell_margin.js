@@ -276,7 +276,8 @@ assert.deepEqual([options.width, options.height], [260, 81]);
 group.setActive(true);
 column.updateLayout();
 assert.deepEqual([options.width, options.height], [260, 81]);
-if (Layout.Type.WRAP === 4) {
+assert.equal(Layout.Type.WRAP, 4);
+{
     // Exercise the installed Layout with deterministic advances, independent of OS fonts.
     const phrase = new SceneNode('Phrase', 100, 80, root);
     const icon = new SceneNode('Icon', 28, 20, phrase);
@@ -318,5 +319,39 @@ if (Layout.Type.WRAP === 4) {
     tail.setActive(false);
     wrap.updateLayout();
     assert.equal(phrase.height, 0);
+}
+{
+    // A fixed centered Handle keeps its width while visible text is remeasured.
+    const row = new SceneNode('Row', 222, 21, root);
+    const wrap = row.addComponent(Layout, {
+        type: Layout.Type.WRAP, resizeMode: Layout.ResizeMode.NONE, wrapRowReverse: false,
+        horizontalDirection: Layout.HorizontalDirection.CENTER,
+        verticalDirection: Layout.VerticalDirection.TOP_TO_BOTTOM,
+    });
+    const labels = ['Title', 'Value'].map(name => {
+        const node = new SceneNode(name, 0, 16, row);
+        const label = {string: '', setVertsDirty() {}, _assembler: {
+            getInlineMetrics: () => ({lineHeight: 16, measure: text => text.length * 6}),
+            updateRenderData(comp) {
+                const {width, height} = comp._creatorInlineLayout;
+                node.setContentSize(width, height);
+            },
+        }};
+        node.components.set('cc.Label', label);
+        return label;
+    });
+    for (const strings of [['Pets:', '1'], ['Pets:', '123456789012345678901234567890'],
+                           ['Pets:', ''], ['Longer title:', '123'], ['', ''], ['Pets:', '123']]) {
+        labels.forEach((label, i) => label.string = strings[i]);
+        wrap._doLayoutDirty();
+        wrap.updateLayout();
+        let x = (222 - strings.join('').length * 6) / 2;
+        row.children.forEach((node, i) => {
+            if (!strings[i]) return;
+            assert.equal(node.x, x);
+            x += node.width;
+        });
+        assert.deepEqual([row.width, row.height], [222, 21]);
+    }
 }
 console.log('DX Creator Flex layout checks passed');

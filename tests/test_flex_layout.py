@@ -165,12 +165,12 @@ def build_fixed_body_flex(*, body_fields=None, handle_align='0', declared=True):
     return nodes, components, objects, report, builder.visual_bindings
 
 
-@pytest.mark.parametrize(('handle_align', 'direction'), [('0', 0), ('1', 2)])
+@pytest.mark.parametrize(('handle_align', 'direction'), [('0', 0), ('1', 2), ('2', 1)])
 def test_auto_length_flex_keeps_declared_handle_size(handle_align, direction):
     nodes, components, objects, report, bindings = build_fixed_body_flex(handle_align=handle_align)
-    for name, children in [('Flow', ['Body', 'Options']), ('BodyHandle', [])]:
+    for name, kind, children in [('Flow', 3, ['Body', 'Options']), ('BodyHandle', 4, [])]:
         layout = components[name]['cc.Layout']
-        assert (layout['_N$layoutType'], layout['_N$startAxis']) == (3, 0)
+        assert (layout['_N$layoutType'], layout['_N$startAxis']) == (kind, 0)
         assert [objects[ref['__id__']]['_name'] for ref in nodes[name]['_children']] == children
     assert components['Flow']['cc.Layout']['_N$horizontalDirection'] == 2
     assert components['Flow']['cc.Layout']['_resize'] == 1
@@ -197,7 +197,6 @@ def test_auto_length_flex_keeps_declared_handle_size(handle_align, direction):
 
 @pytest.mark.parametrize('options', [
     {'declared': False},
-    {'handle_align': '2'},
     {'body_fields': {'AnchorDst': 'Flow', 'AnchorArgs': 'TOPLEFT,TOPLEFT,0,0'}},
 ])
 def test_fixed_body_does_not_override_unverified_flex_rules(options):
@@ -255,12 +254,11 @@ def test_auto_length_grid_accepts_a_measured_body_widget_and_populated_handle():
     assert not nodes['Spacer']['_active']
     assert components['Handle']['cc.Layout']['_resize'] == 0
     assert components['Handle']['cc.Layout']['_N$spacingY'] == 5
-    assert components['Block']['cc.Layout']['_N$layoutType'] == 3
-    assert components['Caption']['cc.Label']['_N$overflow'] == 3
-    assert nodes['Caption']['_contentSize']['width'] == 514
-    caption = components['Caption']['cc.Widget']
-    assert caption['_alignFlags'] == 0 and caption['sizeAnchorWidth'] and not caption['sizeAnchorHeight']
-    assert objects[caption['sizeAnchorTarget']['__id__']] is nodes['Handle']
+    assert components['Handle']['cc.Layout']['_N$layoutType'] == 4
+    assert components['Block']['cc.Layout']['_N$layoutType'] == 4
+    assert components['Caption']['cc.Label']['_N$overflow'] == 0
+    assert nodes['Caption']['_contentSize']['width'] == 224
+    assert 'cc.Widget' not in components['Caption']
 
 
 @pytest.mark.parametrize(('width', 'known', 'mapped'), [(500, True, True), (501, True, False), (500, False, False)])

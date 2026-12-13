@@ -1,4 +1,4 @@
-"""DX r7794 Wrap. Keep the original children and validate their initial flow."""
+"""Map Handle flow to DX Wrap and estimate the initial layout for reporting."""
 import math
 from pathlib import Path
 
@@ -107,8 +107,7 @@ def measure_wrap(builder, name, options, padding, *, margins=None, inline=None, 
     return delta if positions or options['resize'] else None
 
 
-def _label_plan(builder, child, cfg):
-    meta = (builder.visual_facts or {}).get('nodes', {}).get(child, {}).get('text', {})
+def _label_plan(builder, child, cfg, meta):
     text = meta['resolved'] if 'resolved' in meta else builder._text_value(cfg, '$Text')
     if (source_vertical(builder, cfg, meta) or has_rich_markup(cfg, text)
             or any(k in text for k in ('\t', r'\t', r'\n', r'\r'))
@@ -127,32 +126,60 @@ def _label_plan(builder, child, cfg):
     font = next((f for f in fonts.values() if f.get('uuid') == uuid), {})
     suffix = Path(font.get('path') or '').suffix.lower()
     bitmap = suffix == '.fnt'
-    capability = 'layoutWrapBMFont' if bitmap else 'layoutWrapTTF'
-    if (not uuid or suffix not in ('', '.ttf', '.fnt')
-            or not builder.visual_assets['hdCapabilities'].get(capability)):
-        raise ValueError(f'{child} 缺少已核实的行内字体或目标 {capability} 能力')
+    if not uuid or suffix not in ('', '.ttf', '.fnt'):
+        raise ValueError(f'{child} 缺少可识别的行内字体')
+    return {'font': 'BMFont' if bitmap else 'TTF', 'lineHeight': None,
+            'pieces': [] if not text else None}
+
+
+def _measure_label(child, plan, meta):
+    # An empty list is a known empty Label. None means the engine must measure it.
     boxes = meta.get('lineBoxes') or []
-    if text and (not meta.get('measurementKnown') or not boxes or meta.get('found') is False
-                 or len(boxes) != meta.get('lineCount') or meta.get('lineBoxesKnown') is False):
+    if plan['pieces'] is None and (not meta.get('measurementKnown') or not boxes or meta.get('found') is False
+                                   or len(boxes) != meta.get('lineCount') or meta.get('lineBoxesKnown') is False):
         raise ValueError(f'{child} 缺少可核对的文字分行度量')
-    line_height = round(boxes[0]['h']) if boxes else None
-    if boxes and (line_height <= 0 or any(abs(box['h'] - line_height) > .5 for box in boxes)):
+    if not boxes:
+        return
+    for box in boxes:
+        if not isinstance(box, dict) or any(
+                not isinstance(box.get(k), (int, float)) or not math.isfinite(box[k]) for k in ('w', 'h')):
+            raise ValueError(f'{child} 的文字分行度量无效')
+    line_height = round(boxes[0]['h'])
+    if line_height <= 0 or any(abs(box['h'] - line_height) > .5 for box in boxes):
         raise ValueError(f'{child} 无法使用统一的行内字高')
-    return {'font': 'BMFont' if bitmap else 'TTF', 'lineHeight': line_height,
-            'pieces': [(box['w'], line_height) for box in boxes] if text else []}
+    plan['lineHeight'] = line_height
+    if plan['pieces'] is None:
+        plan['pieces'] = [(box['w'], line_height) for box in boxes]
 
 
 def handle_wrap(builder, name, cfg):
     children = builder.children.get(name, ())
     source = {k: cfg[k] for k in (*ARRANGEMENT_FIELDS, 'PreviewCount') if k in cfg}
     kind = _int(cfg['HandleType'])
-    inline, fixed = {}, []
+    inline, fixed, independent = {}, [], []
     ignore = _bool(cfg.get('IgnoreInvisibleChild'))
+
+    def partial(reason, child=None):
+        # Type 3 specifies the flow itself. A child limitation cannot undo that choice.
+        if kind != 3:
+            raise ValueError(reason)
+        warning = {'code': 'hd_wrap_partial', 'node': name, 'source': source, 'reason': reason}
+        if child is not None:
+            warning['child'] = child
+        builder.report['warnings'].append(warning)
+
+    def alignment(key, limit=2):
+        value = _int(cfg.get(key))
+        if not 0 <= value <= limit:
+            partial(f'{key}={value} 超出有效范围，按默认值 0 排版')
+            return 0
+        return value
+
     try:
-        options = wrap_options(_int(cfg.get('HAlign')), _int(cfg.get('VAlign')), _int(cfg.get('ContentVAlign')),
-                               reverse=_int(cfg.get('RowReverse')), spacing=_int(cfg.get('RowSpacing')))
+        options = wrap_options(alignment('HAlign'), alignment('VAlign'), alignment('ContentVAlign'),
+                               reverse=alignment('RowReverse', 1), spacing=_int(cfg.get('RowSpacing')))
         if cfg.get('$AppendString') or _num(cfg.get('SpacingX')):
-            raise ValueError('动态追加内容或非标准列间距无法核对')
+            partial('动态追加内容或非标准列间距无法核对')
         if kind in (1, 2):
             # The maximum-item rule is equivalent only for invariant, uniform rows.
             row = _num(cfg.get('MinRowHeight'))
@@ -161,16 +188,33 @@ def handle_wrap(builder, name, cfg):
                            or _num(builder.sections[c].get('Height')) != row
                            or builder._layout_resize(builder.sections[c]) for c in children)):
                 raise ValueError('固定或受限行高无法由同行最高子项保证')
+        facts = (builder.visual_facts or {}).get('nodes', {})
         for child in children:
             item = builder.sections[child]
-            if item.get('._WndType') == 'Text':
-                plan = _label_plan(builder, child, item)
-                if plan is None:
-                    fixed.append(child)
-                else:
-                    inline[child] = plan
+            if item.get('._WndType') != 'Text':
+                continue
+            meta = facts.get(child, {}).get('text', {})
+            try:
+                plan = _label_plan(builder, child, item, meta)
+            except ValueError as exc:
+                partial(f'{exc}，保留该节点自身的文字映射', child)
+                independent.append(child)
+                continue
+            if plan is None:
+                fixed.append(child)
+                continue
+            inline[child] = plan
+            try:
+                _measure_label(child, plan, meta)
+            except ValueError as exc:
+                partial(f'{exc}，由引擎测量行内文字', child)
         padding = {'Padding' + edge: _num(cfg.get('Padding' + edge)) for edge in EDGES}
-        delta = measure_wrap(builder, name, options, padding, inline=inline)
+        delta = None
+        if all(plan['pieces'] is not None for plan in inline.values()):
+            try:
+                delta = measure_wrap(builder, name, options, padding, inline=inline)
+            except ValueError as exc:
+                partial(f'{exc}，无法预测首次排版偏差')
     except ValueError as exc:
         reason = str(exc)
         if _int(cfg.get('PreviewCount')) > len(children):
@@ -183,9 +227,11 @@ def handle_wrap(builder, name, cfg):
     if inline:
         binding['inlineLabels'] = inline
         builder.report['warnings'].append({'code': 'hd_wrap_font_metrics', 'node': name,
-            'labels': list(inline), 'reason': '按源分行和字高核对初始位置，DX 字体实测宽度、标点和换行可能不同。'})
+            'labels': list(inline), 'reason': 'DX 行内文字由引擎测量，实际字宽、标点和换行可能与源布局不同。'})
     if fixed:
         binding['fixedLabels'] = fixed
+    if independent:
+        binding['independentLabels'] = independent
     if not ignore:
         builder.report['warnings'].append({'code': 'hd_layout_hidden_space_partial', 'node': name,
             'source': source, 'reason': 'DX Wrap 跳过隐藏子项，旧端可能保留占位。'})
