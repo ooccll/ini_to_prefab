@@ -109,7 +109,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 | 功能 | 当前转换方式 | 未等价部分 |
 | --- | --- | --- |
-| Handle / WndContainer | DX r7794 的固定尺寸普通 Handle 优先使用 [Wrap 自动换行](dx-feature-integration.md#313-wrap-自动换行)，保留图文顺序、逐行水平对齐、同行和整组垂直对齐。显式滚动布局优先。WndContainer 沿用 Grid | 行高限制、隐藏占位或初始矩形无法核实时保留源事实和告警。混合装饰子节点的 WndContainer 保留静态布局 |
+| Handle / WndContainer | DX r7794 的固定尺寸普通 Handle 优先使用 [Wrap 自动换行](dx-feature-integration.md#313-wrap-自动换行)，保留图文顺序、逐行水平对齐、同行和整组垂直对齐。显式滚动布局优先。WndContainer 沿用 Grid | 普通 Handle 的隐藏占位差异和首次排版预测偏差仅告警，仍生成 Wrap。无法核实初始矩形或无法满足行高限制时保留静态布局。混合装饰子节点的 WndContainer 保留静态布局 |
 | 锚点 / 大小关联 | 使用现有 Widget 表达挂靠。HD 工程支持独立的尺寸目标、宽高开关及各轴增量，详见 [Widget 尺寸跟随](hd-native-mapping.md#widget-尺寸跟随) | 目标不唯一、同轴成环或无法等价表达时保留静态结果并报告原因 |
 | 按钮 / 复选框 | HD 支持普通按钮四态字体和特效、勾选框八态图和特效及五项字体。分页继续使用 ToggleObject/ToggleGroup | 多帧状态组、独立禁用悬停和无法唯一绑定的文字或特效保留源证据及告警 |
 | Animate | 优先复用界面目录中与节点同名的 `.anim`。缺少片段时，按源 UITex 动画组的帧序、每帧毫秒数、方向和循环次数生成 `assets/Animation/<Prefab 相对目录>/<Prefab 名>/<节点名>.anim`，绑定到 `cc.Animation` 并自动播放。重新转换沿用已有片段和 UUID。LoopCount=0 保持静止 | 候选有歧义、资源损坏、缺帧或帧间隔无法还原时保留静态画面并记录告警。播放使用 Cocos 累计时间，卡顿后的当前帧可能与旧客户端不同 |

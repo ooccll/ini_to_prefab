@@ -75,11 +75,9 @@ def test_wrap_defaults_do_not_inherit_bottom_or_reverse_and_legacy_paths_stay_un
 
 
 @pytest.mark.parametrize('owner,item', [
-    ({'IgnoreInvisibleChild': '0'}, {'LockShowAndHide': '1'}),
     ({'HandleType': '1', 'MinRowHeight': '25'}, {}),
     ({'HandleType': '2', 'MinRowHeight': '12', 'MaxRowHeight': '16'}, {}),
     ({'RowReverse': '2'}, {}),
-    ({'HAlign': '2', 'PreviewCount': '3'}, {}),
     ({}, {'PivotRotate': '30'}),
     ({}, {'AnchorDst': '..'}),
 ])
@@ -89,6 +87,36 @@ def test_wrap_incompatible_flow_preserves_static_rects_and_source(owner, item):
     assert objects[b.node_ids['A']]['_trs']['array'][:2] == [-35, 35]
     warning, = [w for w in report['warnings'] if w['code'] == 'hd_wrap_static']
     assert warning['source']['HandleType'] == owner.get('HandleType', '3') and warning['reason']
+
+
+def test_handle_wrap_keeps_hidden_children_and_warns_about_initial_offset():
+    # A hidden item occupies space in the source flow. DX skips it when arranging the following Label.
+    text = '现在充值游戏时间可享受：\n\n'
+    meta = dict(resolved=text, fontSize=15, color=[255]*4, measurementKnown=True,
+                lineCount=1, lineBoxes=[dict(w=180, h=17)])
+    b, objects, report = flow({'Hidden': (0, 0, 264, 17), 'Title': (264, 0, 30, 102)},
+                              owner={'Width': '299', 'Height': '260', 'IgnoreInvisibleChild': '0'},
+                              items={'Hidden': {'LockShowAndHide': '1'},
+                                     'Title': {'._WndType': 'Text', 'OrgText': '1', '$Text': text}},
+                              metadata={'Title': meta})
+    layout = layout_of(objects)
+    assert layout['_enabled'] and layout['_N$layoutType'] == 4 and layout['_resize'] == 0
+    assert not objects[b.node_ids['Hidden']]['_active']
+    assert b.visual_bindings['Title']['wrapInline']['lineHeight'] == 17
+    assert b.visual_bindings['Flow']['layoutArrangement']['maxInitialOffset'] == 264
+    warnings = {w['code']: w for w in report['warnings'] if w.get('node') == 'Flow'}
+    assert 'hd_wrap_static' not in warnings
+    assert warnings['hd_layout_hidden_space_partial']['source']['IgnoreInvisibleChild'] == '0'
+    assert warnings['hd_layout_initial_offset']['maxPositionDelta'] == 264
+
+
+@pytest.mark.parametrize('offset', [0.5, 1])
+def test_handle_wrap_offset_only_controls_warning(offset):
+    _, objects, report = flow({'A': (offset, 0, 30, 20)})
+    assert layout_of(objects)['_N$layoutType'] == 4
+    warnings = [w['code'] for w in report['warnings']]
+    assert ('hd_layout_initial_offset' in warnings) == (offset > .5)
+    assert 'hd_layout_hidden_space_partial' not in warnings
 
 
 def test_hidden_child_ignored_empty_and_exact_fit():
@@ -110,9 +138,11 @@ def test_special_handle_requires_matching_row_height_and_reports_limits(kind):
 
 
 def test_preview_copies_are_never_emitted():
-    builder, objects, _ = flow({'A': (0, 0, 20, 20)}, owner={'PreviewCount': '3'})
+    builder, objects, report = flow({'A': (0, 0, 20, 20)}, owner={'PreviewCount': '3', 'HAlign': '2'})
     assert layout_of(objects)['_N$layoutType'] == 4
     assert len(objects[builder.node_ids['Flow']]['_children']) == 1
+    warning, = [w for w in report['warnings'] if w['code'] == 'hd_layout_initial_offset']
+    assert warning['source']['PreviewCount'] == '3' and warning['maxPositionDelta'] == 80
 
 
 def test_autosized_handle_keeps_horizontal_resize():
@@ -195,6 +225,16 @@ def test_wrap_flex_end_center_and_margins(typ, child, auto):
     if auto:
         assert _layout_fields(layout) == (WIDTH, HEIGHT, SIZE, POSITION)
         assert not b.visual_bindings['Flow']['layoutArrangement']['keepsSizeWhileEmpty']
+
+
+@pytest.mark.parametrize('typ,child', [('FlexHandle', 'Handle'), ('WndFlexContainer', 'WndWindow')])
+def test_flex_wrap_still_requires_matching_initial_positions(typ, child):
+    _, objects, report = flow({'A': (0, 0, 30, 20)},
+                              owner={'._WndType': typ, 'Wrap': '1', 'JustifyContent': '2'},
+                              items={'A': {'._WndType': child}})
+    assert layout_of(objects) is None
+    assert any(w['code'] == 'container_mapping_requires_decision' and '70 像素' in w['reason']
+               for w in report['warnings'])
 
 
 def test_wrap_preview_does_not_claim_to_have_measured_inline_text(tmp_path, monkeypatch):

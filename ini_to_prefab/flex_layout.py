@@ -419,6 +419,8 @@ def flex_row_grids(builder):
             if use_wrap:
                 grid, max_delta = _arranged_flex(builder, name, cfg, children, justify, cell_margins,
                                                  auto_length=auto_length, use_wrap=True)
+                if max_delta is not None and max_delta > PIXEL_ROUNDING_TOLERANCE:
+                    raise ValueError(f'Wrap 首次排列与源矩形最多相差 {max_delta:g} 像素')
             elif auto_length:
                 if not supports_arrangement or not capabilities.get('layoutAutoLength'):
                     raise ValueError('目标工程缺少可导出的 Grid 自动长度排列')

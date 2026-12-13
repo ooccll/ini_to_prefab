@@ -153,7 +153,7 @@ def record_arrangement(builder, name, source, options, max_delta):
     if max_delta is not None and max_delta > PIXEL_ROUNDING_TOLERANCE:
         builder.report['warnings'].append({
             'code': 'hd_layout_initial_offset', 'node': name, 'source': source, 'maxPositionDelta': max_delta,
-            'reason': '已按源配置生成 Layout；首次排版后，子项位置与源快照有差异。',
+            'reason': '已按源配置生成 Layout，预计首次排版时子项位置与源快照有差异。',
         })
 
 

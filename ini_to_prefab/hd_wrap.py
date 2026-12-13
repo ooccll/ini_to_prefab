@@ -4,8 +4,7 @@ from pathlib import Path
 
 from .core import _bool, _int, _num
 from .hd_label_layout import fixed_text_box, has_rich_markup, source_show_all, source_vertical
-from .hd_layout_arrangement import (ARRANGEMENT_FIELDS, EDGES, PIXEL_ROUNDING_TOLERANCE,
-                                    _rect, record_arrangement)
+from .hd_layout_arrangement import ARRANGEMENT_FIELDS, EDGES, _rect, record_arrangement
 
 
 def wrap_options(horizontal, item, content, *, reverse=0, spacing=0, auto_height=False):
@@ -105,8 +104,6 @@ def measure_wrap(builder, name, options, padding, *, margins=None, inline=None, 
     for child, (x, y) in positions.items():
         rect = rects[child]
         delta = max(delta, abs(rect['x'] - bounds['x'] - x), abs(rect['y'] - bounds['y'] - y))
-    if delta > PIXEL_ROUNDING_TOLERANCE:
-        raise ValueError(f'Wrap 首次排列与源矩形最多相差 {delta:g} 像素')
     return delta if positions or options['resize'] else None
 
 
@@ -156,8 +153,6 @@ def handle_wrap(builder, name, cfg):
                                reverse=_int(cfg.get('RowReverse')), spacing=_int(cfg.get('RowSpacing')))
         if cfg.get('$AppendString') or _num(cfg.get('SpacingX')):
             raise ValueError('动态追加内容或非标准列间距无法核对')
-        if not ignore and any(not builder.source_active(c) for c in children):
-            raise ValueError('旧端保留隐藏子项的占位')
         if kind in (1, 2):
             # The maximum-item rule is equivalent only for invariant, uniform rows.
             row = _num(cfg.get('MinRowHeight'))

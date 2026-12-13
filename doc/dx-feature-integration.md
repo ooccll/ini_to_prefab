@@ -198,7 +198,9 @@ DX r7794 新增 `cc.Layout.Type.WRAP = 4`。[目标能力检测](../ini_to_prefa
 
 **Flex。** 正向横排且允许换行的 FlexHandle 和 WndFlexContainer，在 `JustifyContent=2` 或需要同行、整组垂直对齐时尝试 Wrap。支持 `JustifyContent=0/1/2`、`AlignItems=1/2/3`、`AlignContent=1/2/3`。固定内外边距参与换行。固定宽度且 `AutoLength=1` 时只增长高度，空内容收至上下内边距之和。依赖逐项伸缩、反向排列、自动边距或独立自适应文字的组合不走该路径。原有平均分布仍由 Grid 处理。
 
-**核对与回退。** [Wrap 映射](../ini_to_prefab/hd_wrap.py)用同一源快照的父子矩形和文字分行核对首次排版，单轴偏差容许 0.5 像素。无法核对、已隐藏子项仍占位、特殊文字或排列冲突时，保留静态位置和源配置，检查 `hd_wrap_static` 或 `container_mapping_requires_decision`。仅用于预览的 `PreviewCount` 副本不会写入 Prefab。动态隐藏可能改变占位时记录 `hd_layout_hidden_space_partial`。
+**普通 Handle 的排版告警。** [Wrap 映射](../ini_to_prefab/hd_wrap.py)保留子节点的顺序和显隐状态。旧端未开启 `IgnoreInvisibleChild` 时，隐藏项在旧端占位，DX Wrap 会跳过这些子项，报告记录 `hd_layout_hidden_space_partial`。转换器用同一源快照的父子矩形和文字分行预测首次排版，单轴偏差超过 0.5 像素时在 `hd_layout_initial_offset` 中记录最大预测偏差。这两种情况均继续生成并启用 Wrap。预测值不代表引擎实测偏差。
+
+**静态回退。** 普通 Handle 缺少有效的父子矩形、字体或分行度量，或存在不支持的行高限制、特殊文字和锚点冲突时，仍保留静态位置和源配置，原因见 `hd_wrap_static`。Flex 的 Wrap 仍要求首次排版单轴偏差在 0.5 像素以内，超出时记录 `container_mapping_requires_decision`。仅用于预览的 `PreviewCount` 副本不会写入 Prefab。
 
 在 `visualBindings` 查看父级 `layoutArrangement` 和文字 `wrapInline`。预览器尚未支持 Wrap 时，`layoutRefresh.skipped` 标注 `dx_wrap_requires_engine`，无行内文字的布局可在 `dxLayouts` 查看基于预览尺寸的估算，标记为 `wrap_projection_from_preview_sizes`。[回归测试](../tests/test_hd_wrap.py)包含对齐组合、换行、尺寸依赖和 DX 导出往返。字体重测、标点挤压和游戏端刷新仍需在对应客户端确认。
 
