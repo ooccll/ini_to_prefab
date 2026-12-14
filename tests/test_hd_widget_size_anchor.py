@@ -8,7 +8,7 @@ import pytest
 from ini_to_prefab.core import ConversionOptions, convert_ini
 from ini_to_prefab.default_paths import DEFAULT_ASSETS_ROOT
 from ini_to_prefab.target_creator import load_hd_project
-from ini_to_prefab.toolkit import read_json
+from ini_to_prefab.toolkit import call_json, read_json
 
 
 def window(x, y, w, h, **fields):
@@ -53,6 +53,99 @@ def node_and_widget(objects, name):
                if objects[ref['__id__']]['__type__'] == 'cc.Widget']
     assert len(widgets) == 1
     return node, widgets[0]
+
+
+def _screen_sections():
+    return {
+        'Root': {'._WndType': 'WndFrame', '._Parent': 'Topmost', 'Width': 3000, 'Height': 1900,
+                 'DummyWnd': 1, 'Left': 4, 'Top': 0},
+        'List': window(32, 20, 376, 971, AnchorDst='client', AnchorArgs='TOPLEFT,TOPLEFT,32,20'),
+        'Info': window(1503, 364, 364, 418, AnchorDst='client', AnchorArgs='TOPRIGHT,TOPRIGHT,56,306'),
+        'Back': window(52, 999, 130, 26, AnchorDst='client', AnchorArgs='BOTTOMLEFT,BOTTOMLEFT,40,-51'),
+        'Next': window(945, 995, 294, 41, AnchorDst='client', AnchorArgs='BOTTOMLEFT,BOTTOMRIGHT,-305,-35'),
+        'Body': window(1736, 944, 249, 83, AnchorDst='client', AnchorArgs='BOTTOMCENTER,RIGHTCENTER,-146,310',
+                       AutoSize=1),
+        'Filters': window(42, 66, 200, 60),
+        'First': window(0, 17, 44, 26, **{'._Parent': 'Filters'}),
+        'Local': window(1600, 200, 100, 70),
+        'Outside': window(-220, 600, 200, 60),
+        'Empty': window(0, 0, 0, 0),
+    }
+
+
+def test_fullscreen_mixed_offsets_and_plain_window_auto_size_refresh_in_dx(tmp_path):
+    assets = capabilities()
+    assets['hdCapabilities']['widgetFullscreenPosition'] = True
+    ini = write_ini(tmp_path, **_screen_sections())
+    project = tmp_path / 'project'
+    project.mkdir()
+    (project / 'project.json').write_text('{"version":"2.4.9","ui_solution":"hd"}', encoding='utf8')
+    result = convert_ini(ConversionOptions(ini, project / 'assets/Prefab', tmp_path, visual_assets=assets))
+    assert result.ok, result.report
+    objects = call_json('prefab_tool', 'info', result.prefab_path, '--id', 'all', '--force')['objects']
+    root = objects[objects[0]['data']['__id__']]
+    assert (root['_contentSize']['width'], root['_contentSize']['height']) == (3000, 1900)
+    assert not root['_components']
+    _, body = node_and_widget(objects, 'Body')
+    _, filters = node_and_widget(objects, 'Filters')
+    assert (body['_alignFlags'], body['_right'], body['_verticalCenter']) == (34, 21.5, -268.5)
+    assert (filters['_alignFlags'], filters['_left'], filters['_top']) == (9, 42, 66)
+    for widget in (body, filters):
+        assert (widget['_N$targetType'], widget['_target'], widget['alignMode']) == (1, None, 2)
+    for name in ('First', 'Local', 'Outside', 'Empty'):
+        node, widget = node_and_widget(objects, name)
+        assert widget['_target'] == node['_parent']
+    assert [w['node'] for w in result.report['warnings'] if w['code'] == 'hd_frame_offset_fullscreen'] == ['Filters']
+    assert not any(w['code'] == 'hd_cross_widget_static' and w['node'] == 'Body' for w in result.report['warnings'])
+
+    for width, height in ((1280, 960), (1920, 1080)):
+        expected = {'Filters': (42, 66), 'First': (42, 83), 'Info': (width - 308, 306),
+                    'Body': (width - 146 - 249 / 2, height / 2 + 310 - 83)}
+        query = {'select': {'any': [dict(field='name', op='exact', value=n) for n in expected]},
+                 'include': ['world']}
+        state = call_json('prefab_render', 'query', result.prefab_path, '--request', '-',
+                          '--dx-widget-rect', f'0,0,{width},{height}', request=query)['data']
+        assert len(state['nodes']) == len(expected)
+        for node in state['nodes']:
+            rect = node['world']['selfBoundingBox']
+            assert (rect['x'], height - rect['y'] - rect['height']) == expected[node['name']]
+
+
+@pytest.mark.parametrize('case', ['old-engine', 'missing-corner', 'explicit-parent', 'ordinary-frame',
+                                  'root-anchor', 'size-binding', 'disabled-anchor'])
+def test_screen_offsets_do_not_override_local_placement(tmp_path, case):
+    nodes = _screen_sections()
+    assets = capabilities()
+    assets['hdCapabilities']['widgetFullscreenPosition'] = case != 'old-engine'
+    if case == 'missing-corner':
+        del nodes['Next']
+    if case == 'explicit-parent':
+        nodes['Filters'].update(AnchorDst='Root', AnchorArgs='TOPLEFT,TOPLEFT,42,66')
+    if case == 'ordinary-frame':
+        nodes['Root']['DummyWnd'] = 0
+    if case == 'root-anchor':
+        nodes['Root'].update(AnchorDst='client', AnchorArgs='CENTER,CENTER,0,0')
+    if case == 'size-binding':
+        nodes['Filters'].update(StretchAnchorDst='Root', StretchAnchorArgs='true,-2800,false,0')
+    if case == 'disabled-anchor':
+        nodes['Filters'].update(AnchorDefault=1, AnchorDst='client', AnchorArgs='TOPLEFT,TOPLEFT,10,10')
+    result = convert(write_ini(tmp_path, **nodes), assets)
+    _, widget = node_and_widget(read_json(result.prefab_path), 'Filters')
+    assert widget.get('_N$targetType', 0) == 0
+    assert not any(w['code'] == 'hd_frame_offset_fullscreen' for w in result.report['warnings'])
+
+
+@pytest.mark.parametrize('kind,stretch', [('Handle', False), ('WndWindow', True)])
+def test_mixed_anchor_still_requires_fixed_extent_for_items_and_size_followers(tmp_path, kind, stretch):
+    assets = capabilities()
+    assets['hdCapabilities']['widgetFullscreenPosition'] = True
+    fields = window(10, 20, 150, 60, AutoSize=1, AnchorDst='client',
+                    AnchorArgs='BOTTOMCENTER,RIGHTCENTER,-146,310', **{'._WndType': kind})
+    if stretch:
+        fields.update(StretchAnchorDst='Root', StretchAnchorArgs='true,-250,false,0')
+    result = convert(write_ini(tmp_path, Child=fields), assets)
+    assert any(w['code'] == 'hd_cross_widget_static' and w['node'] == 'Child'
+               and 'fixed source extent' in w['reason'] for w in result.report['warnings'])
 
 
 @pytest.mark.parametrize(('stretch', 'custom_image', 'handle_area'), [

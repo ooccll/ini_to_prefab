@@ -2535,9 +2535,11 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     objects, changes, bindings = simplify(objects, audit, decisions)
     positioning = add_position_widgets(objects, sections, root, report, layout, flex_layouts=builder.flex_row_grids)
     if specs:
-        from .hd_widget_graph import bind_cross_widgets
+        from .hd_widget_graph import bind_cross_widgets, bind_fullscreen_frame_offsets
         bind_cross_widgets(objects, builder.position_sections, layout, report, specs=specs,
                            frame_offsets=builder.frame_anchor_offsets)
+        if capabilities.get('widgetFullscreenPosition') and not audit.get('subtreeSelection'):
+            bind_fullscreen_frame_offsets(objects, sections, report)
     if builder.size_anchors:
         from .hd_size_widget_graph import bind_size_widgets
         bind_size_widgets(objects, sections, report, builder.size_anchors)

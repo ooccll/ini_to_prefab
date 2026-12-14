@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict, deque
 import math
 
-from .node_identity import source_node_ids
+from .node_identity import source_node_ids, source_section
 
 HORIZONTAL = 56
 VERTICAL = 7
@@ -57,6 +57,50 @@ def _geometry(node):
     if not all(math.isfinite(v) and abs(v) < 3.4e38 for v in (x, y, w, h, ax, ay)) or min(w, h) < 0:
         raise ValueError('目标几何包含非有限值、负尺寸或超过导出范围')
     return x, y, w, h, ax, ay
+
+
+def bind_fullscreen_frame_offsets(objects, sections, report):
+    """Recover unanchored top-left offsets on a DX screen with four proven client corners."""
+    from .audit import EXTERNAL_LAYERS
+
+    root = objects[0]['data']['__id__']
+    root_name = source_section(objects[root])
+    frame = sections[root_name]
+    if (frame.get('._WndType') != 'WndFrame' or frame.get('._Parent') not in EXTERNAL_LAYERS
+            or frame.get('DummyWnd') != '1' or frame.get('Moveable', '0') != '0'
+            or frame.get('WndMoveable', '0') != '0' or 'cc.Widget' in _components(objects, root)
+            or objects[root]['_trs']['array'][:2] != [0, 0]):
+        return
+    anchors = ('AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs')
+    if any(frame.get(key) for key in anchors):
+        return
+    records = {row['node']: row for row in report['positioning']['nodes']}
+    direct = {name: i for i in _children(objects, root) if (name := source_section(objects[i]))
+              and sections[name].get('._Parent') == root_name}
+    corners = {records[name]['alignFlags'] for name in direct if records[name]['mode'] == 'widget_fullscreen'}
+    if not {8 | 1, 32 | 1, 8 | 4, 32 | 4} <= corners:
+        return
+    for name, index in direct.items():
+        cfg, record = sections[name], records[name]
+        if (record['mode'] != 'widget_left_top' or cfg.get('._WndType') != 'WndWindow'
+                or 'Left' not in cfg or 'Top' not in cfg
+                or cfg.get('AnchorDefault', '0') != '0' or any(cfg.get(key) for key in anchors)):
+            continue
+        # The bare Creator viewport starts at (0,0), whereas an unpositioned
+        # Prefab root is centered there. Keep ordinary in-view offsets local.
+        x, y, w, h, ax, ay = _geometry(objects[index])
+        if min(w, h) <= 0 or (x + (1 - ax) * w > 0 and y + (1 - ay) * h > 0):
+            continue
+        widget = _components(objects, index)['cc.Widget']
+        left, top = widget['_left'], widget['_top']
+        if min(left, top) < 0:
+            continue
+        widget.update({'_target': None, '_N$targetType': 1, 'alignMode': WIDGET_ALIGN_ALWAYS})
+        record.update(mode='widget_fullscreen', target='client', targetType='Fullscreen',
+                      alignMode=WIDGET_ALIGN_ALWAYS, source={'Left': left, 'Top': top})
+        report['warnings'].append({'code': 'hd_frame_offset_fullscreen', 'node': name,
+            'left': left, 'top': top,
+            'reason': '顶层框架的四角均有全屏挂靠。直属窗口按父级定位会落在预览区外，已将左上偏移改为相对全屏。'})
 
 
 def _design_translation(objects, source, target, source_path, target_path, attrs):

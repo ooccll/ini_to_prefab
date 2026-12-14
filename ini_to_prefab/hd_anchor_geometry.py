@@ -181,7 +181,9 @@ def _fixed_size(cfg, key, size):
 
 def _dynamic_size(cfg):
     kind = cfg.get('._WndType')
-    return (kind in FLOW or cfg.get('AutoSize', '0') not in ('0', '') or
+    # InitRawWndWindow uses Width/Height directly. A leftover item AutoSize
+    # key cannot resize a plain window. Real size anchors are checked per axis.
+    return (kind in FLOW or (kind != 'WndWindow' and cfg.get('AutoSize', '0') not in ('0', '')) or
             (kind == 'Text' and cfg.get('ShowAll', '1') != '0') or
             (kind in ITEM_HANDLES and not (cfg.get('Width') or cfg.get('Height'))))
 
