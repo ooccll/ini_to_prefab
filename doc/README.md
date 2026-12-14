@@ -6,6 +6,8 @@
 
 DX 的 Button Target Drag 窗口热区、Follow Global UI Alpha 图片通用透明度、按钮提示和富文本词条等映射见 [DX 新增 UI 功能接入 INI 转 Prefab](dx-feature-integration.md)。通过动态模板检测清单生成 Node Load Prefab (EditorOnly) 标注的用法见[节点依赖采集工具](ui-dependency-tool.md#与-ini-转-prefab-配合)。
 
+需要用最新转换规则刷新已发布的界面时，双击 `start_batch_gui.cmd`，参见[批量重新转换已有 Prefab](prefab-batch.md)。
+
 批量转换某个目录里的 UITex 图集和独立图片时，可以直接使用 [独立资源转换工具](atlas-batch.md)。
 
 根据 INI 给已有 Cocos 图集和独立图片设置三宫、九宫边距时，使用[图片宫格设置工具](slice-tool.md)。

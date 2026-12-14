@@ -404,7 +404,10 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
                       lua_paths: list[Path] | None = None, identity_namespace='legacy-ui',
                       preserve_hierarchy=False, generate_prefab_meta=True,
                       progress: Callable[[str], None] | None = None,
-                      dependency_report: Path | None = None, include_ai_widgets=False) -> ConversionResult:
+                      dependency_report: Path | None = None, include_ai_widgets=False,
+                      refresh_target: Path | None = None) -> ConversionResult:
+    if refresh_target is not None and out_root is not None:
+        raise ValueError('批量刷新只能用于已有的正式预制')
     if out_root is not None and (prefab_root is not None or atlas_output_root is not None):
         raise ValueError('--out-root cannot be combined with final output directories')
     if include_ai_widgets and dependency_report is None:
@@ -497,6 +500,9 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
                 if keep_grouped:
                     final_prefab = paths.grouped
                     report['output'] = str(final_prefab)
+        if refresh_target is not None and final_prefab != refresh_target.absolute():
+            raise ValueError(f'主预制路径将改变，已阻止批量迁移。请检查模板清单或使用单文件转换：'
+                             f'{refresh_target} → {final_prefab}')
         final_meta = final_prefab.with_suffix('.prefab.meta')
         atlas_asset_subdir = atlas_asset_subdir_for_output(assets, atlas_output_root)
         resource_roots = resource_directories(atlas_asset_subdir, atlas_output_root)
@@ -514,9 +520,13 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
         while True:
             publication = Publication(task, journal, destinations)
             publication.expected.update(observed)
+            if refresh_target is not None and not publication.watch(final_prefab):
+                raise ValueError(f'待刷新的主预制已不存在：{final_prefab}')
             previous_prefab, moved_meta, previous_widgets = prepare_prefab_publication(
                 publication, ini, client, paths, legacy, manifest, generate_prefab_meta, PROJECT_ROOT / 'reports',
                 keep_grouped=keep_grouped, shared=shared)
+            if refresh_target is not None and any(p.suffix.lower() == '.prefab' for p in publication.removals):
+                raise ValueError('此次转换涉及迁移旧预制，请使用单文件转换检查来源')
             if generate_prefab_meta or moved_meta:
                 publication.watch(final_meta)
             package = work / 'package'

@@ -8,7 +8,8 @@ from .toolkit import read_json, write_json
 
 
 def default_directory(ini: Path) -> Path | None:
-    for parent in ini.resolve().parents:
+    path = ini.resolve()
+    for parent in (path, *path.parents):
         if tuple(part.casefold() for part in parent.parts[-3:]) == ('ui', 'config', 'default'):
             return parent
     return None
@@ -69,16 +70,20 @@ class PrefabPaths:
         return None
 
 
-def last_publication(prefab, reports):
+def successful_publications(reports):
+    """Newest first, so a batch can look up all owners in one pass."""
     for path in sorted(reports.glob('publish_*/result.json'), key=lambda p: p.stat().st_mtime_ns, reverse=True):
         try:
             report = read_json(path)
         except (OSError, ValueError):
             continue
         if (isinstance(report, dict) and report.get('kind') == 'ini-final-conversion'
-                and report.get('ok') is True and Path(report.get('output', '')) == prefab):
-            return report
-    return None
+                and report.get('ok') is True and report.get('output')):
+            yield report
+
+
+def last_publication(prefab, reports):
+    return next((report for report in successful_publications(reports) if Path(report['output']) == prefab), None)
 
 
 def repair_paths(ini, root, project):
