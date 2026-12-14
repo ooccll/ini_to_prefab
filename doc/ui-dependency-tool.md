@@ -37,6 +37,9 @@
 
 GUI 一键转换和 CLI `auto` 把 `Default/BaseClassWnd` 下的模板按来源 INI 和分节分别发布。例如，`ArenaAssistant_PromptEditor` 和 `ArenaAssistant_PromptList` 的 `Wnd_Search` 都引用 `SearchWnd.ini#Wnd_Search_Logs_J`。默认输出为 `Prefab/BaseClassWnd/SearchWnd/WidgetWnd_Search_Logs_J.prefab`，选择自定义 Prefab 输出根时，`BaseClassWnd` 随输出根移动。同一文件的 `Wnd_Search_Logs` 对应独立的 Widget。
 
+- 首次直接转换公共 INI 时，选择包含引用方的 `conversion-manifest.json` 或 `scan.json`。工具反查清单里指向这个 INI 的模板，按分节去重。即使公共 INI 自己的模板列表为空，只要清单中包含上述两种引用，就会生成 `SearchWnd.prefab`、`WidgetWnd_Search_Logs.prefab` 和 `WidgetWnd_Search_Logs_J.prefab`。只扫描公共 INI 时，清单可能没有其他界面的引用。需要从空目录完整生成时，扫描范围应涵盖引用它的界面。
+- 反查只收集目标分节。引用方的调用证据在 `widgets.json` 中标记为 `reverse_reference`，不会把引用方的私有模板或宿主标注写到公共界面。引用方快照过期时会重扫，AI 建议仍需显式勾选。未选清单时，工具仍会更新目录中已发布的公共分节。
+- 主预制已手动移入同名子目录时，若原路径没有遗留预制及 META，且根节点的 `fileId` 与当前 INI 匹配，发布成功后会同步目录记录。对手动拆出并重新分配了 `fileId` 的 Widget，工具会核对标准路径、同目录主预制和对应分节的来源标识，再逐级比对节点名称、子节点顺序和组件类型。LuaBind 单独合并。只有单个节点或结构不匹配时，工具无法据此确认来源，会停止发布并保留现有文件。
 - 明写的 `RefPath/RefNode` 首次转换即可识别，包括已到达的模板子树内的公共引用。Lua 加载沿用所选依赖清单。DX 宿主使用已有的「预制路径」和受支持的「INI 来源」。
 - 转换宿主时创建缺少的公共控件。公共控件已存在时校验来源、结构和资源引用，直接复用现有文件、UUID 和人工编辑。选择「生成meta」且已有公共控件缺少 META 时，只补 META。
 - 需要同步公共 INI 的修改时，**在一键转换中选中公共 INI 本身**，使用相同的 Prefab 输出根。工具原位更新这个 INI 已发布的分节，沿用已有 META 和 LuaBind 合并规则。转换宿主时若检测到公共 INI 相对上次发布有改动，会在报告里记录 `shared_widget_source_changed`。首次在另一台机器复用且缺少本地快照时记录 `shared_widget_snapshot_unknown`。

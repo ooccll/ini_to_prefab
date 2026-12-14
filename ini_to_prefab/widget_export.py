@@ -110,6 +110,8 @@ def load_current_manifest(path: Path, ini: Path, client: Path, *, include_ai=Fal
 
 
 def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, names=None, assign_names=True):
+    from ui_dependency_tool.manifest import shared_referrers
+
     path, ini, client = Path(path).resolve(), ini.resolve(), client.resolve()
     data, digest = _read_json_snapshot(path)
     if data.get('schema_version') == 1 and 'records' in data:
@@ -121,6 +123,11 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, name
         raise ValueError('检测结果不属于当前 INI 的客户端，不能混用不同客户端的模板')
     key = ini.relative_to(client).as_posix()
     interface = next((v for k, v in data['interfaces'].items() if k.casefold() == key.casefold()), None)
+    incoming = list(shared_referrers(data['interfaces'], key))
+    if interface is None and any(rows['templates'] or (include_ai and rows['ai_templates'])
+                                 for _, _, rows in incoming):
+        # A scan of a single host can contain the definition only as an input.
+        interface = {'unresolved_loads': []}
     if interface is None:
         raise ValueError(f'检测结果没有该界面的模板清单，请先检测 {ini.name}')
     inputs = [{'path': str(path), 'sha256': digest}]
@@ -155,14 +162,17 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, name
         elif entry.get('pending'):
             legacy_pending[owner.casefold()] = entry['pending']
 
-    recover_entry(key, interface)
-    for raw, digest in interface.get('inputs', {}).items():
-        source = (client / raw).resolve()
-        if not source.is_relative_to(client / 'ui'):
-            raise ValueError('模板清单含有客户端 ui 目录外的源文件')
-        inputs.append({'path': str(source), 'sha256': digest})
-    if not any(Path(r['path']) == ini for r in inputs):
-        raise ValueError('模板清单缺少主界面源文件快照')
+    source_snapshots = set()
+
+    def add_inputs(entry):
+        for raw, digest in entry.get('inputs', {}).items():
+            source = (client / raw).resolve()
+            if not source.is_relative_to(client / 'ui'):
+                raise ValueError('模板清单含有客户端 ui 目录外的源文件')
+            if (source, digest) not in source_snapshots:
+                source_snapshots.add((source, digest))
+                inputs.append({'path': str(source), 'sha256': digest})
+
     def rows_for(entry, owner):
         rows = list(entry.get('templates', []))
         if include_ai:
@@ -181,7 +191,24 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, name
             normalized.append(dict(row, origins=origins))
         return normalized
 
+    recover_entry(key, interface)
+    add_inputs(interface)
     rows = rows_for(interface, key)
+    excluded_ai = len(interface.get('ai_templates', []))
+    for owner, entry, selected in incoming:
+        excluded_ai += len(selected['ai_templates'])
+        references = rows_for(selected, owner)
+        if not references:
+            continue
+        add_inputs(entry)
+        for row in references:
+            # Keep evidence in widgets.json without applying a foreign host's mounts here.
+            row['ini'] = key
+            for origin in row['origins']:
+                origin['reverse_reference'] = True
+        rows.extend(references)
+    if not any(Path(r['path']) == ini for r in inputs):
+        raise ValueError('模板清单缺少主界面源文件快照')
     unresolved_loads = list(interface.get('unresolved_loads', []))
     # Follow proven loads inside referenced template subtrees, with cycle/dedup guards.
     expanded = set()
@@ -206,13 +233,7 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, name
                            for o in candidate['origins'])]
         rows.extend(children)
         if relevant_unresolved or children:
-            for raw, digest in nested.get('inputs', {}).items():
-                source = (client / raw).resolve()
-                if not source.is_relative_to(client / 'ui'):
-                    raise ValueError('嵌套模板快照超出客户端 ui 目录')
-                record = {'path': str(source), 'sha256': digest}
-                if record not in inputs:
-                    inputs.append(record)
+            add_inputs(nested)
     check_snapshot(inputs)
     templates, seen = [], {}
     for row in rows:
@@ -233,7 +254,7 @@ def load_manifest(path: Path, ini: Path, client: Path, *, include_ai=False, name
         assign_widget_names(templates, ini, client, {} if names is None else names)
     return {'path': str(path), 'scanId': data['scan_id'], 'inputs': inputs, 'templates': templates,
             'pending': interface.get('pending', []), 'unresolvedLoads': unresolved_loads, 'legacyPending': legacy_pending,
-            'excludedAi': 0 if include_ai else len(interface.get('ai_templates', [])),
+            'excludedAi': 0 if include_ai else excluded_ai,
             'includeAi': include_ai}
 
 

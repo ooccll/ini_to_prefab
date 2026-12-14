@@ -49,7 +49,7 @@ LuaBind 变量按原绑定的节点匹配。运行时不依赖的隐藏字段 `c
 
 **动态模板 Widget。** 节点依赖工具支持检测整个目录或单个 INI，结果自动包含 `conversion-manifest.json`。在转换界面选择「动态模板检测结果」后，有可导出的模板时，主预制和私有 Widget 放入 `<Prefab 输出根目录>/<Default 下的相对目录>/<INI 文件名（不含扩展名）>/`。无模板时主预制直接放在映射后的目录。同一包内不同模板或主预制需要同一文件名时，工具在私有 Widget 名称中加入源 INI 名。Widget 只包含目标分节子树。映射及调用证据见转换报告目录的 `widgets.json`。AI 建议默认不采用，需勾选已自行复核。Lua 动态创建实例由业务脚本负责。
 
-**BaseClassWnd 公共控件。** 例如，两个界面引用 `BaseClassWnd/SearchWnd.ini#Wnd_Search_Logs_J` 时，都使用 `<Prefab 输出根目录>/BaseClassWnd/SearchWnd/WidgetWnd_Search_Logs_J.prefab`。明写的 `RefPath/RefNode` 无需检测清单。首次转换创建公共控件，以后转换宿主时直接复用。要更新已发布的公共分节，在一键转换中选择公共 INI 本身。[公共控件发布与旧路径处理](ui-dependency-tool.md#baseclasswnd-公共控件)
+**BaseClassWnd 公共控件。** 在一键转换中选择公共 INI 和包含引用方的检测清单，工具会按分节去重，首次转换就生成各界面需要的公共 Widget。例如，清单中有界面分别引用 `SearchWnd.ini` 的 `Wnd_Search_Logs` 和 `Wnd_Search_Logs_J` 时，会在 `BaseClassWnd/SearchWnd/` 下生成主预制和两个 Widget。无需手改清单。转换宿主时，明写的 `RefPath/RefNode` 无需清单，已发布的公共控件直接复用。[公共控件发布与旧路径处理](ui-dependency-tool.md#baseclasswnd-公共控件)
 
 一键转换开始时，若已选清单中的 INI 或 Lua 快照过期，工具会重新扫描当前界面及相关依赖，写回检测结果并继续转换。自动重扫使用 `ui_dependency_tool/requirements.txt` 中的 Lua 扫描依赖。重扫后快照仍不一致、转换期间源文件变化或 Widget 校验失败时，整包停止发布。
 

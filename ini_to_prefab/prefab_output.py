@@ -235,6 +235,12 @@ def prepare_prefab_publication(publication, ini, client, paths, legacy, manifest
                                          row['sourceNode'], Path(row['prefab']).stem) for row in report['widgets']
                                         if not row.get('assetPath')]}
                     relocating_bundle = True
+        # Creator may already have moved the main into the shared folder. Only adopt
+        # that destination when no old asset remains and its source identity matches.
+        if (shared and previous == flat and target == grouped and target_digest and not relocating_bundle
+                and not publication.watch(flat) and not publication.watch(flat.with_suffix('.prefab.meta'))
+                and shared.confirmed_main(target, ini)):
+            previous = target
         if previous is not None and previous != target and (target_digest or target.with_suffix('.prefab.meta').exists()):
             raise ValueError(f'预制迁移目标已被占用：{target}')
     if previous is None and not target_digest:

@@ -7,9 +7,38 @@ import uuid
 
 from ui_dependency_tool.source import Sources, decode
 
+from .audit import graph_facts
+from .node_identity import prefab_object
 from .planning import logical_identity, node_file_id
 from .toolkit import call_json, read_json, write_json
 from .workspace import valid_windows_filename
+
+
+def _file_id(objects, obj):
+    info = obj.get('_prefab')
+    return prefab_object(objects, info['__id__']).get('fileId') if info else None
+
+
+def _source_id(identity, section):
+    return node_file_id(identity, 'n/source/' + quote(section, safe=''))
+
+
+def _subtree_shape(objects, root):
+    """Compare every node, child order and component type, independent of Creator's new IDs."""
+    seen = set()
+    shape = []
+    pending = [root]
+    while pending:
+        index = pending.pop()
+        obj = prefab_object(objects, index)
+        if index in seen or obj.get('__type__') != 'cc.Node':
+            raise ValueError('公共控件的节点树包含重复或无效引用')
+        seen.add(index)
+        children = obj.get('_children', [])
+        components = [prefab_object(objects, ref['__id__'])['__type__'] for ref in obj.get('_components', [])]
+        shape.append((obj['_name'], len(children), sorted(t for t in components if t != 'cc.LuaBind')))
+        pending.extend(ref['__id__'] for ref in reversed(children))
+    return shape
 
 
 class SharedWidgets:
@@ -149,13 +178,43 @@ class SharedWidgets:
                 inputs.append(snapshot)
         return dict(result, templates=templates, inputs=inputs, unresolvedLoads=unresolved, pending=pending_ids)
 
-    def owns(self, target, source, node):
+    def confirmed_main(self, target, source):
+        """Only a root generated for this exact source can authenticate a moved main or extracted child."""
+        if not source.is_relative_to(self.root):
+            return None
+        roots = graph_facts(self.document(source).sections)['roots']
+        if len(roots) != 1:
+            return None
         objects = call_json('prefab_tool', 'info', target, '--id', 'all')['objects']
-        root = objects[objects[0]['data']['__id__']]
-        info = root.get('_prefab')
+        root = prefab_object(objects, objects[0]['data']['__id__'])
+        identity = logical_identity(self.namespace, source, self.client)
+        if _file_id(objects, root) == _source_id(identity, roots[0]):
+            return objects
+        return None
+
+    def owns(self, target, source, node, *, publication=None):
+        objects = call_json('prefab_tool', 'info', target, '--id', 'all')['objects']
+        root_id = objects[0]['data']['__id__']
+        root = prefab_object(objects, root_id)
         identity = logical_identity(self.namespace + '/widget/' + node, source, self.client)
-        expected = node_file_id(identity, 'n/source/' + quote(node, safe=''))
-        return bool(info and objects[info['__id__']].get('fileId') == expected)
+        if _file_id(objects, root) == _source_id(identity, node):
+            return True
+        # Extracting a section in Creator can replace every fileId. Never infer ownership
+        # from a filename or a single leaf, or use a private copy as proof.
+        if (not publication or root.get('_name') != node or not root.get('_children')
+                or target != self.path(source, node)):
+            return False
+        main = target.parent / (source.stem + '.prefab')
+        if not publication.watch(main):
+            return False
+        original = self.confirmed_main(main, source)
+        if not original:
+            return False
+        expected = _source_id(logical_identity(self.namespace, source, self.client), node)
+        matches = [i for i, obj in enumerate(original) if obj.get('__type__') == 'cc.Node'
+                   and _file_id(original, obj) == expected]
+        return (len(matches) == 1 and matches[0] != original[0]['data']['__id__']
+                and _subtree_shape(original, matches[0]) == _subtree_shape(objects, root_id))
 
     def prepare(self, row, host, publication, generate_meta):
         """Check ownership before reusing or explicitly refreshing a shared asset."""
@@ -171,7 +230,8 @@ class SharedWidgets:
         if has_meta and (not exists or not read_json(meta).get('uuid')):
             raise ValueError(f'公共控件预制与 META 不完整：{target}')
         source_id = source.relative_to(self.client).as_posix()
-        if exists and not self.owns(target, source, node):
+        if exists and (record.get('sourceNode', node) != node or Path(record.get('sourceIni', source_id)) != Path(source_id)
+                       or not self.owns(target, source, node, publication=publication)):
             raise ValueError(f'公共控件路径已被其他或无法确认来源的预制占用：{target}（预期 {source_id}#{node}）')
         digest = self.inputs[source]
         if publication.watch(source) != digest:

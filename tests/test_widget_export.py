@@ -647,6 +647,158 @@ def source_notes(editor_note_conversion):
     return ini, manifest, assets, options
 
 
+@pytest.fixture
+def shared_definition(source_notes):
+    host, manifest, _, options = source_notes
+    source = host.parent / 'BaseClassWnd/Search.ini'
+    source.parent.mkdir()
+    source.write_text('''[Root]
+._WndType=WndFrame
+._Parent=Normal
+Width=400
+Height=300
+[SearchA]
+._WndType=WndContainer
+._Parent=Root
+Width=80
+Height=20
+[Contents]
+._WndType=Handle
+._Parent=SearchA
+Width=50
+Height=20
+[SearchB]
+._WndType=WndContainer
+._Parent=Root
+Width=90
+Height=20
+''', encoding='gbk')
+    for name, node in [('HostA', 'SearchA'), ('HostB', 'SearchB'), ('HostC', 'SearchA')]:
+        host.with_name(name + '.ini').write_text(
+            f'[{name}]\n._WndType=WndFrame\n._Parent=Normal\n[Slot]\n._WndType=WndWindow\n'
+            f'._Parent={name}\nRefPath=BaseClassWnd/Search.ini\nRefNode={node}\n', encoding='gbk')
+    save_report(scan(host.parent)[0], manifest.parent)
+    return source, manifest, dict(options, preserve_hierarchy=True)
+
+
+def test_shared_definition_exports_incoming_sections_only_and_preserves_identity(shared_definition):
+    source, manifest, options = shared_definition
+    directory = options['prefab_root'] / 'BaseClassWnd/Search'
+    original = manifest.read_bytes()
+    first = automatic_convert(source, dependency_report=manifest, **options)
+    assert first.ok, first.report.get('error')
+    assert first.prefab_path == directory / 'Search.prefab'
+    assert {p.name for p in directory.glob('*.prefab')} == {
+        'Search.prefab', 'WidgetSearchA.prefab', 'WidgetSearchB.prefab'}
+    assert {w['sourceNode']: len(w['origins']) for w in first.report['widgets']} == {'SearchA': 2, 'SearchB': 1}
+    assert all(w['action'] == 'created' and w['shared'] for w in first.report['widgets'])
+    assert not any(w['code'] == 'node_load_prefab_host_unresolved' for w in first.report['warnings'])
+    assert not call_json('prefab_tool', 'find', first.prefab_path, '--comp', NOTE_TYPE)['matches']
+    metas = {p: p.read_bytes() for p in directory.glob('*.prefab.meta')}
+    assert len(metas) == 3
+    again = automatic_convert(source, dependency_report=manifest.with_name('scan.json'), **options)
+    assert again.ok, again.report.get('error')
+    assert len(again.report['widgets']) == 2 and all(w['action'] == 'refreshed' for w in again.report['widgets'])
+    assert all(p.read_bytes() == content for p, content in metas.items())
+    assert manifest.read_bytes() == original
+
+
+def test_incoming_templates_respect_scope_ai_and_refresh_shared_snapshots(shared_definition):
+    from ini_to_prefab.widget_export import load_current_manifest
+    source, manifest, options = shared_definition
+    client = options['client_root']
+    host = source.parent.parent / 'HostB.ini'
+    single = manifest.parent / 'single'
+    save_report(scan(host)[0], single)
+    loaded = load_manifest(single / manifest.name, source, client)
+    assert [r['node'] for r in loaded['templates']] == ['SearchB']
+    data = json.loads(manifest.read_text(encoding='utf-8'))
+    entry = data['interfaces'][host.relative_to(client).as_posix()]
+    row, = entry['templates']
+    entry['ai_templates'] = [dict(row, resolution='ai_suggestion')]
+    entry['templates'] = []
+    selected = manifest.parent / 'ai.json'
+    selected.write_text(json.dumps(data), encoding='utf-8')
+    normal = load_manifest(selected, source, client)
+    assert normal['excludedAi'] == 1 and [r['node'] for r in normal['templates']] == ['SearchA']
+    reviewed = load_manifest(selected, source, client, include_ai=True)
+    assert {r['node'] for r in reviewed['templates']} == {'SearchA', 'SearchB'}
+    assert not load_manifest(manifest, source.parent.parent / 'Templates.ini', client)['templates']
+    host.write_text(host.read_text(encoding='gbk').replace('SearchB', 'SearchA'), encoding='gbk')
+    source.write_text(source.read_text(encoding='gbk').replace('Width=80', 'Width=75'), encoding='gbk')
+    current = load_current_manifest(manifest, source, client)
+    only, = current['templates']
+    assert only['node'] == 'SearchA' and len(only['origins']) == 3
+    assert load_manifest(manifest.with_name('scan.json'), source, client)['scanId'] == current['scanId']
+
+
+def test_incoming_lua_loads_do_not_import_the_hosts_other_templates(shared_definition):
+    source, manifest, options = shared_definition
+    host = source.parent.parent / 'Screen.ini'
+    lua = host.with_suffix('.lua')
+    script = lua.read_text(encoding='gbk')
+    extra = ' h:AppendItemFromIni("ui/Config/Default/BaseClassWnd/Search.ini", "Contents", "RowC")\n'
+    lua.write_text(script.replace('end\n', extra + 'end\n'), encoding='gbk')
+    save_report(scan(host)[0], manifest.parent)
+    loaded = load_manifest(manifest, source, options['client_root'])
+    row, = loaded['templates']
+    assert row['node'] == 'Contents' and row['source_path'] == source
+    origin, = row['origins']
+    assert origin['reverse_reference'] and origin['kind'] == 'lua_load'
+
+
+def test_adopt_moved_shared_main_and_extracted_widget_only_with_matching_subtree(shared_definition, tmp_path):
+    from ini_to_prefab.prefab_output import PrefabPaths
+    from ini_to_prefab.toolkit import read_json, write_json
+    source, manifest, options = shared_definition
+    result = automatic_convert(source, dependency_report=manifest, **options)
+    assert result.ok, result.report.get('error')
+    paths = PrefabPaths.from_source(source, options['prefab_root'])
+    state = paths.state_path(tmp_path / 'tool/state/publications')
+    write_json(state, dict(read_json(state), grouped=False))
+    main = call_json('prefab_tool', 'info', paths.grouped, '--id', 'all')['objects']
+    main_info = main[main[0]['data']['__id__']]['_prefab']['__id__']
+    original_id = main[main_info]['fileId']
+    call_json('prefab_tool', 'set', paths.grouped, '--id', main_info, '--attr', 'fileId',
+              '--value', 'BBBBBBBBBBBBBBBBBBBBBB', '--force')
+    foreign = automatic_convert(source, dependency_report=manifest, **options)
+    assert not foreign.ok and '迁移目标已被占用' in foreign.report['error']
+    call_json('prefab_tool', 'set', paths.grouped, '--id', main_info, '--attr', 'fileId',
+              '--value', original_id, '--force')
+    widget = paths.grouped.parent / 'WidgetSearchA.prefab'
+    metas = {p: p.read_bytes() for p in widget.parent.glob('*.prefab.meta')}
+    objects = call_json('prefab_tool', 'info', widget, '--id', 'all')['objects']
+    root = objects[0]['data']['__id__']
+    child = objects[root]['_children'][0]['__id__']
+    info = objects[root]['_prefab']['__id__']
+
+    def set_attr(index, attr, value):
+        call_json('prefab_tool', 'set', widget, '--id', index, '--attr', attr, '--value', value, '--force')
+
+    set_attr(root, '_name', 'SearchA')
+    set_attr(info, 'fileId', 'AAAAAAAAAAAAAAAAAAAAAA')
+    set_attr(child, '_name', 'OtherContents')
+    # An extracted root keeps the original section's parent-relative Widget.
+    call_json('prefab_tool', 'add-component', widget, '--node', 'SearchA', '--type', 'cc.Widget', '--force')
+    call_json('prefab_tool', 'add-component', widget, '--node', 'SearchA', '--type', 'cc.LuaBind',
+              '--allow-unknown', '--force', '--set', 'scriptPath=Lua/UI/Extracted.lua')
+    blocked = automatic_convert(source, dependency_report=manifest, **options)
+    assert not blocked.ok and '无法确认来源' in blocked.report['error']
+    assert not read_json(state)['grouped']
+    set_attr(child, '_name', 'Contents')
+    paths.flat.with_suffix('.prefab.meta').write_bytes(metas[paths.grouped.with_suffix('.prefab.meta')])
+    blocked = automatic_convert(source, dependency_report=manifest, **options)
+    assert not blocked.ok and '迁移目标已被占用' in blocked.report['error']
+    paths.flat.with_suffix('.prefab.meta').unlink()
+    again = automatic_convert(source, dependency_report=manifest, **options)
+    assert again.ok, again.report.get('error')
+    assert read_json(state)['grouped'] and not paths.flat.exists()
+    assert all(p.read_bytes() == content for p, content in metas.items())
+    refreshed = next(w for w in again.report['widgets'] if w['sourceNode'] == 'SearchA')
+    assert refreshed['action'] == 'refreshed' and refreshed['luaBindMerge']['components'] == 1
+    assert call_json('prefab_tool', 'find', widget, '--comp', 'cc.LuaBind')['matches']
+
+
 def test_shared_section_reused_then_refreshed_only_from_defining_ini(source_notes):
     ini, manifest, assets, options = source_notes
     shared = ini.parent / 'BaseClassWnd/Search.ini'

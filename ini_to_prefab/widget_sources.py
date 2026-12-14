@@ -73,7 +73,8 @@ class WidgetSources:
         public = self.shared.path(source, node)
         if old_only and target != public and self.shared.legacy.get(target) != (source, node):
             return None
-        if old_only and self.publication.watch(target) and not self.shared.owns(target, source, node):
+        if (old_only and self.publication.watch(target)
+                and not self.shared.owns(target, source, node, publication=self.publication)):
             return None
         return public.relative_to(self.assets).as_posix()
 

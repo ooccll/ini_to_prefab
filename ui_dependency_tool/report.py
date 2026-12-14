@@ -156,7 +156,7 @@ def _save_report_files(report, directory):
 
 
 def _scan_conversion_scope(ini, manifest, stale_source, progress):
-    from .manifest import build_manifest
+    from .manifest import build_manifest, shared_referrers
 
     client = Path(manifest["ui_root"]).parent
     current = scan(ini, progress)[0]
@@ -173,6 +173,9 @@ def _scan_conversion_scope(ini, manifest, stale_source, progress):
     index_interfaces(current)
     main = path_key(current["selected_ini"])
     pending = [(main, None)]
+    # A change to the definition can also invalidate the referring hosts' snapshots.
+    referrers = {path_key(owner) for owner, _, _ in shared_referrers(manifest["interfaces"], main)}
+    pending.extend((owner, None) for owner in sorted(referrers))
     visited = set()
     scanned = {main}
     dependencies = []
@@ -193,6 +196,10 @@ def _scan_conversion_scope(ini, manifest, stale_source, progress):
                 dependencies.append(dependency)
                 index_interfaces(dependency)
                 scanned.add(owner)
+
+        if owner in referrers and node is None:
+            # Only the incoming edge is used, not the rest of the host's widget bundle.
+            continue
 
         # Follow both versions to refresh still relevant cached template entries and
         # to discover dependencies introduced by the current source files.

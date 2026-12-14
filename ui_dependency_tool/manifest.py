@@ -4,6 +4,22 @@ from __future__ import annotations
 import hashlib
 import re
 
+from .incremental import path_key
+
+
+def shared_referrers(interfaces, target):
+    """Select incoming edges only when exporting a BaseClassWnd definition itself."""
+    key = path_key(target)
+    if not key.startswith('ui/config/default/baseclasswnd/'):
+        return
+    for owner, entry in interfaces.items():
+        if path_key(owner) == key:
+            continue
+        incoming = {group: [row for row in entry.get(group, ()) if path_key(row['ini']) == key]
+                    for group in ('templates', 'ai_templates')}
+        if incoming['templates'] or incoming['ai_templates']:
+            yield owner, entry, incoming
+
 
 def widget_name(ini, node):
     name = re.sub(r'[^A-Za-z0-9_]', '_', node).strip('_') or 'Node'

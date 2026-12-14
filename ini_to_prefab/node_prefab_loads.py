@@ -52,7 +52,8 @@ def collect_prefab_loads(main, widget_audits, sources, manifest, client, destina
     mounts = defaultdict(set)
     for row in manifest['templates']:
         for origin in row['origins']:
-            if not origin.get('host_proven') or origin['kind'] not in ('ini_reference', 'lua_load'):
+            if (origin.get('reverse_reference') or not origin.get('host_proven')
+                    or origin['kind'] not in ('ini_reference', 'lua_load')):
                 continue
             instance = row['node'] if origin['kind'] == 'ini_reference' else origin.get('instance_name')
             path = origin.get('instance_path')
@@ -126,7 +127,8 @@ def collect_prefab_loads(main, widget_audits, sources, manifest, client, destina
     for row in manifest['templates']:
         path = row.get('asset_path') or (directory / (row['prefab_name'] + '.prefab')).as_posix()
         for origin in row['origins']:
-            record(dict(origin, target_ini=row['ini'], target_node=row['node']), path)
+            if not origin.get('reverse_reference'):
+                record(dict(origin, target_ini=row['ini'], target_node=row['node']), path)
     for origin in manifest['unresolvedLoads']:
         record(origin, None)
 
