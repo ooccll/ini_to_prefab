@@ -1,4 +1,4 @@
-"""Desktop and command-line entry points for scanning INI sprite slice settings."""
+"""Desktop and command-line entry points for bulk nine-slice settings."""
 from __future__ import annotations
 
 import argparse
@@ -9,12 +9,11 @@ import sys
 from tempfile import NamedTemporaryFile
 from threading import Thread
 
-from ini_to_prefab import slice_tool
+from ini_to_prefab import all_slices as slice_tool
 from ini_to_prefab.default_paths import DEFAULT_ATLAS_ROOT, bind_path, display_path, gui_path
 
 
-MODES = {'10': '九宫', '11': '横三宫', '12': '纵三宫', '17': '九宫毛玻璃', '18': '横三宫毛玻璃', '19': '纵三宫毛玻璃'}
-GROUPS = {'changes': '待修改帧', 'matching': '已符合帧', 'warnings': '告警'}
+GROUPS = {'changes': '待修改帧', 'matching': '无需修改帧', 'warnings': '告警'}
 PAGE_SIZE = 200
 
 
@@ -30,21 +29,10 @@ def border_mode(values):
 
 
 def summary(result):
-    text = (f"扫描 {result['iniCount']} 个 INI，找到 {result['referenceCount']} 处宫格引用。"
-            f"需修改 {len(result['changes'])} 帧，已符合 {result['unchanged']} 帧，"
+    text = (f"扫描 {result['atlasCount']} 个图集，共读取 {result['frameCount']} 帧。"
+            f"需修改 {len(result['changes'])} 帧，无需修改 {result['unchanged']} 帧，"
             f"告警 {len(result['warnings'])} 条。")
     return text + (' 检测到上次中断的写入，请先恢复。' if result.get('recoveryPending') else '')
-
-
-def source_text(source):
-    location = str(source.get('ini', ''))
-    section = source.get('section')
-    if section:
-        location += f' [{section}]'
-    mode = source.get('imageType')
-    if mode is not None:
-        location += f"  {MODES.get(str(mode), str(mode))}"
-    return location.strip()
 
 
 def row_details(row):
@@ -60,8 +48,6 @@ def row_details(row):
             values += ' → ' + borders(row['after'])
         lines.append(f"边距（左 / 右 / 上 / 下）　{values}")
     lines.extend(row.get('notes', []))
-    sources = row.get('sources') or ([row] if row.get('ini') else [])
-    lines.extend('来源　' + source_text(source) for source in sources)
     return '\n'.join(lines)
 
 
@@ -98,7 +84,7 @@ class SliceWindow:
         from tkinter.scrolledtext import ScrolledText
 
         self.root = root
-        root.title('Cocos 图片三宫与九宫设置')
+        root.title('UI 九宫批量设置工具')
         root.geometry('1050x680')
         root.minsize(760, 510)
         main = ttk.Frame(root, padding=14)
@@ -106,10 +92,10 @@ class SliceWindow:
         main.columnconfigure(1, weight=1)
         main.rowconfigure(5, weight=1)
 
-        self.ini_dir = tk.StringVar()
-        self.cocos_dir = tk.StringVar(value=display_path(DEFAULT_ATLAS_ROOT.parent))
-        self.client_root = tk.StringVar()
-        self.status = tk.StringVar(value='选择 INI 和 Cocos 资源目录后扫描。')
+        self.cocos_dir = tk.StringVar(value=display_path(DEFAULT_ATLAS_ROOT))
+        self.recursive = tk.BooleanVar(value=True)
+        self.overwrite = tk.BooleanVar(value=True)
+        self.status = tk.StringVar(value='选择资源目录后扫描预览。')
         self.events = Queue()
         self.running = False
         self.plan = self.result = None
@@ -118,16 +104,20 @@ class SliceWindow:
         self.page = 0
         self.group = tk.StringVar(value='changes')
         self.page_text = tk.StringVar()
-        for index, (label, var) in enumerate([
-            ('INI 目录', self.ini_dir), ('Cocos 资源目录', self.cocos_dir), ('旧客户端根目录（可选）', self.client_root)
-        ]):
-            ttk.Label(main, text=label).grid(row=index, column=0, sticky='w', padx=(0, 12), pady=3)
-            entry = ttk.Entry(main, textvariable=var)
-            bind_path(entry, var)
-            entry.grid(row=index, column=1, sticky='ew', pady=3)
-            select = ttk.Button(main, text='浏览…', command=lambda v=var: self.browse(v))
-            select.grid(row=index, column=2, padx=(8, 0), pady=3)
-            self.inputs.extend([entry, select])
+        ttk.Label(main, text='资源目录').grid(row=0, column=0, padx=(0, 12))
+        entry = ttk.Entry(main, textvariable=self.cocos_dir)
+        bind_path(entry, self.cocos_dir)
+        entry.grid(row=0, column=1, sticky='ew')
+        select = ttk.Button(main, text='浏览…', command=lambda: self.browse(self.cocos_dir))
+        select.grid(row=0, column=2, padx=(8, 0))
+        self.inputs.extend([entry, select])
+        options = ttk.Frame(main)
+        options.grid(row=1, column=0, columnspan=3, sticky='w', pady=8)
+        ttk.Label(options, text='九宫边距　宽、高各取 1/3（向下取整）').pack(side='left')
+        for label, var in [('递归处理子目录', self.recursive), ('覆盖已有九宫配置', self.overwrite)]:
+            check = ttk.Checkbutton(options, text=label, variable=var)
+            check.pack(side='left', padx=12)
+            self.inputs.append(check)
         actions = ttk.Frame(main)
         actions.grid(row=3, column=0, columnspan=3, sticky='ew', pady=(6, 8))
         self.scan_button = ttk.Button(actions, text='扫描预览', command=self.scan)
@@ -137,6 +127,8 @@ class SliceWindow:
             button.pack(side='left', padx=(0, 8))
         self.progress = ttk.Progressbar(actions, mode='indeterminate', length=105)
         self.progress.pack(side='right')
+        self.log = ScrolledText(main, wrap='word', height=3, state='disabled')
+        self.log.grid(row=9, column=0, columnspan=3, sticky='ew', pady=(6, 0))
 
         filters = ttk.Frame(main)
         filters.grid(row=4, column=0, columnspan=3, sticky='ew', pady=(0, 5))
@@ -163,11 +155,11 @@ class SliceWindow:
         ybar.grid(row=0, column=1, sticky='ns')
         xbar.grid(row=1, column=0, sticky='ew')
         self.tree.bind('<<TreeviewSelect>>', self.select_row)
-        ttk.Label(main, text='选中项详情与引用来源').grid(row=6, column=0, columnspan=3, sticky='w', pady=(8, 3))
+        ttk.Label(main, text='选中项详情').grid(row=6, column=0, columnspan=3, sticky='w', pady=(8, 3))
         self.detail = ScrolledText(main, wrap='word', height=7, state='disabled')
         self.detail.grid(row=7, column=0, columnspan=3, sticky='ew')
         ttk.Label(main, textvariable=self.status).grid(row=8, column=0, columnspan=3, sticky='w', pady=(7, 0))
-        for var in (self.ini_dir, self.cocos_dir, self.client_root):
+        for var in (self.cocos_dir, self.recursive, self.overwrite):
             var.trace_add('write', self.invalidate)
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.inputs[0].focus_set()
@@ -181,20 +173,20 @@ class SliceWindow:
             variable.set(display_path(chosen))
 
     def paths(self):
-        return tuple(var.get().strip() for var in (self.ini_dir, self.cocos_dir, self.client_root))
+        return self.cocos_dir.get().strip(), self.recursive.get(), self.overwrite.get()
 
     def invalidate(self, *_):
         self.plan = self.result = None
         self.applied = False
         self.page = 0
-        self.status.set('目录已更新，请扫描预览。')
+        self.status.set('设置已更新，请扫描预览。')
         self.render_page()
         self.controls()
 
     def controls(self):
         for widget in self.inputs:
             widget.configure(state='disabled' if self.running else 'normal')
-        self.scan_button.configure(state='disabled' if self.running or not all(self.paths()[:2]) else 'normal')
+        self.scan_button.configure(state='disabled' if self.running or not self.paths()[0] else 'normal')
         pending = self.result and self.result.get('recoveryPending')
         can_apply = self.plan is not None and self.result and (pending or self.result['changes']) and not self.applied
         self.apply_button.configure(text='恢复上次写入' if pending else '应用更改',
@@ -216,7 +208,7 @@ class SliceWindow:
         self.tree.delete(*self.tree.get_children())
         group = self.group.get()
         if group == 'warnings':
-            columns = [('message', '告警原因', 440), ('image', '图片', 200), ('ini', '来源 INI', 250)]
+            columns = [('message', '告警原因', 440), ('image', '资源文件', 430)]
         else:
             columns = [('image', '图片', 192), ('frame', '帧号', 50), ('name', '帧名', 184), ('mode', '宫格模式', 72)]
             old_label = '原边距' if self.applied and group == 'changes' else '当前'
@@ -266,15 +258,15 @@ class SliceWindow:
     def scan(self, recover_plan=None):
         if self.running:
             return
-        ini, cocos, client = self.paths()
-        if not ini or not cocos:
+        cocos, recursive, overwrite = self.paths()
+        if not cocos:
             return
         self.invalidate()
 
         def preview(log):
             if recover_plan is not None:
                 slice_tool.recover(recover_plan)
-            plan = slice_tool.scan(gui_path(ini), gui_path(cocos), client_root=gui_path(client) if client else None, log=log)
+            plan = slice_tool.scan(gui_path(cocos), recursive=recursive, overwrite=overwrite, log=log)
             return plan, slice_tool.report(plan)
 
         self.start('recover' if recover_plan is not None else 'scan', preview)
@@ -299,7 +291,7 @@ class SliceWindow:
         self.running = True
         self.controls()
         self.progress.start()
-        self.status.set({'scan': '正在扫描 INI 和 Cocos 资源…', 'apply': '正在应用宫格边距…',
+        self.status.set({'scan': '正在扫描图片资源…', 'apply': '正在应用宫格边距…',
                          'recover': '正在恢复上次写入并重新扫描…'}[operation])
         paths = self.paths()
 
@@ -314,6 +306,12 @@ class SliceWindow:
         Thread(target=worker).start()
         self.root.after(60, lambda: self.poll(paths))
 
+    def append_log(self, message):
+        self.log.configure(state='normal')
+        self.log.insert('end', message + '\n')
+        self.log.see('end')
+        self.log.configure(state='disabled')
+
     def poll(self, paths):
         from tkinter import messagebox
         for _ in range(200):
@@ -322,6 +320,7 @@ class SliceWindow:
             except Empty:
                 break
             if kind == 'log':
+                self.append_log(str(value))
                 self.status.set(str(value))
                 continue
             self.running = False
@@ -340,9 +339,10 @@ class SliceWindow:
                     self.status.set(('上次写入已恢复。' if kind == 'recover' else '') + summary(self.result))
                 else:
                     self.applied = True
-                    self.status.set(f"已应用 {value} 帧，原已符合 {self.result['unchanged']} 帧，"
+                    self.status.set(f"已应用 {value} 帧，无需修改 {self.result['unchanged']} 帧，"
                                     f"告警 {len(self.result['warnings'])} 条。")
                 self.render_page()
+            self.append_log(value if kind == 'error' else self.status.get())
             self.controls()
             return
         self.root.after(60, lambda: self.poll(paths))
@@ -377,29 +377,26 @@ def main(argv=None):
     if not argv:
         run_gui()
         return 0
-    parser = argparse.ArgumentParser(description='根据 INI 引用预览和设置 Cocos 图片三宫、九宫边距。')
-    parser.add_argument('--ini-dir', required=True, type=Path, help='递归扫描的 INI 目录')
+    parser = argparse.ArgumentParser(description='以帧宽高的 1/3 批量设置九宫边距。')
     parser.add_argument('--cocos-dir', required=True, type=Path, help='已有 Cocos 资源所在目录')
-    parser.add_argument('--client-root', type=Path, help='旧客户端根目录，用于解析图标 ID')
+    parser.add_argument('--no-recursive', action='store_true', help='仅扫描当前目录')
+    parser.add_argument('--keep-existing', action='store_true', help='保留已有非零边距的帧')
     parser.add_argument('--apply', action='store_true', help='将预览中的更改写入资源，默认仅预览')
-    parser.add_argument('--report', type=Path, help='将含来源与告警的 JSON 报告保存到指定路径')
+    parser.add_argument('--report', type=Path, help='将含边距与告警的 JSON 报告保存到指定路径')
     args = parser.parse_args(argv)
     try:
         if args.report:
             check_report_path(args.report)
-        plan = slice_tool.scan(args.ini_dir, args.cocos_dir, client_root=args.client_root)
+        plan = slice_tool.scan(args.cocos_dir, recursive=not args.no_recursive, overwrite=not args.keep_existing)
         result = slice_tool.report(plan)
         if args.apply and result.get('recoveryPending'):
             slice_tool.recover(plan)
             print('已恢复上次写入，重新扫描资源。')
-            plan = slice_tool.scan(args.ini_dir, args.cocos_dir, client_root=args.client_root)
+            plan = slice_tool.scan(args.cocos_dir, recursive=not args.no_recursive, overwrite=not args.keep_existing)
             result = slice_tool.report(plan)
         print(summary(result))
-        for key, title in GROUPS.items():
-            if result[key]:
-                print(title)
-                for row in result[key]:
-                    print(row_details(row))
+        for row in result['warnings']:
+            print(row_details(row))
         if args.apply:
             count = slice_tool.apply(plan)
             print(f'已应用 {count} 帧。')

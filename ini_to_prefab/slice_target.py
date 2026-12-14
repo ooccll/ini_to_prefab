@@ -1,14 +1,11 @@
 """Plan metadata-only updates to existing Creator resources referenced by INI files."""
 from __future__ import annotations
 
-import codecs
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import hashlib
-import json
 from pathlib import Path, PureWindowsPath
 import plistlib
-import re
 from xml.parsers.expat import ExpatError
 
 from .atlas import SUFFIXES, asset_file, check_texture_links, png_size
@@ -18,6 +15,7 @@ from .icon_single_image import is_icon_uitex
 from .publication import digest
 from .resource_slices import apply_frame_slices, slice_requirements
 from .single_image import IMAGE_EXTENSIONS
+from .slice_plan import SlicePlan, encode_json as _encode_json
 from .slice_scan import BUTTON_GROUPS, CHECKBOX_GROUPS
 from .slice_target_publish import apply_slices
 from .toolkit import read_json
@@ -28,21 +26,6 @@ _BORDERS = ('borderLeft', 'borderRight', 'borderTop', 'borderBottom')
 _SINGLE_FILES = ('.png', '.png.meta')
 _ATLAS_MARKERS = ('.plist', '.plist.meta', '.json', '.json.meta')
 _NAMED_ROOTS = {'uiatlas': 'atlas', 'uiatlas2': 'mixed', 'texture': 'single'}
-
-
-@dataclass
-class SlicePlan:
-    target_root: Path
-    allowed_roots: tuple[Path, ...]
-    changes: list[dict] = field(default_factory=list)
-    matching: list[dict] = field(default_factory=list)
-    warnings: list[dict] = field(default_factory=list)
-    expected: dict[Path, str | None] = field(default_factory=dict, repr=False)
-    outputs: dict[Path, bytes] = field(default_factory=dict, repr=False)
-
-    @property
-    def unchanged(self):
-        return len(self.matching)
 
 
 @dataclass(frozen=True)
@@ -217,23 +200,6 @@ def _used_frames(plan, uses, groups, direct):
         for index in frames:
             by_frame[index].append(use)
     return by_frame
-
-
-def _encode_json(value, original):
-    # Keep key order, unknown fields, existing paths, and the original file's
-    # indentation, newline style and BOM. The atlas generator also normalizes
-    # strings as paths, which would change unrelated fields in an existing file.
-    text = original.decode('utf-8-sig')
-    indentation = re.search(r'\n([ \t]*)\S', text)
-    if indentation:
-        result = json.dumps(value, ensure_ascii=False, allow_nan=False, indent=indentation[1])
-    else:
-        result = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-    if text.endswith('\n'):
-        result += '\n'
-    if '\r\n' in text:
-        result = result.replace('\n', '\r\n')
-    return result.encode('utf-8-sig' if original.startswith(codecs.BOM_UTF8) else 'utf-8')
 
 
 def _frame_change(use_list, index, name, sub, row, target):

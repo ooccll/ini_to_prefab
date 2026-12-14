@@ -9,23 +9,23 @@ from ini_to_prefab import slice_tool_ui as ui
 @pytest.fixture
 def backend(monkeypatch):
     result = {
-        'kind': 'ini-cocos-slices', 'iniCount': 2, 'referenceCount': 3, 'unchanged': 1, 'appliedFrames': 0,
+        'kind': 'ini-cocos-slices', 'atlasCount': 1, 'frameCount': 2, 'unchanged': 1, 'appliedFrames': 0,
         'changes': [{
             'image': 'ui/Image/Common/Panel.UITex', 'target': 'Common/Panel.plist.meta', 'frame': 7,
             'name': 'frame07.png', 'before': [0, 0, 0, 0], 'after': [3, 3, 0, 0],
-            'sources': [{'ini': '菜单.ini', 'section': '标题', 'imageType': 11}]
+            'notes': ['帧尺寸 10 × 2']
         }],
         'matching': [{
             'image': 'ui/Image/Common/Panel.UITex', 'target': 'Common/Panel.plist.meta', 'frame': 8,
             'name': 'frame08.png', 'before': [3, 3, 5, 5], 'after': [3, 3, 5, 5],
-            'sources': [{'ini': '菜单.ini', 'section': '九宫背景', 'imageType': 10}]
+            'notes': ['帧尺寸 10 × 15']
         }],
-        'warnings': [{'message': '找不到目标资源', 'ini': '其他.ini', 'section': '按钮'}],
+        'warnings': [{'message': '找不到目标资源', 'image': '缺失.plist.meta'}],
     }
     calls = []
 
-    def scan(ini, cocos, *, client_root=None, log=None):
-        calls.append(('scan', ini, cocos, client_root))
+    def scan(cocos, *, recursive, overwrite, log=None):
+        calls.append(('scan', cocos, recursive, overwrite))
         return result
 
     def apply(plan, *, log=None):
@@ -41,13 +41,13 @@ def backend(monkeypatch):
 
 def test_cli_previews_by_default_and_can_apply_with_report(backend, tmp_path, capsys):
     result = tmp_path / '预览.json'
-    args = ['--ini-dir', '界面', '--cocos-dir', 'assets', '--client-root', 'client', '--report', str(result)]
+    args = ['--cocos-dir', 'assets', '--no-recursive', '--keep-existing', '--report', str(result)]
     assert ui.main(args) == 0
     assert [call[0] for call in backend] == ['scan']
-    assert list(map(str, backend[0][1:])) == ['界面', 'assets', 'client']
+    assert list(map(str, backend[0][1:])) == ['assets', 'False', 'False']
     output = capsys.readouterr().out
-    assert '菜单.ini [标题]' in output
-    assert '已符合帧' in output and '菜单.ini [九宫背景]' in output
+    assert '共读取 2 帧' in output
+    assert '无需修改 1 帧' in output
     report = json.loads(result.read_text(encoding='utf-8'))
     assert report['appliedFrames'] == 0
     assert [frame['name'] for frame in report['matching']] == ['frame08.png']
@@ -60,7 +60,7 @@ def test_report_cannot_overwrite_cocos_asset(backend, tmp_path):
     asset = tmp_path / 'Panel.json'
     original = b'[{"name":"Panel","frame":0}]'
     asset.write_bytes(original)
-    assert ui.main(['--ini-dir', 'ini', '--cocos-dir', 'assets', '--apply', '--report', str(asset)]) == 1
+    assert ui.main(['--cocos-dir', 'assets', '--apply', '--report', str(asset)]) == 1
     assert asset.read_bytes() == original
     assert backend == []
 
@@ -83,7 +83,7 @@ def test_apply_recovers_before_rescanning_and_writing(backend, monkeypatch, tmp_
     monkeypatch.setattr(ui.slice_tool, 'scan', scan)
     monkeypatch.setattr(ui.slice_tool, 'recover', recover)
     output = tmp_path / 'recovered.json'
-    assert ui.main(['--ini-dir', '.', '--cocos-dir', '.', '--apply', '--report', str(output)]) == 0
+    assert ui.main(['--cocos-dir', '.', '--apply', '--report', str(output)]) == 0
     assert [call[0] for call in backend] == ['scan', 'recover', 'scan', 'apply']
     assert not json.loads(output.read_text(encoding='utf-8'))['recoveryPending']
 
@@ -97,7 +97,6 @@ def test_gui_requires_fresh_preview_after_directory_edit(backend):
     root.withdraw()
     try:
         window = ui.SliceWindow(root)
-        window.ini_dir.set('界面')
         window.cocos_dir.set('assets')
         window.scan()
         deadline = time.monotonic() + 3
@@ -109,7 +108,9 @@ def test_gui_requires_fresh_preview_after_directory_edit(backend):
         window.filters['matching'].invoke()
         root.update()
         assert 'frame08.png' in window.tree.item('0', 'values')
-        assert '菜单.ini [九宫背景]' in window.detail.get('1.0', 'end')
+        assert 'frame08.png' in window.detail.get('1.0', 'end')
+        window.overwrite.set(False)
+        assert window.apply_button.instate(['disabled'])
         window.cocos_dir.set('other-assets')
         assert window.apply_button.instate(['disabled'])
         window.apply()

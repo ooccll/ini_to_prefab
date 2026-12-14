@@ -5,7 +5,6 @@ from pathlib import Path
 import sys
 
 root = Path(SPECPATH).parent
-native = 'ini_to_prefab/runtime/tools/ini'
 data = [(str(Path(sys.base_prefix) / 'LICENSE.txt'), 'licenses/Python')]
 pyinstaller = distribution('pyinstaller')
 data.extend((str(pyinstaller.locate_file(path)), 'licenses/PyInstaller') for path in pyinstaller.files
@@ -13,7 +12,7 @@ data.extend((str(pyinstaller.locate_file(path)), 'licenses/PyInstaller') for pat
 analysis = Analysis(
     [str(root / 'ini_to_prefab/slice_tool_ui.py')],
     pathex=[str(root)],
-    binaries=[(str(root / native / 'ini_tool.exe'), native)],
+    binaries=[],
     datas=data,
     # These libraries serve other project entry points that build images and prefabs.
     excludes=['PIL', 'numpy', 'pytest', 'matplotlib', 'scipy', 'IPython', 'pypinyin', 'rectpack'],

@@ -74,7 +74,7 @@ def recover_slices(target_root, allowed_roots, *, state_root=None):
         return _recover_work(work, target_root, allowed_roots)
 
 
-def apply_slices(plan, *, state_root=None):
+def apply_slices(plan, *, state_root=None, progress=None):
     work = _workspace(plan.target_root, state_root)
     with AtlasMutex(work):
         if _recover_work(work, plan.target_root, plan.allowed_roots):
@@ -100,6 +100,7 @@ def apply_slices(plan, *, state_root=None):
                 safe_remove_task(staging, work.parent)
         try:
             publication = Publication(work, work / 'journal', list(plan.allowed_roots))
+            publication.static_progress = progress
             for target, snapshot in plan.expected.items():
                 if target.resolve() != target:
                     raise RuntimeError(f'扫描后资源路径已变化：{target}')

@@ -27,6 +27,7 @@ def filename_on_disk(path: Path) -> str:
 class Publication:
     def __init__(self, work: Path, journal_root: Path, destinations: list[Path]):
         self.work = work
+        self.static_progress = None
         self.journal_root = journal_root
         self.destinations = [p.resolve() for p in destinations]
         self.expected = {}
@@ -243,7 +244,12 @@ class Publication:
                 else:
                     self._replace(Path(entry['source']), target)
                 entry['written'] = True
-                self._record('publishing', entries)
+                # A static batch already journaled every before/after hash. Recovery
+                # checks disk hashes, so avoid rewriting the entire journal per file.
+                if self.static_progress and not self.generated:
+                    self.static_progress(len(written), len(entries))
+                else:
+                    self._record('publishing', entries)
             check_watched()
             validate()
             check_watched()
