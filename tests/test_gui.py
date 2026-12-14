@@ -177,8 +177,8 @@ from pathlib import Path
 from ini_to_prefab.gui import App
 path=Path(sys.argv[1])
 path.write_text(json.dumps({'client_root':'G:/obsolete/client'}),encoding='utf-8')
-prefab_default='M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/assets/Prefab'
-atlas_default='M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas'
+prefab_default='../CocosCreator/project_hd/assets/Prefab'
+atlas_default='../../JX3Native/ui/UIAtlas'
 app=App(settings_file=path)
 app.withdraw()
 assert app.preserve.get() is True

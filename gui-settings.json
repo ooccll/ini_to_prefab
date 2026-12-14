@@ -1,7 +1,7 @@
 {
   "ini": "G:/HD/sword3-products/client/ui/Config/Default/CharacterPanel.ini",
-  "prefab_root": "M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/assets/Prefab",
-  "atlas_output_root": "M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas",
-  "client_root": "",
-  "preserve_hierarchy": true
+  "prefab_root": "../CocosCreator/project_hd/assets/Prefab",
+  "atlas_output_root": "../../JX3Native/ui/UIAtlas",
+  "preserve_hierarchy": true,
+  "dependency_report": "ui_dependency_tool/output/conversion-manifest.json"
 }

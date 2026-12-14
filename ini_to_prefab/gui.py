@@ -14,6 +14,9 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+from ini_to_prefab.default_paths import bind_path, display_path, gui_path
+
+
 class App(tk.Tk):
     def __init__(self, settings_file=None) -> None:
         super().__init__()
@@ -51,7 +54,8 @@ class App(tk.Tk):
             ttk.Label(root, text=label, width=27).grid(row=row, column=0, sticky='w', pady=5)
             entry = ttk.Entry(root, textvariable=var)
             entry.grid(row=row, column=1, sticky='ew', pady=5)
-            entry.bind('<FocusOut>', lambda event: self._save_settings())
+            bind_path(entry, var)
+            entry.bind('<FocusOut>', lambda event: self._save_settings(), add='+')
             ttk.Button(root, text='浏览', command=lambda v=var, k=kind: self._browse(v, k)).grid(row=row, column=2, padx=5)
         root.columnconfigure(1, weight=1)
         actions_row = len(fields)
@@ -86,7 +90,7 @@ class App(tk.Tk):
         else:
             value = filedialog.askopenfilename(filetypes=[('INI', '*.ini')])
         if value:
-            var.set(value)
+            var.set(display_path(value))
             self._save_settings()
 
     def _run(self):
@@ -95,18 +99,18 @@ class App(tk.Tk):
         if not self.ini.get().strip():
             messagebox.showerror('缺少源文件', '请选择需要转换的 INI 文件。')
             return
-        ini = Path(self.ini.get().strip())
+        ini = gui_path(self.ini.get().strip())
         self._save_settings()
         if not self.output.get().strip() or not self.atlas.get().strip():
             messagebox.showerror('缺少输出目录', '请填写 Prefab 输出根目录和图集输出目录。')
             return
-        kwargs = dict(prefab_root=Path(self.output.get().strip()),
-                      atlas_output_root=Path(self.atlas.get().strip()),
+        kwargs = dict(prefab_root=gui_path(self.output.get().strip()),
+                      atlas_output_root=gui_path(self.atlas.get().strip()),
                       preserve_hierarchy=True,
                       generate_prefab_meta=self.generate_prefab_meta.get(),
                       progress=lambda message: self.events.put(('log', message)))
         if self.dependency_report.get().strip():
-            kwargs.update(dependency_report=Path(self.dependency_report.get().strip()),
+            kwargs.update(dependency_report=gui_path(self.dependency_report.get().strip()),
                           include_ai_widgets=self.include_ai_widgets.get())
         self.running = True
         started = time.perf_counter()
@@ -134,8 +138,8 @@ class App(tk.Tk):
         if not self.ini.get().strip() or not self.output.get().strip():
             messagebox.showerror('缺少路径', '请选择源 INI 并填写 Prefab 输出根目录。')
             return
-        ini = Path(self.ini.get().strip())
-        output = Path(self.output.get().strip())
+        ini = gui_path(self.ini.get().strip())
+        output = gui_path(self.output.get().strip())
         from ini_to_prefab.prefab_output import PrefabPaths, repair_paths
         from ini_to_prefab.toolkit import PROJECT_ROOT
         try:

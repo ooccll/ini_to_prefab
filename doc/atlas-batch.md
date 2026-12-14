@@ -1,8 +1,10 @@
 # 批量转换 UITex 图集和独立图片
 
+界面中的相对路径统一以 `JX3Client/Tools/IniToPrefab` 为基准。浏览选择或输入同盘路径后会显示相对路径，跨盘路径保留绝对形式。命令行显式传入的相对路径仍以当前工作目录为基准。
+
 双击 [UITexAtlasConverter.exe](../atlas_converter/UITexAtlasConverter.exe)，选择 **素材源目录**，确认窗口显示的图集、图集散图和独立图片输出位置，再点击 **开始转换**。工具递归扫描子目录，按资源逐项显示结果。Windows x64 版 EXE 可以单独复制运行。
 
-默认将图集写入 `M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas`，图集散图写入 `M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/UIAtlas`，独立图片写入 `JX3Native/ui/Texture`。HD 工程通过 `project_hd/assets/UIAtlas` 和 `project_hd/assets/Texture` 导入打包图集和独立图片。若源目录在客户端的 `ui/Image` 下，工具按 `ui/Image` 保留源层级和图素名前缀。例如只选择 `ui/Image/Login`，输出仍包含 `Login/`。其他素材以及旧工程和普通导出目录按所选源目录保留层级。
+默认将图集写入 `../../JX3Native/ui/UIAtlas`，图集散图写入 `../CocosCreator/project_hd/UIAtlas`，独立图片写入 `JX3Native/ui/Texture`。HD 工程通过 `project_hd/assets/UIAtlas` 和 `project_hd/assets/Texture` 导入打包图集和独立图片。若源目录在客户端的 `ui/Image` 下，工具按 `ui/Image` 保留源层级和图素名前缀。例如只选择 `ui/Image/Login`，输出仍包含 `Login/`。其他素材以及旧工程和普通导出目录按所选源目录保留层级。
 
 使用 `UIAtlas` 布局时，`icon` 和 `item_pic` 的单帧 UITex 按原帧矩形裁出 PNG，和 PNG META 一起写入 `Texture`。这两个目录的多帧 UITex 和其他目录的 UITex 都输出到 `UIAtlas`，散图写入 Creator 工程根目录的 `UIAtlas`。单独选择 `icon`、`item_pic`、`Active`、`Adventure`、`ChaptersTga` 或其中的子目录时，仍保留源目录层级和图素名前缀。
 

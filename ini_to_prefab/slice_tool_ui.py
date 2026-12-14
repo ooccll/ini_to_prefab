@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 from threading import Thread
 
 from ini_to_prefab import slice_tool
-from ini_to_prefab.default_paths import DEFAULT_ATLAS_ROOT
+from ini_to_prefab.default_paths import DEFAULT_ATLAS_ROOT, bind_path, display_path, gui_path
 
 
 MODES = {'10': '九宫', '11': '横三宫', '12': '纵三宫', '17': '九宫毛玻璃', '18': '横三宫毛玻璃', '19': '纵三宫毛玻璃'}
@@ -107,7 +107,7 @@ class SliceWindow:
         main.rowconfigure(5, weight=1)
 
         self.ini_dir = tk.StringVar()
-        self.cocos_dir = tk.StringVar(value=str(DEFAULT_ATLAS_ROOT.parent) if DEFAULT_ATLAS_ROOT.parent.is_dir() else '')
+        self.cocos_dir = tk.StringVar(value=display_path(DEFAULT_ATLAS_ROOT.parent))
         self.client_root = tk.StringVar()
         self.status = tk.StringVar(value='选择 INI 和 Cocos 资源目录后扫描。')
         self.events = Queue()
@@ -123,6 +123,7 @@ class SliceWindow:
         ]):
             ttk.Label(main, text=label).grid(row=index, column=0, sticky='w', padx=(0, 12), pady=3)
             entry = ttk.Entry(main, textvariable=var)
+            bind_path(entry, var)
             entry.grid(row=index, column=1, sticky='ew', pady=3)
             select = ttk.Button(main, text='浏览…', command=lambda v=var: self.browse(v))
             select.grid(row=index, column=2, padx=(8, 0), pady=3)
@@ -175,9 +176,9 @@ class SliceWindow:
 
     def browse(self, variable):
         from tkinter import filedialog
-        chosen = filedialog.askdirectory(parent=self.root, mustexist=True, initialdir=variable.get() or None)
+        chosen = filedialog.askdirectory(parent=self.root, mustexist=True, initialdir=str(gui_path(variable.get())))
         if chosen:
-            variable.set(chosen)
+            variable.set(display_path(chosen))
 
     def paths(self):
         return tuple(var.get().strip() for var in (self.ini_dir, self.cocos_dir, self.client_root))
@@ -273,7 +274,7 @@ class SliceWindow:
         def preview(log):
             if recover_plan is not None:
                 slice_tool.recover(recover_plan)
-            plan = slice_tool.scan(Path(ini), Path(cocos), client_root=Path(client) if client else None, log=log)
+            plan = slice_tool.scan(gui_path(ini), gui_path(cocos), client_root=gui_path(client) if client else None, log=log)
             return plan, slice_tool.report(plan)
 
         self.start('recover' if recover_plan is not None else 'scan', preview)

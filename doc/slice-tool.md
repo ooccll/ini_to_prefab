@@ -1,5 +1,7 @@
 # 根据 INI 批量设置 Cocos 图片的三宫和九宫
 
+界面中的相对路径统一以 `JX3Client/Tools/IniToPrefab` 为基准。浏览选择或输入同盘路径后会显示相对路径，跨盘路径保留绝对形式。命令行显式传入的相对路径仍以当前工作目录为基准。
+
 双击 [UISliceTool.exe](../slice_tool/UISliceTool.exe)。Windows x64 单文件版可以复制到其他电脑运行。
 
 1. **INI 目录**选要一起分析的界面目录，扫描包含其子目录。需要按图标 ID 找图片时，工具会尝试从 INI 所在的客户端读取 `ui/Scheme/Case/icon.txt`。对已复制到其他位置的 INI，可以指定**旧客户端根目录**。

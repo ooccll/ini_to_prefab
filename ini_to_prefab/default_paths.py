@@ -1,12 +1,50 @@
 """Default output locations for the HD Creator project."""
+import os
+import sys
 from pathlib import Path
 
 
-DEFAULT_ASSETS_ROOT = Path('M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/assets')
+def tool_root():
+    if getattr(sys, 'frozen', False):
+        folder = Path(sys.executable).resolve().parent
+        return folder.parent if folder.name.lower() in {'slice_tool', 'atlas_converter'} else folder
+    return Path(__file__).resolve().parents[1]
+
+
+TOOL_ROOT = tool_root()
+CLIENT_ROOT = TOOL_ROOT.parent.parent
+
+
+def gui_path(value):
+    """Resolve GUI fields independently of the shortcut's working directory."""
+    return Path(os.path.abspath(TOOL_ROOT / Path(value).expanduser()))
+
+
+def display_path(value):
+    value = str(value).strip()
+    if not value:
+        return ''
+    try:
+        return Path(os.path.relpath(gui_path(value), TOOL_ROOT)).as_posix()
+    except (ValueError, OSError, RuntimeError):
+        # Windows cannot express paths across drives or network shares.
+        return value
+
+
+def bind_path(entry, variable):
+    def normalize(event):
+        value = display_path(variable.get())
+        if value != variable.get():
+            variable.set(value)
+    entry.bind('<FocusOut>', normalize)
+
+
+
+DEFAULT_ASSETS_ROOT = CLIENT_ROOT / 'Tools/CocosCreator/project_hd/assets'
 DEFAULT_ATLAS_ASSET_SUBDIR = Path('UIAtlas')
 LEGACY_ATLAS_ASSET_SUBDIR = Path('UIAtlas2/dx')
 DEFAULT_PREFAB_ROOT = DEFAULT_ASSETS_ROOT / 'Prefab'
-DEFAULT_ATLAS_ROOT = Path('M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas')
+DEFAULT_ATLAS_ROOT = CLIENT_ROOT / 'JX3Native/ui/UIAtlas'
 DEFAULT_TEXTURE_ROOT = DEFAULT_ATLAS_ROOT.with_name('Texture')
 DEFAULT_FONT_ROOT = DEFAULT_ASSETS_ROOT / 'Fonts'
 

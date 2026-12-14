@@ -1,5 +1,7 @@
 # 端游 INI 到 Cocos Prefab
 
+界面中的相对路径统一以 `JX3Client/Tools/IniToPrefab` 为基准。浏览选择或输入同盘路径后会显示相对路径，跨盘路径保留绝对形式。命令行显式传入的相对路径仍以当前工作目录为基准。
+
 文档索引：[HD 工程属性映射](hd-native-mapping.md) · [正式图集与单图转换](official-resource-conversion.md) · [历史图集同步说明](atlas-sync.md) · [UIEditor 属性映射](uieditor-prop-map.md) · [文档与源码入口](source-reference.md)
 
 DX 的 Button Target Drag 窗口热区、Follow Global UI Alpha 图片通用透明度、按钮提示和富文本词条等映射见 [DX 新增 UI 功能接入 INI 转 Prefab](dx-feature-integration.md)。通过动态模板检测清单生成 Node Load Prefab (EditorOnly) 标注的用法见[节点依赖采集工具](ui-dependency-tool.md#与-ini-转-prefab-配合)。
@@ -26,10 +28,10 @@ LuaBind 变量按原绑定的节点匹配。运行时不依赖的隐藏字段 `c
 
 默认目录
 
-- Prefab 输出到 `M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/assets/Prefab`。
-- 图集输出到 `M:/jx3ue/JX3Client/JX3Native/ui/UIAtlas`。`project_hd/assets/UIAtlas` 的目录链接指向这里。
-- 独立图片输出到 `M:/jx3ue/JX3Client/JX3Native/ui/Texture`。`project_hd/assets/Texture` 的目录链接指向这里。
-- 字体从 Prefab 所属工程的 `assets/Fonts` 读取。默认工程使用 `M:/jx3ue/JX3Client/Tools/CocosCreator/project_hd/assets/Fonts`。
+- Prefab 输出到 `../CocosCreator/project_hd/assets/Prefab`。
+- 图集输出到 `../../JX3Native/ui/UIAtlas`。`project_hd/assets/UIAtlas` 的目录链接指向这里。
+- 独立图片输出到 `../../JX3Native/ui/Texture`。`project_hd/assets/Texture` 的目录链接指向这里。
+- 字体从 Prefab 所属工程的 `assets/Fonts` 读取。默认工程使用 `../CocosCreator/project_hd/assets/Fonts`。
 
 转换按文件内容匹配 `assets/Fonts` 根目录中拥有有效字体 `.meta` 的 TTF/OTF，并引用其现有 UUID。多个匹配按路径排序选取。遇到源字体文件缺失、字体方案没有有效路径或目标没有内容匹配时，使用根目录的 `assets/Fonts/fzht_GBK.TTF`。源字体本身为 `fzht_GBK.TTF` 时也使用这个资源。需要使用方正黑体时，如果字体文件或 `.meta` 缺失，或 `.meta` 的 UUID、importer 无效，转换会报错。
 

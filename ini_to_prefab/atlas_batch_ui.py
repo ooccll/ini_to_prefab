@@ -8,7 +8,7 @@ from queue import Empty, Queue
 import sys
 from threading import Thread
 
-from ini_to_prefab.default_paths import DEFAULT_ATLAS_ROOT
+from ini_to_prefab.default_paths import DEFAULT_ATLAS_ROOT, bind_path, display_path, gui_path
 
 
 def summary(result) -> str:
@@ -28,7 +28,7 @@ def run_gui() -> None:
             self.geometry('760x540')
             self.minsize(580, 380)
             self.source = tk.StringVar()
-            self.destination = tk.StringVar(value=DEFAULT_ATLAS_ROOT.as_posix())
+            self.destination = tk.StringVar(value=display_path(DEFAULT_ATLAS_ROOT))
             self.slices = tk.StringVar()
             self.texture = tk.StringVar()
             self.status = tk.StringVar(value='选择素材源目录，工具会递归查找 UITex 和独立图片。')
@@ -53,6 +53,7 @@ def run_gui() -> None:
             for row, (label, variable) in enumerate(fields):
                 ttk.Label(main, text=label).grid(row=row, column=0, sticky='w', padx=(0, 10), pady=4)
                 entry = ttk.Entry(main, textvariable=variable)
+                bind_path(entry, variable)
                 entry.grid(row=row, column=1, sticky='ew', pady=4)
                 browse = ttk.Button(main, text='浏览…', command=lambda v=variable: self.browse(v))
                 browse.grid(row=row, column=2, padx=(8, 0), pady=4)
@@ -89,8 +90,8 @@ def run_gui() -> None:
         def update_output_destinations(self, *_):
             value = self.destination.get().strip()
             try:
-                texture = texture_destination_for(Path(value)).as_posix() if value else ''
-                slices = slice_destination_for(Path(value)).as_posix() if value else ''
+                texture = display_path(texture_destination_for(gui_path(value))) if value else ''
+                slices = display_path(slice_destination_for(gui_path(value))) if value else ''
             except (OSError, RuntimeError, ValueError):
                 texture = slices = ''
             self.texture.set(texture)
@@ -99,9 +100,9 @@ def run_gui() -> None:
                 button.configure(state='disabled')
 
         def browse(self, variable):
-            value = filedialog.askdirectory(parent=self, mustexist=variable is self.source)
+            value = filedialog.askdirectory(parent=self, initialdir=str(gui_path(variable.get())), mustexist=variable is self.source)
             if value:
-                variable.set(value)
+                variable.set(display_path(value))
 
         def write_log(self, message, *, clear=False):
             self.log.configure(state='normal')
@@ -122,14 +123,12 @@ def run_gui() -> None:
                 widget.configure(state='disabled')
             self.status.set('正在转换…')
             self.write_log(f'源目录 {source}\n图集输出 {destination}\n图集散图 {self.slices.get()}\n'
-                           f'独立图片输出 {self.texture.get()}\n隔离资源输出 {self.resource.get()}'
-                           '\n隔离目录：icon、Active、Adventure、ChaptersTga、item_pic'
-                           '\nicon/item_pic UITex：1 帧转单图，多帧转图集。', clear=True)
+                           f'独立图片输出 {self.texture.get()}', clear=True)
             self.progress.start()
 
             def worker():
                 try:
-                    result = convert_directory(Path(source), Path(destination),
+                    result = convert_directory(gui_path(source), gui_path(destination),
                                                progress=lambda message: self.events.put(('log', message)))
                 except Exception as exc:
                     self.events.put(('error', str(exc)))
@@ -157,7 +156,7 @@ def run_gui() -> None:
                     self.status.set(message)
                     for button, variable in self.output_buttons:
                         path = variable.get().strip()
-                        if path and Path(path).expanduser().is_dir():
+                        if path and gui_path(path).is_dir():
                             button.configure(state='normal')
                 self.running = False
                 self.progress.stop()
@@ -168,7 +167,7 @@ def run_gui() -> None:
 
         def open_output(self, path):
             try:
-                os.startfile(str(Path(path.strip()).expanduser().absolute()))
+                os.startfile(str(gui_path(path.strip())))
             except (OSError, RuntimeError, ValueError) as exc:
                 messagebox.showerror('无法打开输出目录', str(exc), parent=self)
 
@@ -185,7 +184,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description='递归转换 UITex 图集和独立图片，生成 Cocos Creator 资源。')
     parser.add_argument('source', type=Path, nargs='?', metavar='素材源目录')
     parser.add_argument('destination', type=Path, nargs='?', metavar='图集输出目录',
-                        default=DEFAULT_ATLAS_ROOT, help=f'默认 {DEFAULT_ATLAS_ROOT.as_posix()}')
+                        default=DEFAULT_ATLAS_ROOT, help=f'默认 {display_path(DEFAULT_ATLAS_ROOT)}（相对 IniToPrefab 目录）')
     args = parser.parse_args(argv)
     if args.source is None:
         run_gui()
