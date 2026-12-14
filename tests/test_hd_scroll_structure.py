@@ -137,7 +137,7 @@ def test_nested_menu_handle_binds_hidden_thumb_and_retains_content_geometry(hidd
     assert not any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
 
 
-def test_existing_typed_scroll_lua_variable_follows_component_only():
+def test_hidden_lua_type_does_not_redirect_a_binding_to_the_scroll_view():
     old_b, old, _ = build(inset_handle())
     root = old[0]['data']['__id__']
     values = []
@@ -150,11 +150,15 @@ def test_existing_typed_scroll_lua_variable_follows_component_only():
     _, new, _ = build_hd(inset_handle(), layout_arrangement=True)
     graph = symbolic_plan(new, 'normalized')
     merged, _ = _remap_bindings(old, graph)
-    merged.apply(graph, [])
+    warnings = []
+    merged.apply(graph, warnings)
+    assert not warnings
     value_keys = {value['key'] for value in merged.values}
     assert all(ref['$ref'] in value_keys for ref in merged.components[0]['attrs']['variables'])
-    nodes = {obj['attrs']['name']: obj['attrs']['_node']['$ref'] for obj in merged.values}
-    assert nodes == {'host': 'n/source/Scroll', 'scroll': 'n/internal/Scroll/handle-scroll-view'}
+    assert any(c['node'] == 'n/internal/Scroll/handle-scroll-view' and c['type'] == 'cc.ScrollView'
+               for c in graph['components'])
+    nodes = {obj['attrs']['name']: (obj['attrs']['type'], obj['attrs']['_node']['$ref']) for obj in merged.values}
+    assert nodes == {'host': (0, 'n/source/Scroll'), 'scroll': (8, 'n/source/Scroll')}
 
 
 @pytest.mark.parametrize('vertical', [True, False])

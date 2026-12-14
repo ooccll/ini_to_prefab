@@ -377,8 +377,7 @@ def test_existing_widget_is_overwritten_with_its_bindings(interface, tmp_path, m
     assert result.ok, result.report.get('error')
     row = next(w for w in result.report['widgets'] if w['sourceNode'] == 'Handle_Cell')
     assert Path(row['prefab']) == widget and row['luaBindMerge']['components'] == 1
-    warning, = [w for w in row['warnings'] if w['code'] == 'lua_bind_type_mismatch']
-    assert (warning['variable'], warning['declaredType']) == ('Container', 'cc.Sprite')
+    assert not any(w['code'] == 'lua_bind_type_mismatch' for w in row['warnings'])
     assert [source, 'Handle_Cell', widget.stem] in read_json(state)['names']
     assert meta.read_bytes() == original_meta
     expected_names = {'Screen', 'WidgetHandle_Cell', 'WidgetHandle_Cross'}

@@ -1,5 +1,4 @@
 """Carry authored Creator LuaBind settings into a newly generated symbolic graph."""
-from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
@@ -9,9 +8,6 @@ from .toolkit import call_json
 
 
 LUA_VALUE_TYPES = {'cc.LuaVariable', 'cc.LuaConstVariable', 'cc.LuaVariableTable'}
-VARIABLE_TYPES = ('cc.Node', 'cc.Sprite', 'cc.Label', 'cc.Button', 'cc.Toggle', 'cc.EditBox',
-                  'cc.Slider', 'cc.PageView', 'cc.ScrollView', 'cc.ProgressBar', 'cc.Widget',
-                  'cc.VideoPlayer', 'cc.WebView', 'cc.Layout', 'cc.RichText')
 
 
 @dataclass
@@ -19,25 +15,13 @@ class LuaBindings:
     components: list[dict] = field(default_factory=list)
     values: list[dict] = field(default_factory=list)
     protected: set[str] = field(default_factory=set)
-    typed_nodes: list[tuple[str, str, str]] = field(default_factory=list)
+    referenced_nodes: set[str] = field(default_factory=set)
     assets: dict[str, str] = field(default_factory=dict)
 
     def apply(self, graph, warnings):
-        # The Creator inspector binds a node and hides LuaVariable.type. Retain
-        # that metadata even when it no longer describes the node's components.
-        names = {n['key']: n['name'] for n in graph['nodes']}
-        types = defaultdict(set)
-        for component in graph['components']:
-            types[component['node']].add(component['type'])
-        for key, declared, label in self.typed_nodes:
-            if key not in names:
-                raise ValueError(f'LuaBind 变量 {label} 引用的节点 {key} 缺失')
-            if declared not in types[key]:
-                warnings.append({
-                    'code': 'lua_bind_type_mismatch', 'variable': label, 'node': names[key], 'nodeKey': key,
-                    'declaredType': declared, 'actualComponents': sorted(types[key]),
-                    'reason': 'LuaBind 隐藏的 type 与节点组件不匹配，已保留原类型和节点绑定。',
-                })
+        missing = self.referenced_nodes.difference(n['key'] for n in graph['nodes'])
+        if missing:
+            raise ValueError(f'LuaBind 引用的节点缺失：{", ".join(sorted(missing))}')
         graph['components'].extend(self.components)
         if self.values:
             graph['objects'] = self.values
@@ -73,7 +57,6 @@ def _remap_bindings(old, graph):
     result = LuaBindings()
     old_nodes, match = match_prefab_nodes(old, graph, allow_name_fallback=True)
     values, uuids = {}, set()
-    component_types = {(c['node'], c['type']) for c in graph['components']}
 
     def node_key(index):
         if index not in old_nodes:
@@ -85,6 +68,7 @@ def _remap_bindings(old, graph):
             raise ValueError(f'LuaBind 无法唯一匹配旧节点：{path}')
         # Both source nodes and generated child nodes carry their owning INI section.
         result.protected.add(unquote(key.split('/')[2]))
+        result.referenced_nodes.add(key)
         return key
 
     def value_key(index, obj):
@@ -94,24 +78,10 @@ def _remap_bindings(old, graph):
         record = {'key': key, 'type': obj['__type__']}
         result.values.append(record)
         try:
+            # LuaVariable.type is opaque metadata. Only the node reference determines the binding.
             record['attrs'] = {k: remap(v) for k, v in obj.items() if k != '__type__'}
         except ValueError as exc:
             raise ValueError(f'{obj.get("name") or obj.get("tableName") or key}：{exc}') from exc
-        if obj['__type__'] == 'cc.LuaVariable' and obj.get('_node'):
-            kind = obj.get('type', 0)
-            if type(kind) is int and 0 < kind < len(VARIABLE_TYPES):
-                typed_key = record['attrs']['_node']['$ref']
-                required = VARIABLE_TYPES[kind]
-                # Handle viewport normalization keeps the source node as a fixed
-                # host and moves its ScrollView into this identified child.
-                # Only typed ScrollView references follow that component; Node
-                # references and LuaBind ownership still point at the source host.
-                if required == 'cc.ScrollView' and typed_key.startswith('n/source/') and (typed_key, required) not in component_types:
-                    target = 'n/internal/' + typed_key.removeprefix('n/source/') + '/handle-scroll-view'
-                    if (target, required) in component_types:
-                        record['attrs']['_node'] = {'$ref': target}
-                        typed_key = target
-                result.typed_nodes.append((typed_key, required, obj['name']))
         return key
 
     def remap(value):

@@ -147,7 +147,7 @@ def test_stable_file_id_wins_and_a_duplicate_name_alone_cannot_rebind(tmp_path, 
     assert sha256(prefab) == before
 
 
-def test_hidden_type_mismatches_warn_and_preserve_variables_and_table(tmp_path, monkeypatch):
+def test_hidden_type_is_preserved_silently_in_variables_and_table(tmp_path, monkeypatch):
     ini, prefab, options = conversion(tmp_path, monkeypatch)
     old = authored_prefab(prefab)
     for key, kind in [('actionVar', '2'), ('handleVar', '1')]:
@@ -155,11 +155,8 @@ def test_hidden_type_mismatches_warn_and_preserve_variables_and_table(tmp_path, 
     messages = []
     result = pipeline.automatic_convert(ini, progress=messages.append, **options)
     assert result.ok, result.report.get('error')
-    warnings = [w for w in result.report['warnings'] if w['code'] == 'lua_bind_type_mismatch']
-    assert [(w['variable'], w['node'], w['declaredType']) for w in warnings] == [
-        ('Confirm', 'Action', 'cc.Label'), ('Panel', 'BoundHandle', 'cc.Sprite')]
-    assert 'cc.Button' in warnings[0]['actualComponents']
-    assert sum('LuaBind' in line and 'cc.Label' in line and 'Confirm' in line for line in messages) == 1
+    assert not any(w['code'] == 'lua_bind_type_mismatch' for w in result.report['warnings'])
+    assert not any('LuaBind' in line and ('Confirm' in line or 'BoundHandle' in line) for line in messages)
 
     objects = call_json('prefab_tool', 'info', prefab, '--id', 'all')['objects']
     bind, = [o for o in objects if o.get('scriptPath') == 'Lua/UI/Test.lua']

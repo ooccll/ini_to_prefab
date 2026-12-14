@@ -105,7 +105,7 @@ DX r6191 的五态字体字段写在 `cc.Toggle`，仅支持旧字段的 DX 写�
 
 ## 交互滚动条
 
-嵌套或带位置偏移的 `ScrollHandle` 使用独立生成的 `ScrollView` 子节点。原 `WndScroll` 保留为固定宿主，背景仍按原层级导出；绑定的 Handle 和轨道移入新视图。Handle 的初始子项世界坐标保持不变，固定 Layout 的四边留白保留原内容区的可用宽高。已有 LuaBind 中类型为 ScrollView 的变量跟随组件迁移，普通 Node 变量仍引用原宿主。整个过程只使用已有 Node、ScrollView、Scrollbar、Layout、Widget、Mask 等组件。
+嵌套或带位置偏移的 `ScrollHandle` 使用独立生成的 `ScrollView` 子节点。原 `WndScroll` 保留为固定宿主，背景仍按原层级导出；绑定的 Handle 和轨道移入新视图。Handle 的初始子项世界坐标保持不变，固定 Layout 的四边留白保留原内容区的可用宽高。原先绑定到宿主的 LuaBind 变量仍引用宿主，隐藏字段 `type` 不影响节点匹配。整个过程只使用已有 Node、ScrollView、Scrollbar、Layout、Widget、Mask 等组件。
 
 报告 `visualBindings.<轨道>.nativeScrollbar.handleViewport` 记录新视图路径、源/目标路径、原内容尺寸和四边留白。业务脚本应按这些路径访问内容，并在动态插入条目后更新内容高度。HD 原生端按外视口矩形裁剪，旧 Handle 的独立裁剪边距及渐隐无法等价映射，仍记录限制。方向按钮的绑定与初始状态分别处理：`ButtonDisable`、`Disable`、`LockShowAndHide`、`Alpha` 不阻止显式方向绑定，同级按钮仍按目标导出规则移入轨道，并保留禁用、显隐与贴图透明度。工具分别绑定横、竖轴。嵌套 Handle 无法重组时沿用源层级，报告记录目标引擎对内容位置和裁剪的限制。
 

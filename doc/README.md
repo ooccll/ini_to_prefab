@@ -18,7 +18,7 @@ DX 的 Button Target Drag 窗口热区、Follow Global UI Alpha 图片通用透�
 
 一键转换在目标路径已存在同名主预制或私有 Widget 时，会原位更新，并将旧文件各节点的 `cc.LuaBind` 合并到新预制。首次在本机转换也适用。例如，重新生成角色条目会直接更新 `LoginRoleList/WidgetWnd_Role.prefab`，沿用它的 META 和 UUID。脚本路径、进入回调开关、变量、常量、变量表、动画节点和淡入淡出片段都会保留。根节点直接对应，其他节点依次按稳定 fileId、相对根的唯一路径、两边都唯一的节点名匹配。被绑定的节点会在自动精简时保留。若绑定节点缺失、匹配有歧义、对象引用无效或绑定资源缺失，本次发布停止，旧文件保留。结果报告的 `luaBindMerge` 记录合并数量和脚本路径，各 Widget 在自己的报告条目中记录。
 
-Creator 的 LuaBind 面板隐藏了 `cc.LuaVariable.type`。当该字段声明的组件与节点实际组件不匹配时，工具保留原类型和节点绑定，不补加组件，记录告警后继续转换。界面日志会列出预制、变量、声明类型和节点。在 `result.json` 中搜索 `lua_bind_type_mismatch` 可查看节点的实际组件，动态模板的告警位于对应 Widget 的 `warnings` 中。
+LuaBind 变量按原绑定的节点匹配。运行时不依赖的隐藏字段 `cc.LuaVariable.type` 仅原样保留，工具不依据它检查组件、改绑节点或发出告警。
 
 如果 INI 引用的图片文件不存在，或帧号超出源图集的范围，工具会将对应的图片引用留空，继续转换。界面日志逐项列出节点名、图片路径、相关帧号和缺失原因。转换后可在 `result.json` 中搜索 `missing_image_reference` 查看明细。
 
