@@ -534,8 +534,8 @@ class PrefabBuilder:
             parent = cfg.get("._Parent")
             if parent in sections:
                 self.children[parent].append(name)
-        from .hd_layout_arrangement import centered_arrangements
-        self.layout_arrangements = centered_arrangements(self)
+        from .hd_layout_arrangement import handle_arrangements
+        self.layout_arrangements = handle_arrangements(self)
         from .flex_layout import flex_row_grids
         self.flex_row_grids = flex_row_grids(self)
         self.objects.append({"__type__": "cc.Prefab", "_name": "", "_objFlags": 0, "_native": "",
@@ -1609,34 +1609,8 @@ class PrefabBuilder:
                                 start_axis=0, vertical_direction=0 if _int(cfg.get("RowReverse")) else 1,
                                 spacing_y=_num(cfg.get("RowSpacing")))
 
-        if typ != "WndContainer" or name in self.layout_arrangements:
-            return None
-        container_type = _int(cfg.get("ContainerType"))
-        if container_type == 0:
-            return None
-        direct_children = self.children.get(name, [])
-        ineligible = [child for child in direct_children
-                      if not self.sections.get(child, {}).get("._WndType", "").startswith("Wnd")]
-        if ineligible:
-            self.report["warnings"].append({"code": "layout_component_children_unrepresentable", "node": name,
-                                             "type": typ, "children": ineligible,
-                                             "reason": "Cocos Layout would also move non-Wnd decoration children"})
-            return None
-        directions = {1: (0, 1), 2: (0, 0), 3: (1, 1), 4: (1, 0)}
-        horizontal_direction, vertical_direction = directions.get(container_type, (0, 1))
-        unsupported = []
-        if container_type not in directions:
-            unsupported.append("ContainerType")
-        if _int(cfg.get("HAlign")):
-            unsupported.append("HAlign")
-        if _int(cfg.get("VAlign")):
-            unsupported.append("VAlign")
-        self._layout_warning(name, typ, unsupported,
-                             "WndContainer alignment and unknown directions are approximated by Grid Layout")
-        return self._layout(name, node_id, cfg, layout_type=3, resize=0,
-                            start_axis=1 if _int(cfg.get("Column")) else 0,
-                            vertical_direction=vertical_direction,
-                            horizontal_direction=horizontal_direction)
+        # WndContainer needs the final window sizes, masks and scroll bindings.
+        return None
 
     def _content_widget(self, node_id: int, *, stretch_width: bool = True) -> int:
         node = self.objects[node_id]
@@ -1686,12 +1660,14 @@ class PrefabBuilder:
         if parent_name:
             parent_cfg = self.sections.get(parent_name, {})
             parent_type = parent_cfg.get("._WndType", "")
-            owns_placement = parent_name in self.flex_row_grids or self.layout_arrangements.get(parent_name)
+            window_flow = (parent_type == "WndContainer" and _int(parent_cfg.get("ContainerType")) != 0
+                           and cfg.get("._WndType", "").startswith("Wnd"))
+            owns_placement = window_flow or parent_name in self.flex_row_grids or self.layout_arrangements.get(parent_name)
             if owns_placement and not any(
                     cfg.get(key) for key in ('AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs')):
                 return None  # Grid owns placement; there is no source anchor to report.
             flow_parent = ((parent_type == "Handle" and _int(parent_cfg.get("HandleType")) != 0) or
-                           (parent_type == "WndContainer" and _int(parent_cfg.get("ContainerType")) != 0) or
+                           window_flow or
                            parent_type in {"WndList", "WndTreeList", "WndFlexContainer", "FlexHandle"})
             scroll_content = parent_type == "WndScroll" and name in {
                 parent_cfg.get("ScrollHandle"), parent_cfg.get("ScrollContainer")}
@@ -1832,6 +1808,8 @@ class PrefabBuilder:
                     content["_components"].append({"__id__": component_id})
                 else:
                     self.objects[existing] = self.objects.pop()
+                if existing is not None or (layout_cfg.get("._WndType") == "WndContainer"
+                                            and _int(layout_cfg.get("ContainerType"))):
                     self.report["warnings"].append({"code": "layout_explicit_override", "node": content_name,
                         "scroll": name, "layout": layout, "reason": "Explicit scroll layout replaces source Layout"})
 
@@ -1860,6 +1838,8 @@ class PrefabBuilder:
                     continue
                 node["_components"].append({"__id__":self._mask(name,node_id,{})})
         self._apply_page_defaults()
+        from .wnd_container import bind_window_layouts
+        bind_window_layouts(self)
         from .transforms import apply_pivots, apply_sfx_scales
         apply_pivots(self)
         from .flex_layout import pin_auto_length_origins

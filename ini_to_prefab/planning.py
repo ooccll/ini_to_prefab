@@ -84,6 +84,9 @@ def simplify(objects: list[dict], audit: dict, decisions: dict) -> tuple[list[di
         parent_id = node['_parent']['__id__']; parent = objects[parent_id]
         if any(objects[r['__id__']].get('__type__') == 'cc.Layout' for r in parent['_components']):
             raise ValueError(f'{name}: parent Layout requires the original child boundary')
+        if any(objects[r['__id__']].get('_migrationOrigin', {}).get('role') == 'wnd-container-layout'
+               for r in parent['_children']):
+            raise ValueError(f'{name}: 保留 WndContainer 排版层外的独立 Handle')
         # A pure Handle may translate its children; folding preserves their world transforms.
         trs = node['_trs']['array']
         if trs[3:] != [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0] or node.get('_skewX', 0) or node.get('_skewY', 0):

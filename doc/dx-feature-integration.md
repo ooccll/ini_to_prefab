@@ -109,7 +109,7 @@ DX r6800 为已有的 `cc.Layout` 加入横向、纵向 `CENTER` 和两轴 `SPAC
 
 | 源布局 | 写入 Prefab |
 |---|---|
-| `WndContainer` 的整块居中 | 行优先时可映射纵向整块居中，列优先时可映射横向整块居中。保留原顺序，并核对所有参与窗口的坐标。 |
+| [WndContainer](#WndContainer) 的整组居中 | 单行或单列使用 DX 的主轴居中，多行或多列按整组尺寸计算主轴留白。跨轴可直接使用 DX 居中。 |
 | 固定尺寸、正向排列的 `FlexHandle` 或 `WndFlexContainer` | `JustifyContent=0` 从起点排列，`1` 设置主轴方向为 CENTER，`4` 设置主轴间距模式为 SPACE_AROUND。横排对应 X，竖排对应 Y，基础间距为零。四边 `FlexPadding` 写入父 Layout。 |
 
 `FlexDirection=2` 表示横排，`0` 表示竖排。`Wrap=0` 生成 Horizontal 或 Vertical，直属子项使用已有的 Widget 固定交叉轴的上边或左边，偏移取对应的父内边距。`Wrap=1` 或省略时按主轴设置 Grid 的 Start Axis，即使初始内容只占一行。以上映射要求 `AlignItems` 和 `AlignContent` 均为起点对齐。
@@ -123,6 +123,18 @@ Grid 和线性布局按目标组件能力处理对齐、均分和逐项伸缩。
 转换报告按目标工程配置和捆绑预览器的已验证能力核对 DX 居中、均分和单元格边距。暂存包使用目标工程的 HD 配置进行预览。`layoutRefresh.dxLayouts` 记录刷新后的容器尺寸，以及可见直属子项相对容器左上角的位置和尺寸。相邻子项在水平方向有交集时，`gapFromPreviousBottom` 为后一项顶边减前一项底边。默认预览配置或缺少对应能力的版本仍在 `skipped` 列出原因。游戏内的动态显隐及换行需要单独实机验证。
 
 CLI 保存的转换计划包含工具哈希，升级预览器后需要重新生成计划。GUI 一键转换会自动生成新计划。
+
+#### WndContainer
+
+`ContainerType=1/2/3/4` 都生成 `cc.Layout`，依次从左上、左下、右上、右下起排。`Column=1` 先排列，其余默认先排行。类型为 0 或缺省时保留手工定位。普通窗口容器使用 Grid 和 `ResizeMode=NONE`，不套用 Handle 的 `AutoSize` 规则。显式指定的滚动方向仍优先。
+
+旧端只排列可见的直属窗口。DX 的 Grid 和 Wrap 都会排列所有激活的直属子节点。`LayoutExt.fadeInIngoreList` 只影响淡入，`ignoreLayoutBottom` 仅处理竖排末项，`LayoutCellMargin` 只设置边距。遇到直属 Handle 等非窗口节点时，保留原容器和装饰子树，将窗口按原顺序移入与原容器等大的 `Layout` 子节点。重名时追加下划线。即使暂时没有窗口，也会保留可插入窗口的排版层。纯窗口容器直接挂 Grid。普通节点还需同时导出 Mask 时，单独分层保留裁剪。
+
+转换报告的 `visualBindings[容器名].windowLayout` 记录排版层、装饰节点和窗口的新相对路径。原窗口保留源身份。业务脚本中的路径查找、父节点判断和动态增删需要按新层级处理。DX 导出 ScrollView 时会展开 content，原 content 仍是 Creator 的滚动引用，游戏中按展开后的子节点查找。
+
+在 `LoginCustomRole.ini` 中，`WndContainer_RouteSelect` 保留 `Handle_RouteSelect`，两项心法进入 `Layout`。310 像素宽的容器显示两个 112 像素的选项时，左边距为 43。隐藏第二项后，DX 水平居中将左边距调整为 99。
+
+`WndContainer_School` 保留 `Handle_Hot`、裁剪和滚动引用。260 像素宽的区域每行可放两个 87 像素的窗口。两边各留 43 像素并按行左对齐，纵向使用 DX 整组居中。这样末行只剩一项时仍与第一列对齐。DX 的主轴居中会逐行计算，Wrap 也如此。如果整个列表缩到只剩一项、容器改宽或单元格尺寸变化，固定留白可能需要调整。此类差异记录为 `wnd_container_layout_partial`，保留 Layout。详见[窗口容器转换](../ini_to_prefab/wnd_container.py)。
 
 ### 3.10 Flex 子项的四边外边距
 

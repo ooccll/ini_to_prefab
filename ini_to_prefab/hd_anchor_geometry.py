@@ -311,7 +311,8 @@ def cross_widget_spec(name, sections, layout, *, size_anchor=None, design_sizes=
             raise ValueError('Root or external source has no parent coordinate frame')
         if (parent_cfg.get('._WndType') in FLOW or
                 (parent_cfg.get('._WndType') == 'Handle' and int(parent_cfg.get('HandleType') or 0)) or
-                (parent_cfg.get('._WndType') == 'WndContainer' and int(parent_cfg.get('ContainerType') or 0))):
+                (parent_cfg.get('._WndType') == 'WndContainer' and int(parent_cfg.get('ContainerType') or 0)
+                 and _window(cfg))):
             raise ValueError('Parent layout controls source placement')
         if _window(cfg) and int(cfg.get('AnchorDefault') or 0):
             raise ValueError('AnchorDefault disables the initial window position binding')

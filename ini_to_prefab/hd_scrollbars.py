@@ -189,6 +189,12 @@ def _apply_inset_layout(builder, candidate):
     layout['_N$paddingBottom'] += inset['bottom']
     if inset['verticalGrid']:
         layout['_N$startAxis'] = 1  # cc.Layout.AxisDirection.VERTICAL
+    content_name = builder.sections[candidate['scroll']]['ScrollContainer']
+    arrangement = builder.visual_bindings.get(content_name, {}).get('layoutArrangement')
+    if arrangement:
+        arrangement['target']['start_axis'] = layout['_N$startAxis']
+        for side in ('Top', 'Bottom'):
+            arrangement['padding']['Padding' + side] = layout['_N$padding' + side]
     return {'top': inset['top'], 'bottom': inset['bottom'], 'sourceHeight': inset['sourceHeight'],
             'targetHeight': height}
 

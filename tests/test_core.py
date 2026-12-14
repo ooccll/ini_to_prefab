@@ -249,7 +249,7 @@ def test_wnd_container_layout_directions(container_type, column, expected_horizo
     assert layout["_resize"] == 0
 
 
-def test_wnd_container_mixed_decoration_keeps_static_layout_only():
+def test_wnd_container_mixed_decoration_only_lays_out_windows():
     report = {"warnings": [], "errors": []}
     sections = OrderedDict({
         "Root": {"._WndType": "WndFrame"},
@@ -261,9 +261,12 @@ def test_wnd_container_mixed_decoration_keeps_static_layout_only():
     assert not any(item.get("__type__") == "cc.Layout" and item["node"] == {"__id__": next(
         i for i, value in enumerate(objects) if value.get("__type__") == "cc.Node" and value.get("_name") == "Container")}
                        for item in objects)
-    warning = next(item for item in report["warnings"]
-                   if item["code"] == "layout_component_children_unrepresentable")
-    assert warning["children"] == ["Decoration"]
+    layout = _layout_for(objects, "Layout")
+    layer = objects[layout["node"]["__id__"]]
+    owner = objects[layer["_parent"]["__id__"]]
+    assert owner["_name"] == "Container"
+    assert [objects[r["__id__"]]["_name"] for r in layer["_children"]] == ["Child"]
+    assert [objects[r["__id__"]]["_name"] for r in owner["_children"]] == ["Layout", "Decoration"]
 
 
 def test_runtime_components_are_native_nodes():

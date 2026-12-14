@@ -74,6 +74,10 @@ def test_inset_window_container_keeps_initial_row_position_and_binds_scrollbar(b
     assert (layout['_N$paddingTop'], layout['_N$paddingBottom']) == (base_top + 7, base_bottom + 12)
     assert (layout['_resize'], layout['_N$layoutType']) == (0, 3)
     assert layout['_N$startAxis'] == 1
+    arrangement = builder.visual_bindings['Content']['layoutArrangement']
+    assert arrangement['target']['start_axis'] == 1
+    assert arrangement['padding']['PaddingTop'] == base_top + 7
+    assert arrangement['padding']['PaddingBottom'] == base_bottom + 12
     assert scroll['content'] == scroll['_N$content'] == {'__id__': content_id}
     assert scroll['showScrollBar'] and scroll['vertical'] and not scroll['horizontal']
     assert not scroll['cancelInnerEvents']

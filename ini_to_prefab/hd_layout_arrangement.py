@@ -1,7 +1,7 @@
 """Map the source flows that can use DX's fixed-size Layout arrangement."""
 import math
 
-from .core import _bool, _int, _num
+from .core import _int, _num
 
 
 EDGES = ('Left', 'Top', 'Right', 'Bottom')
@@ -25,7 +25,7 @@ def _rect(fact, *, owner=False):
 
 
 def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_cross=False,
-                          size_followers=()):
+                          size_followers=(), children=None):
     """Measure comparable initial positions. An empty flow has no measured offset."""
     facts = (builder.layout_facts or {}).get('nodes', {})
     owner = facts.get(name, {})
@@ -45,7 +45,9 @@ def measure_layout_offset(builder, name, options, *, padding, margins=None, pin_
         raise ValueError('需要有效的固定布局空间、内边距和间距')
 
     active_children = []
-    for child in builder.children.get(name, []):
+    if children is None:
+        children = builder.children.get(name, [])
+    for child in children:
         cfg = builder.sections[child]
         if (cfg.get('AnchorArgs') or (cfg.get('StretchAnchorArgs') and child not in size_followers)
                 or any(_num(cfg.get(key), default) != default for key, default in (
@@ -152,61 +154,10 @@ def record_arrangement(builder, name, source, options, max_delta):
         })
 
 
-def centered_arrangements(builder):
+def handle_arrangements(builder):
     from .hd_wrap import handle_wrap
-    caps = builder.visual_assets.get('hdCapabilities', {})
-    result = {}
     explicit = {spec.get('content') for spec in builder.scroll_specs.values()
                 if spec.get('layout', 'none') != 'none'}
-    for name, cfg in builder.sections.items():
-        typ = cfg.get('._WndType')
-        if builder._layout_resize(cfg):
-            continue
-        if typ == 'Handle' and _int(cfg.get('HandleType')) in {1, 2, 3, 4}:
-            if name not in explicit:
-                result[name] = handle_wrap(builder, name, cfg)
-            continue
-        if (typ != 'WndContainer' or not caps.get('layoutArrangement')
-                or _int(cfg.get('ContainerType')) not in {1, 2, 3, 4}):
-            continue
-        horizontal = _int(cfg.get('HAlign'))
-        vertical = _int(cfg.get('VAlign'))
-        if 1 not in (horizontal, vertical):
-            continue
-        source = {key: cfg[key] for key in ARRANGEMENT_FIELDS if key in cfg}
-        options = {'layout_type': 3, 'resize': 0, 'start_axis': 0,
-                   'horizontal_direction': 2 if horizontal == 1 else 0,
-                   'vertical_direction': 2 if vertical == 1 else 1,
-                   'spacing_x': _num(cfg.get('SpacingX')), 'spacing_y': _num(cfg.get('RowSpacing'))}
-        padding = {'Padding' + edge: _num(cfg.get('Padding' + edge)) for edge in EDGES}
-        try:
-            if name in explicit:
-                raise ValueError('滚动内容已有显式布局')
-            if max(horizontal, vertical) > 1:
-                raise ValueError('居中同时依赖其它对齐方式')
-            children = builder.children.get(name, [])
-            _wnd_cross_axis(builder, cfg, children, options)
-            max_delta = measure_layout_offset(builder, name, options, padding=padding)
-        except ValueError as exc:
-            result[name] = None
-            builder.report['warnings'].append({'code': 'hd_layout_arrangement_static', 'node': name,
-                                               'source': source, 'reason': str(exc)})
-            continue
-        result[name] = options
-        record_arrangement(builder, name, source, options, max_delta)
-    return result
-
-
-def _wnd_cross_axis(builder, cfg, children, options):
-    column = _bool(cfg.get('Column'))
-    direction = _int(cfg.get('ContainerType'))
-    if (column and (_int(cfg.get('VAlign')) or direction >= 3)
-            or not column and (_int(cfg.get('HAlign')) or direction in {2, 4})):
-        raise ValueError('WndContainer 的整体平移需要与 Grid 的跨轴方向一致')
-    if any(not builder.sections[child].get('._WndType', '').startswith('Wnd') for child in children):
-        raise ValueError('容器存在不参与源窗口排列的装饰子项')
-    options['start_axis'] = int(column)
-    if column:
-        options['vertical_direction'] = 0 if direction == 2 else 1
-    else:
-        options['horizontal_direction'] = 1 if direction == 3 else 0
+    return {name: handle_wrap(builder, name, cfg) for name, cfg in builder.sections.items()
+            if cfg.get('._WndType') == 'Handle' and _int(cfg.get('HandleType')) in {1, 2, 3, 4}
+            and not builder._layout_resize(cfg) and name not in explicit}

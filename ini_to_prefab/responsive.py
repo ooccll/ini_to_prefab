@@ -28,7 +28,8 @@ def parent_widget(name, parent, sections, layout):
     pcfg = sections[parent]
     if (pcfg.get('._WndType') in {'WndFlexContainer', 'FlexHandle', 'WndList', 'WndTreeList'}
             or (pcfg.get('._WndType') == 'Handle' and _nonzero(pcfg.get('HandleType')))
-            or (pcfg.get('._WndType') == 'WndContainer' and _nonzero(pcfg.get('ContainerType')))):
+            or (pcfg.get('._WndType') == 'WndContainer' and _nonzero(pcfg.get('ContainerType'))
+                and cfg.get('._WndType', '').startswith('Wnd'))):
         return None, 'Parent layout controls placement; anchor/stretch constraints retained for review'
     allowed = {parent, 'parent', '..', '../', '..\\'}
     if cfg.get('AnchorDst') not in allowed:
