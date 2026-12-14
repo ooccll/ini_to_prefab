@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from tempfile import mkdtemp
 
+from .atlas import png_size
 from .atlas_publication import AtlasMutex
 from .publication import Publication, recover_publication
 from .toolkit import read_json, write_json
@@ -55,15 +56,18 @@ def _recover_work(work, target_root, allowed_roots):
         if state.get('status') not in ('publishing', 'rollback_failed', 'rolled_back', 'committed'):
             raise ValueError(f'无法识别发布状态，请检查恢复记录：{work}')
         if state['status'] in ('publishing', 'rollback_failed'):
-            targets = [Path(p) for p in read_json(work / 'owner.json')['targets']]
+            owner = read_json(work / 'owner.json')
+            targets = [Path(p) for p in owner['targets']]
+            created = set(owner.get('created', []))
             for target in targets:
                 _check_target(target, allowed_roots)
             entries = state['files']
             if (len(entries) != len(targets) or {Path(e['target']) for e in entries} != set(targets)
-                    or any(not e.get('before') or not e.get('after') or e.get('operation') or
+                    or any((not e.get('before') and not (e['target'] in created and
+                           e['target'].lower().endswith('.png.meta'))) or not e.get('after') or e.get('operation') or
                            e.get('previousFilename') for e in entries)):
                 raise ValueError(f'恢复记录与原任务文件不一致：{work}')
-            recovered = recover_publication(work, targets)
+            recovered = recover_publication(work, set(targets))
     safe_remove_task(work, work.parent)
     return recovered
 
@@ -81,9 +85,20 @@ def apply_slices(plan, *, state_root=None, progress=None):
             raise RuntimeError('已恢复中断的写入，请重新扫描资源。')
         if not plan.outputs:
             return []
+        sizes = getattr(plan, 'png_sizes', {})
+
+        def validate_sizes():
+            # Only geometry is used to generate a missing standalone SpriteFrame.
+            for png, expected in sizes.items():
+                if png.resolve() != png or png_size(png) != expected:
+                    raise RuntimeError(f'PNG 尺寸或路径已变化，请重新扫描：{png}')
+
         for target in plan.outputs:
             _check_target(target, plan.allowed_roots)
-            if not plan.expected.get(target):
+            source = target.with_suffix('')
+            creating = (target.name.lower().endswith('.png.meta') and target in plan.expected
+                        and plan.expected[target] is None and source in sizes)
+            if not plan.expected.get(target) and not creating:
                 raise ValueError(f'待修改资源缺少扫描快照：{target}')
 
         work.parent.mkdir(parents=True, exist_ok=True)
@@ -92,6 +107,7 @@ def apply_slices(plan, *, state_root=None, progress=None):
             write_json(staging / 'owner.json', {
                 'kind': 'ini-cocos-slices-publication', 'targetRoot': str(plan.target_root.resolve()),
                 'targets': [str(target) for target in plan.outputs],
+                'created': [str(p) for p in plan.outputs if plan.expected[p] is None],
             })
             # An abandoned workspace with this fixed name always has a complete owner record.
             staging.rename(work)
@@ -110,7 +126,8 @@ def apply_slices(plan, *, state_root=None, progress=None):
                 staged = work / f'new-{index}'
                 staged.write_bytes(content)
                 publication.add(staged, target)
-            return publication.commit(lambda: None)
+            validate_sizes()
+            return publication.commit(validate_sizes)
         finally:
             journal = work / 'publication.json'
             if not journal.exists() or read_json(journal)['status'] in ('committed', 'rolled_back'):

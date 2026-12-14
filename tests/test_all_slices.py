@@ -83,3 +83,89 @@ def test_progress_failure_rolls_back_both_files(atlas):
     assert calls == [(1, 2), (2, 2)]
     assert (meta.read_bytes(), game.read_bytes()) == originals
     assert not tool.pending_recovery(root)
+
+
+def test_multiple_roots_create_meta_once_and_rollback(atlas, tmp_path):
+    from PIL import Image
+
+    root, meta, game = atlas
+    textures = tmp_path / 'Texture'
+    textures.mkdir()
+    png = textures / 'a.b.png'
+    Image.new('RGBA', (17, 20)).save(png)
+    created = textures / 'a.b.png.meta'
+    plan = tool.scan([textures, root, root, meta.parent])
+    report = tool.report(plan)
+    assert report['newMetaCount'] == report['singleCount'] == report['atlasCount'] == 1
+    assert report['frameCount'] == 2 and not report['warnings']
+    assert not created.exists()
+    original = meta.read_bytes(), game.read_bytes(), png.read_bytes()
+
+    def interrupt(done, total):
+        if done == total:
+            raise RuntimeError('stop')
+
+    with pytest.raises(RuntimeError, match='stop'):
+        tool.apply_slices(plan.target, progress=interrupt)
+    assert not created.exists()
+    assert (meta.read_bytes(), game.read_bytes(), png.read_bytes()) == original
+    assert tool.apply(plan) == 2
+    data = json.loads(created.read_bytes())
+    sub = data['subMetas']['a.b']
+    assert data['uuid'] == sub['rawTextureUuid']
+    assert [sub[k] for k in tool.BORDERS] == [5, 5, 6, 6]
+    assert not tool.scan([root, textures]).target.outputs
+
+
+def test_missing_meta_race_and_bad_directory(atlas, tmp_path):
+    from PIL import Image
+
+    root, meta, game = atlas
+    png = root / 'icon.png'
+    Image.new('RGBA', (9, 6)).save(png)
+    with pytest.raises(ValueError, match='不存在'):
+        tool.scan([root, tmp_path / 'missing'])
+    plan = tool.scan(root)
+    original = meta.read_bytes()
+    Image.new('RGBA', (30, 30)).save(png)
+    with pytest.raises(RuntimeError, match='尺寸'):
+        tool.apply(plan)
+    created = root / 'icon.png.meta'
+    assert not created.exists()
+    created.write_bytes(b'other')
+    with pytest.raises(ValueError, match='清单'):
+        tool.apply(plan)
+    assert created.read_bytes() == b'other' and meta.read_bytes() == original
+
+
+def test_recovery_deletes_only_new_meta_after_interruption(atlas, tmp_path):
+    import os
+    import subprocess
+    import sys
+    from PIL import Image
+
+    root, meta, game = atlas
+    texture = tmp_path / 'Texture'
+    texture.mkdir()
+    png = texture / 'test.png'
+    Image.new('RGBA', (20, 21)).save(png)
+    original = png.read_bytes(), meta.read_bytes(), game.read_bytes()
+    code = """
+import os, sys
+from ini_to_prefab import all_slices as tool
+plan = tool.scan(sys.argv[1:])
+def stop(done, total):
+    if done == total:
+        os._exit(77)
+tool.apply_slices(plan.target, progress=stop)
+"""
+    child = subprocess.run([sys.executable, '-c', code, str(texture), str(root)],
+                           env=os.environ.copy(), timeout=30)
+    assert child.returncode == 77
+    created = texture / 'test.png.meta'
+    assert created.exists()
+    pending = tool.scan([root, texture])
+    assert pending.recovery_pending
+    assert tool.recover(pending) == 3
+    assert not created.exists()
+    assert (png.read_bytes(), meta.read_bytes(), game.read_bytes()) == original

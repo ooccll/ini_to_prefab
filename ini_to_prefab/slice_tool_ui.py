@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 from threading import Thread
 
 from ini_to_prefab import all_slices as slice_tool
-from ini_to_prefab.default_paths import DEFAULT_ATLAS_ROOT, bind_path, display_path, gui_path
+from ini_to_prefab.default_paths import DEFAULT_ATLAS_ROOT, DEFAULT_TEXTURE_ROOT, display_path, gui_path
 
 
 GROUPS = {'changes': '待修改帧', 'matching': '无需修改帧', 'warnings': '告警'}
@@ -29,8 +29,8 @@ def border_mode(values):
 
 
 def summary(result):
-    text = (f"扫描 {result['atlasCount']} 个图集，共读取 {result['frameCount']} 帧。"
-            f"需修改 {len(result['changes'])} 帧，无需修改 {result['unchanged']} 帧，"
+    text = (f"扫描 {result['atlasCount']} 个图集，{result['singleCount']} 张独立图，共读取 {result['frameCount']} 帧。"
+            f"需修改 {len(result['changes'])} 帧，新建 {result['newMetaCount']} 份 META，无需修改 {result['unchanged']} 帧，"
             f"告警 {len(result['warnings'])} 条。")
     return text + (' 检测到上次中断的写入，请先恢复。' if result.get('recoveryPending') else '')
 
@@ -85,14 +85,13 @@ class SliceWindow:
 
         self.root = root
         root.title('UI 九宫批量设置工具')
-        root.geometry('1050x680')
-        root.minsize(760, 510)
+        root.geometry('1100x750')
+        root.minsize(820, 620)
         main = ttk.Frame(root, padding=14)
         main.pack(fill='both', expand=True)
         main.columnconfigure(1, weight=1)
         main.rowconfigure(5, weight=1)
 
-        self.cocos_dir = tk.StringVar(value=display_path(DEFAULT_ATLAS_ROOT))
         self.recursive = tk.BooleanVar(value=True)
         self.overwrite = tk.BooleanVar(value=True)
         self.status = tk.StringVar(value='选择资源目录后扫描预览。')
@@ -104,13 +103,18 @@ class SliceWindow:
         self.page = 0
         self.group = tk.StringVar(value='changes')
         self.page_text = tk.StringVar()
-        ttk.Label(main, text='资源目录').grid(row=0, column=0, padx=(0, 12))
-        entry = ttk.Entry(main, textvariable=self.cocos_dir)
-        bind_path(entry, self.cocos_dir)
-        entry.grid(row=0, column=1, sticky='ew')
-        select = ttk.Button(main, text='浏览…', command=lambda: self.browse(self.cocos_dir))
-        select.grid(row=0, column=2, padx=(8, 0))
-        self.inputs.extend([entry, select])
+        ttk.Label(main, text='资源目录\n每行一个').grid(row=0, column=0, padx=(0, 12))
+        self.directories = ScrolledText(main, height=3, width=48, wrap='none', undo=True)
+        self.directories.grid(row=0, column=1, sticky='ew')
+        self.directories.insert('1.0', '\n'.join(map(display_path, (DEFAULT_ATLAS_ROOT, DEFAULT_TEXTURE_ROOT))))
+        self.directories.edit_modified(False)
+        buttons = ttk.Frame(main)
+        buttons.grid(row=0, column=2, padx=(8, 0))
+        add = ttk.Button(buttons, text='添加目录…', command=self.browse)
+        add.pack(fill='x')
+        remove = ttk.Button(buttons, text='移除当前行', command=self.remove_directory)
+        remove.pack(fill='x', pady=(4, 0))
+        self.inputs.extend([self.directories, add, remove])
         options = ttk.Frame(main)
         options.grid(row=1, column=0, columnspan=3, sticky='w', pady=8)
         ttk.Label(options, text='九宫边距　宽、高各取 1/3（向下取整）').pack(side='left')
@@ -158,22 +162,41 @@ class SliceWindow:
         ttk.Label(main, text='选中项详情').grid(row=6, column=0, columnspan=3, sticky='w', pady=(8, 3))
         self.detail = ScrolledText(main, wrap='word', height=7, state='disabled')
         self.detail.grid(row=7, column=0, columnspan=3, sticky='ew')
-        ttk.Label(main, textvariable=self.status).grid(row=8, column=0, columnspan=3, sticky='w', pady=(7, 0))
-        for var in (self.cocos_dir, self.recursive, self.overwrite):
+        ttk.Label(main, textvariable=self.status, wraplength=785).grid(row=8, column=0, columnspan=3, sticky='w', pady=(7, 0))
+        self.directories.bind('<<Modified>>', self.directories_changed)
+        for var in (self.recursive, self.overwrite):
             var.trace_add('write', self.invalidate)
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.inputs[0].focus_set()
         self.render_page()
         self.controls()
 
-    def browse(self, variable):
+    def directories_changed(self, _event):
+        if self.directories.edit_modified():
+            self.directories.edit_modified(False)
+            self.invalidate()
+
+    def browse(self):
         from tkinter import filedialog
-        chosen = filedialog.askdirectory(parent=self.root, mustexist=True, initialdir=str(gui_path(variable.get())))
+        roots = self.paths()[0]
+        initial = gui_path(roots[-1]).parent if roots else DEFAULT_ATLAS_ROOT.parent
+        chosen = filedialog.askdirectory(parent=self.root, mustexist=True, initialdir=str(initial))
         if chosen:
-            variable.set(display_path(chosen))
+            self.directories.insert('end-1c', ('\n' if roots else '') + display_path(chosen))
+            self.directories.see('end')
+
+    def remove_directory(self):
+        text = self.directories
+        start = text.index('insert linestart')
+        if text.compare('insert lineend', '==', 'end-1c') and start != '1.0':
+            start = text.index(start + ' -1c')
+        text.delete(start, 'insert lineend +1c')
+        text.focus_set()
 
     def paths(self):
-        return self.cocos_dir.get().strip(), self.recursive.get(), self.overwrite.get()
+        lines = self.directories.get('1.0', 'end-1c').splitlines()
+        roots = tuple(v for line in lines if (v := line.strip().strip('"').strip()))
+        return roots, self.recursive.get(), self.overwrite.get()
 
     def invalidate(self, *_):
         self.plan = self.result = None
@@ -266,7 +289,7 @@ class SliceWindow:
         def preview(log):
             if recover_plan is not None:
                 slice_tool.recover(recover_plan)
-            plan = slice_tool.scan(gui_path(cocos), recursive=recursive, overwrite=overwrite, log=log)
+            plan = slice_tool.scan([gui_path(p) for p in cocos], recursive=recursive, overwrite=overwrite, log=log)
             return plan, slice_tool.report(plan)
 
         self.start('recover' if recover_plan is not None else 'scan', preview)
@@ -378,7 +401,7 @@ def main(argv=None):
         run_gui()
         return 0
     parser = argparse.ArgumentParser(description='以帧宽高的 1/3 批量设置九宫边距。')
-    parser.add_argument('--cocos-dir', required=True, type=Path, help='已有 Cocos 资源所在目录')
+    parser.add_argument('--cocos-dir', required=True, action='append', type=Path, help='资源目录，可重复传入')
     parser.add_argument('--no-recursive', action='store_true', help='仅扫描当前目录')
     parser.add_argument('--keep-existing', action='store_true', help='保留已有非零边距的帧')
     parser.add_argument('--apply', action='store_true', help='将预览中的更改写入资源，默认仅预览')

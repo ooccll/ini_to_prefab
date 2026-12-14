@@ -14,6 +14,7 @@ class SlicePlan:
     matching: list[dict] = field(default_factory=list)
     warnings: list[dict] = field(default_factory=list)
     expected: dict[Path, str | None] = field(default_factory=dict, repr=False)
+    png_sizes: dict[Path, tuple[int, int]] = field(default_factory=dict, repr=False)
     outputs: dict[Path, bytes] = field(default_factory=dict, repr=False)
 
     @property

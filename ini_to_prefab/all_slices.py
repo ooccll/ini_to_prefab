@@ -1,4 +1,4 @@
-"""Preview every SpriteFrame under one resource directory without INI lookups."""
+"""Preview every SpriteFrame under selected resource directories without INI lookups."""
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from time import monotonic
 
+from .atlas import png_size
+from .single_image import image_meta
 from .slice_plan import SlicePlan, encode_json
 from .slice_target_publish import apply_slices, pending_recovery, recover_slices
 
@@ -39,6 +41,9 @@ def _discover(root, recursive):
                 files.append(base / name)
             elif lower.endswith('.plist') and lower + '.meta' not in names_lower:
                 files.append(base / (name + '.meta'))
+            elif (lower.endswith('.png') and lower + '.meta' not in names_lower
+                  and not any(lower[:-4] + suffix in names_lower for suffix in ('.plist', '.plist.meta'))):
+                files.append(base / name)
             elif lower.endswith('.png.meta') and not any(
                     lower[:-9] + suffix in names_lower for suffix in ('.plist', '.plist.meta')):
                 files.append(base / name)
@@ -61,15 +66,36 @@ def _rows(entries, subs):
     return rows
 
 
+def _inventory(roots, recursive):
+    return sorted({path for root in roots for path in _discover(root, recursive)})
+
+
+def _label(plan, path):
+    if len(plan.allowed_roots) == 1:
+        return str(path.relative_to(plan.target_root))
+    root = next(r for r in plan.allowed_roots if path.is_relative_to(r))
+    return str(Path(root.name) / path.relative_to(root))
+
+
 def _asset(plan, path, overwrite):
     atlas = path.name.lower().endswith('.plist.meta')
     game = path.with_suffix('').with_suffix('.json')
+    creating = path.suffix.lower() == '.png'
     inputs = {}
     for file in ([path, game] if atlas else [path]):
-        if file.resolve() != file or not file.is_relative_to(plan.target_root):
+        if file.resolve() != file or not any(file.is_relative_to(root) for root in plan.allowed_roots):
             raise ValueError('跳过链接或越界文件')
-        inputs[file] = file.read_bytes()
-    meta = json.loads(inputs[path])
+        if not creating:
+            inputs[file] = file.read_bytes()
+    if creating:
+        png = path
+        path = png.with_name(png.name + '.meta')
+        if path.is_symlink() or path.exists():
+            raise ValueError('扫描期间 META 已出现，请重新扫描')
+        size = png_size(png)
+        meta = image_meta(png.with_suffix(''), *size, {})
+    else:
+        meta = json.loads(inputs[path])
     if not atlas and meta.get('type') != 'sprite':
         raise ValueError('独立 PNG 未配置为 Sprite')
     subs = meta['subMetas']
@@ -78,7 +104,7 @@ def _asset(plan, path, overwrite):
     entries = json.loads(inputs[game]) if atlas else []
     rows = _rows(entries, subs) if atlas else {}
     changes, matching = [], []
-    meta_dirty = game_dirty = False
+    meta_dirty, game_dirty = creating, False
     for index, (name, sub) in enumerate(subs.items()):
         row = rows.get(name)
         w, h = sub['width'], sub['height']
@@ -97,7 +123,9 @@ def _asset(plan, path, overwrite):
         if keep:
             after = before
             notes.append('保留已有边距和中心区')
-        changed = before != after
+        if creating:
+            notes.append('新建独立图片 META')
+        changed = creating or before != after
         if changed:
             sub.update(zip(BORDERS, after))
             meta_dirty = True
@@ -110,12 +138,17 @@ def _asset(plan, path, overwrite):
                 row['centerRect'] = {**old, **center}
                 game_dirty = changed = True
         (changes if changed else matching).append(dict(
-            image=str(path.relative_to(plan.target_root)), target=str(path),
+            image=_label(plan, path), target=str(path),
             name=name, frame=row.get('frame', index) if atlas else index,
             before=before, after=after, notes=notes))
     outputs = {}
     if meta_dirty:
-        outputs[path] = encode_json(meta, inputs[path])
+        if creating:
+            outputs[path] = (json.dumps(meta, ensure_ascii=False, indent=2) + '\n').encode()
+            plan.png_sizes[png] = size
+            plan.expected[path] = None
+        else:
+            outputs[path] = encode_json(meta, inputs[path])
     if game_dirty:
         outputs[game] = encode_json(entries, inputs[game])
     plan.outputs.update(outputs)
@@ -125,11 +158,15 @@ def _asset(plan, path, overwrite):
 
 
 def scan(cocos_dir, *, recursive=True, overwrite=True, log=None):
-    root = Path(cocos_dir).expanduser().resolve()
-    if not root.is_dir():
-        raise ValueError(f'资源目录不存在：{root}')
-    plan = SlicePlan(root, (root,))
-    files = _discover(root, recursive)
+    selected = [cocos_dir] if isinstance(cocos_dir, (str, os.PathLike)) else cocos_dir
+    roots = tuple(sorted({Path(p).expanduser().resolve() for p in selected}))
+    if not roots:
+        raise ValueError('请至少填写一个资源目录')
+    for root in roots:
+        if not root.is_dir():
+            raise ValueError(f'资源目录不存在：{root}')
+    plan = SlicePlan(roots[0], roots)
+    files = _inventory(roots, recursive)
     last = 0
     for i, path in enumerate(files, 1):
         if log and (i == len(files) or monotonic() - last > .25):
@@ -138,21 +175,21 @@ def scan(cocos_dir, *, recursive=True, overwrite=True, log=None):
         try:
             _asset(plan, path, overwrite)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
-            plan.warnings.append(dict(image=str(path.relative_to(root)), message=str(exc)))
-    return Preview(plan, recursive, overwrite, files, pending_recovery(root))
+            plan.warnings.append(dict(image=_label(plan, path), message=str(exc)))
+    return Preview(plan, recursive, overwrite, files, any(pending_recovery(r) for r in roots))
 
 
 def recover(plan):
-    return recover_slices(plan.target.target_root, plan.target.allowed_roots)
+    return sum(recover_slices(r, plan.target.allowed_roots) for r in plan.target.allowed_roots)
 
 
 def apply(plan, *, log=None):
     target = plan.target
-    if plan.recovery_pending or pending_recovery(target.target_root):
+    if plan.recovery_pending or any(pending_recovery(r) for r in target.allowed_roots):
         raise ValueError('请先恢复中断的写入并重新扫描')
     if plan.applied_frames or not target.outputs:
         return 0
-    if _discover(target.target_root, plan.recursive) != plan.files:
+    if _inventory(target.allowed_roots, plan.recursive) != plan.files:
         raise ValueError('资源清单已变化，请重新扫描')
     if log:
         log(f'正在校验并备份 {len(target.outputs)} 个文件')
@@ -169,6 +206,9 @@ def apply(plan, *, log=None):
 def report(plan):
     target = plan.target
     return dict(kind='ini-cocos-slices', cocosRoot=str(target.target_root),
+                cocosRoots=[str(r) for r in target.allowed_roots],
+                newMetaCount=sum(target.expected[p] is None for p in target.outputs),
+                singleCount=sum(p.name.lower().endswith(('.png', '.png.meta')) for p in plan.files),
                 recursive=plan.recursive, overwrite=plan.overwrite,
                 atlasCount=sum(p.name.lower().endswith('.plist.meta') for p in plan.files),
                 frameCount=len(target.changes) + target.unchanged,

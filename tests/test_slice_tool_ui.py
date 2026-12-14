@@ -9,7 +9,7 @@ from ini_to_prefab import slice_tool_ui as ui
 @pytest.fixture
 def backend(monkeypatch):
     result = {
-        'kind': 'ini-cocos-slices', 'atlasCount': 1, 'frameCount': 2, 'unchanged': 1, 'appliedFrames': 0,
+        'kind': 'ini-cocos-slices', 'atlasCount': 1, 'singleCount': 0, 'newMetaCount': 0, 'frameCount': 2, 'unchanged': 1, 'appliedFrames': 0,
         'changes': [{
             'image': 'ui/Image/Common/Panel.UITex', 'target': 'Common/Panel.plist.meta', 'frame': 7,
             'name': 'frame07.png', 'before': [0, 0, 0, 0], 'after': [3, 3, 0, 0],
@@ -41,10 +41,11 @@ def backend(monkeypatch):
 
 def test_cli_previews_by_default_and_can_apply_with_report(backend, tmp_path, capsys):
     result = tmp_path / '预览.json'
-    args = ['--cocos-dir', 'assets', '--no-recursive', '--keep-existing', '--report', str(result)]
+    args = ['--cocos-dir', 'assets', '--cocos-dir', 'Texture', '--no-recursive', '--keep-existing', '--report', str(result)]
     assert ui.main(args) == 0
     assert [call[0] for call in backend] == ['scan']
-    assert list(map(str, backend[0][1:])) == ['assets', 'False', 'False']
+    assert list(map(str, backend[0][1])) == ['assets', 'Texture']
+    assert backend[0][2:] == (False, False)
     output = capsys.readouterr().out
     assert '共读取 2 帧' in output
     assert '无需修改 1 帧' in output
@@ -97,7 +98,10 @@ def test_gui_requires_fresh_preview_after_directory_edit(backend):
     root.withdraw()
     try:
         window = ui.SliceWindow(root)
-        window.cocos_dir.set('assets')
+        assert len(window.paths()[0]) == 2
+        window.directories.insert('end', '\nextra')
+        root.update()
+        assert len(window.paths()[0]) == 3
         window.scan()
         deadline = time.monotonic() + 3
         while window.running and time.monotonic() < deadline:
@@ -109,9 +113,12 @@ def test_gui_requires_fresh_preview_after_directory_edit(backend):
         root.update()
         assert 'frame08.png' in window.tree.item('0', 'values')
         assert 'frame08.png' in window.detail.get('1.0', 'end')
-        window.overwrite.set(False)
+        window.directories.mark_set('insert', '3.0')
+        window.remove_directory()
+        root.update()
+        assert len(window.paths()[0]) == 2
         assert window.apply_button.instate(['disabled'])
-        window.cocos_dir.set('other-assets')
+        window.overwrite.set(False)
         assert window.apply_button.instate(['disabled'])
         window.apply()
         assert [call[0] for call in backend] == ['scan']
