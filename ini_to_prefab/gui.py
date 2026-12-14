@@ -229,11 +229,14 @@ class App(tk.Tk):
                             if payload.report.get('widgetManifest'):
                                 info = payload.report['widgetManifest']
                                 widgets = payload.report.get('widgets', [])
-                                reused = sum(widget.get('action') == 'reused' for widget in widgets)
-                                count = len(widgets) - reused
+                                reused = [widget for widget in widgets if widget.get('action') == 'reused']
+                                shared = sum(bool(widget.get('shared')) for widget in reused)
+                                count = len(widgets) - len(reused)
                                 summary = f'本次已发布 {count} 个动态 Widget。' if count else '本次未生成动态 Widget。'
-                                if reused:
-                                    summary += f' 已复用 {reused} 个公共控件。'
+                                if shared:
+                                    summary += f' 已复用 {shared} 个公共控件。'
+                                if len(reused) > shared:
+                                    summary += f' 已沿用 {len(reused) - shared} 个原 Widget。'
                                 self.log.insert('end', f"{summary}\n未解析入口：{len(info['pending'])} 个。"
                                                        f"未采用 AI 建议：{info['excludedAi']} 个。\n")
                         else:

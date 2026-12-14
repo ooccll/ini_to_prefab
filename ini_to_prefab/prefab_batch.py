@@ -216,6 +216,11 @@ def run_batch(scan: Scan, selected: set[Path], *, atlas_output_root: Path,
                            warnings=len(result.report.get('warnings', [])))
                 if not result.ok:
                     row['reason'] = result.report.get('error', '转换失败')
+                else:
+                    retained = [w['prefab'] for w in result.report.get('warnings', [])
+                                if w['code'] == 'widget_lua_bind_unmatched']
+                    if retained:
+                        row['retainedWidgets'] = retained
         except Exception as exc:
             row.update(status='failed', reason=str(exc) or type(exc).__name__)
         row['seconds'] = round(time.monotonic() - before, 2)

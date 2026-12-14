@@ -337,8 +337,15 @@ def _convert_package(ini: Path, *, out_root: Path | None = None, client_root: Pa
                     host_ini=ini,
                     publication=publication, progress=progress, atlas_root=atlas_stage_root)
                 report['widgets'].append(widget)
+                if widget.get('action') == 'reused':
+                    report['warnings'].extend(widget['warnings'])
             if sources and sources.pending:
                 raise MoreWidgetSources(sources.pending)
+            if progress:
+                for warning in report['warnings']:
+                    if warning['code'] == 'widget_lua_bind_unmatched':
+                        progress(f"警告  {Path(warning['prefab']).name} 的 LuaBind 无法唯一匹配节点 "
+                                 f"{warning['nodePath']}，已跳过转换，沿用原 Widget。")
             from .planning import check_snapshot
             check_snapshot(widget_inputs)
             if manifest['pending']:

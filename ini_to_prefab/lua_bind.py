@@ -10,6 +10,21 @@ from .toolkit import call_json
 LUA_VALUE_TYPES = {'cc.LuaVariable', 'cc.LuaConstVariable', 'cc.LuaVariableTable'}
 
 
+class LuaBindNodeMismatch(ValueError):
+    """An authored node has no unique counterpart in the new graph."""
+
+    def __init__(self, node_path, message=None):
+        self.node_path = node_path
+        super().__init__(message or f'LuaBind 无法唯一匹配旧节点：{node_path}')
+
+
+def _binding_error(context, cause):
+    message = f'{context}：{cause}'
+    if isinstance(cause, LuaBindNodeMismatch):
+        return LuaBindNodeMismatch(cause.node_path, message)
+    return ValueError(message)
+
+
 @dataclass
 class LuaBindings:
     components: list[dict] = field(default_factory=list)
@@ -41,7 +56,7 @@ def read_lua_bindings(prefab: Path | None, old, graph):
     try:
         merged, uuids = _remap_bindings(old, graph)
     except ValueError as exc:
-        raise ValueError(f'{prefab}：{exc}') from exc
+        raise _binding_error(prefab, exc) from exc
     if not merged.components:
         return None
     if uuids:
@@ -65,7 +80,7 @@ def _remap_bindings(old, graph):
         if key is None:
             root = old[0]['data']['__id__']
             path = '/'.join((old[root]['_name'], *old_nodes[index]))
-            raise ValueError(f'LuaBind 无法唯一匹配旧节点：{path}')
+            raise LuaBindNodeMismatch(path)
         # Both source nodes and generated child nodes carry their owning INI section.
         result.protected.add(unquote(key.split('/')[2]))
         result.referenced_nodes.add(key)
@@ -81,7 +96,7 @@ def _remap_bindings(old, graph):
             # LuaVariable.type is opaque metadata. Only the node reference determines the binding.
             record['attrs'] = {k: remap(v) for k, v in obj.items() if k != '__type__'}
         except ValueError as exc:
-            raise ValueError(f'{obj.get("name") or obj.get("tableName") or key}：{exc}') from exc
+            raise _binding_error(obj.get('name') or obj.get('tableName') or key, exc) from exc
         return key
 
     def remap(value):
@@ -118,7 +133,7 @@ def _remap_bindings(old, graph):
         try:
             attrs = {k: remap(v) for k, v in bind.items() if k not in ('__type__', 'node')}
         except ValueError as exc:
-            raise ValueError(f'{owner} 的 LuaBind（{bind.get("scriptPath", "")}）：{exc}') from exc
+            raise _binding_error(f'{owner} 的 LuaBind（{bind.get("scriptPath", "")}）', exc) from exc
         for name in ('variables', 'constVariables', 'variablesTable'):
             attrs.setdefault(name, [])
         result.components.append({'key': f'lua/bind/{len(result.components)}', 'type': 'cc.LuaBind',

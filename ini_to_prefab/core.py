@@ -2469,6 +2469,9 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
     old_path_prefab = (old_prefab if prefab_path_source == existing_prefab
                        else read_existing_prefab(prefab_path_source, inputs))
     match_graph = symbolic_plan(objects, source_identity) if old_prefab or old_path_prefab else None
+    # An incompatible Widget will be kept as-is. Do not enqueue its nested loads.
+    from .lua_bind import read_lua_bindings
+    lua_bind = read_lua_bindings(existing_prefab, old_prefab, match_graph)
     moved = old_prefab is not None and prefab_path_source is not None and old_path_prefab is None
     bind_prefab_loads(builder, audit, old=old_prefab if moved else old_path_prefab, graph=match_graph,
                       source=existing_prefab if moved else prefab_path_source, sources_only=moved,
@@ -2514,8 +2517,6 @@ def create_migration_plan(options: ConversionOptions, audit: dict, decisions: di
                      for name, anchor in builder.size_anchors.items())
     if protected:
         audit = dict(audit, hdWidgetTargets=protected)
-    from .lua_bind import read_lua_bindings
-    lua_bind = read_lua_bindings(existing_prefab, old_prefab, match_graph)
     if lua_bind:
         audit = dict(audit, luaBindTargets=lua_bind.protected)
     if automatic:

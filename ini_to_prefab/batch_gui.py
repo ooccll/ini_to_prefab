@@ -275,6 +275,8 @@ class App(tk.Tk):
                 self.failed.add(i)
             label = {'success': '成功', 'failed': '失败', 'skipped': '跳过'}[row['status']]
             detail = f"{row['seconds']:.2f} 秒" if row['status'] == 'success' else row['reason']
+            if row.get('retainedWidgets'):
+                detail += f" · 沿用 {len(row['retainedWidgets'])} 个原 Widget"
             if row['status'] == 'success' and row.get('warnings'):
                 detail += f" · {row['warnings']} 条告警"
             self._row(i, f'{label} · {detail}', row['status'])

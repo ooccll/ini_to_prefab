@@ -809,6 +809,84 @@ def add_source_note(prefab, owner, source, path):
               '--set', f'prefabPath={json.dumps(path)}', '--set', f'iniSource={json.dumps(source)}')
 
 
+def write_bound_widget(path, *, missing_clip=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    graph = {
+        'kind': 'prefab-create-plan', 'root': 'root', 'assetUuid': '94f9351c-a18f-4156-b7dc-4a1b272b1e55',
+        'nodes': [{'key': 'root', 'name': path.stem, 'parent': None},
+                  {'key': 'toggle', 'name': 'ToggleSelect', 'parent': 'root'}],
+        'components': [{'key': 'bind', 'type': 'cc.LuaBind', 'node': 'root', 'attrs': {
+            'scriptPath': 'Lua/UI/Common/Box/UIItemBox.lua', 'variables': [{'$ref': 'variable'}],
+            'fadeInClips': [{'__uuid__': 'missing-clip'}] if missing_clip else []}}],
+        'objects': [{'key': 'variable', 'type': 'cc.LuaVariable', 'attrs': {
+            'name': 'ToggleSelect', '_node': {'$ref': 'root' if missing_clip else 'toggle'}}}],
+    }
+    call_json('prefab_tool', 'create', path, '--plan', '-', '--force', '--allow-unknown', request=graph)
+
+
+@pytest.mark.parametrize('generate_meta', [False, True])
+def test_batch_keeps_incompatible_authored_widget_and_refreshes_main(source_notes, generate_meta):
+    from ini_to_prefab.prefab_batch import run_batch, scan_existing
+    from ini_to_prefab.toolkit import read_json, sha256
+
+    ini, _, assets, options = source_notes
+    main = options['prefab_root'] / 'Screen.prefab'
+    widget = assets / AUTHORED_WIDGET_PATH
+    write_authored_note_prefab(main, ini_source=CROSS_SOURCE)
+    write_bound_widget(widget)
+    nested = 'Prefab/MessageBox/WidgetNested.prefab'
+    add_source_note(widget, widget.stem, CELL_SOURCE, nested)
+    before = {p: sha256(p) for p in (widget, widget.with_suffix('.prefab.meta'))}
+    old_main = sha256(main)
+    logs = []
+    batch = read_json(run_batch(scan_existing(ini.parent, options['prefab_root']), {main},
+                                atlas_output_root=options['atlas_output_root'], generate_prefab_meta=generate_meta,
+                                notify=lambda kind, data: logs.append(data) if kind == 'log' else None))
+    assert batch['counts'] == {'success': 1}, batch
+    item, = batch['items']
+    assert item['retainedWidgets'] == [str(widget)]
+    report = read_json(Path(item['report']))
+    assert report['stages']['publication'] == 'success' and sha256(main) != old_main
+    assert all(sha256(p) == digest for p, digest in before.items())
+    assert not before.keys() & {Path(f['target']) for f in report['files']}
+    assert not (assets / nested).exists()
+    _, component = editor_note(main, 'Handle_List', AUTHORED_WIDGET_PATH)
+    assert call_json('prefab_tool', 'info', main, '--id', component)['object']['iniSource'] == CROSS_SOURCE
+    kept, = report['widgets']
+    assert kept['action'] == 'reused' and kept['validation']['errors'] == 0
+    assert kept['assetPath'] == AUTHORED_WIDGET_PATH and kept['hostNode'] == 'Handle_List'
+    warning, = kept['warnings']
+    assert warning['code'] == 'widget_lua_bind_unmatched' and warning in report['warnings']
+    assert warning['nodePath'] == widget.stem + '/ToggleSelect'
+    assert 'ToggleSelect' in warning['reason'] and 'UIItemBox.lua' in warning['reason']
+    assert sum('沿用原 Widget' in line and widget.name in line and 'ToggleSelect' in line for line in logs) == 1
+    assert read_json(Path(report['artifacts']['widgets']))['widgets'][0]['warnings'] == [warning]
+
+
+@pytest.mark.parametrize('missing_clip', [False, True], ids=['missing-node', 'missing-asset'])
+def test_manifest_only_reuses_widget_for_node_mismatch(interface, tmp_path, monkeypatch, missing_clip):
+    from ini_to_prefab import pipeline
+    from ini_to_prefab.toolkit import sha256
+
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    ini, _, manifest = interface
+    assets = tmp_path / 'project/assets'
+    options = dict(prefab_root=assets / 'Prefab', atlas_output_root=assets / 'UIAtlas', dependency_report=manifest)
+    widget = assets / 'Prefab/Screen/WidgetHandle_Cell.prefab'
+    write_bound_widget(widget, missing_clip=missing_clip)
+    before = sha256(widget)
+    result = automatic_convert(ini, **options)
+    assert sha256(widget) == before
+    if missing_clip:
+        assert not result.ok and 'missing-clip' in result.report['error']
+        assert not result.prefab_path.exists()
+        return
+    assert result.ok, result.report.get('error')
+    kept, = [w for w in result.report['widgets'] if w.get('action') == 'reused']
+    assert Path(kept['prefab']) == widget
+    assert (widget.parent / 'WidgetHandle_Cross.prefab').is_file()
+
+
 def test_manifest_fills_source_and_grouped_bundle_round_trips_without_manifest(source_notes):
     ini, manifest, assets, options = source_notes
     first = automatic_convert(ini, dependency_report=manifest, **options)

@@ -13,6 +13,7 @@ import uuid
 from .audit import graph_facts
 from .core import ConversionOptions, create_migration_plan
 from .layout import restrict_layout_to_subtree
+from .lua_bind import LuaBindNodeMismatch
 from .planning import InputChangedError, check_snapshot, execute_plan
 from .report_io import write_report
 from .toolkit import call_json, read_json
@@ -282,9 +283,23 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
     existing = previous_prefab or final_prefab
     options = ConversionOptions(Path(audit['input']), prefab_dir, client, atlas_root=atlas_root, visual_assets=visual,
                                 identity_namespace=namespace + '/widget/' + row['node'])
-    plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=True,
-                                 animation_target_prefab=existing or prefab, existing_prefab=existing,
-                                 prefab_path_source=final_prefab, widget_sources=widget_sources)
+    entry = {'sourceIni': audit['input'], 'sourceNode': row['node'], 'name': row['prefab_name'],
+             'origins': row['origins'], 'resolution': row['resolution'],
+             **({'assetPath': row['asset_path']} if 'asset_path' in row else {}),
+             **{key: row[key] for key in ('sourcePrefab', 'hostNode') if key in row}}
+    try:
+        plan = create_migration_plan(options, audit, automatic=True, preserve_hierarchy=True,
+                                     animation_target_prefab=existing or prefab, existing_prefab=existing,
+                                     prefab_path_source=final_prefab, widget_sources=widget_sources)
+    except LuaBindNodeMismatch as exc:
+        # Only a private Widget already at its final path can be reused in place.
+        # Relocation and explicit shared-source refresh have separate ownership rules.
+        if (not publication or row.get('shared') or not final_prefab or existing != final_prefab
+                or not publication.watch(final_prefab) or not final_prefab.is_file()):
+            raise
+        warning = dict(code='widget_lua_bind_unmatched', prefab=str(final_prefab), sourceNode=row['node'],
+                       nodePath=exc.node_path, reason=str(exc))
+        return dict(entry, prefab=str(final_prefab), action='reused', warnings=[warning])
     for node in plan['graphPlan']['nodes']:
         if node['parent'] is None:
             node['name'] = row['prefab_name']
@@ -336,13 +351,11 @@ def generate_widget(row, audit, *, client, visual, prefab_dir, report_dir, names
     from .animations import clip_dependencies
     if not clip_dependencies(prefab, refs.get('refs', []))['ok']:
         raise RuntimeError('Widget 动画包含无法解析的图片引用')
-    return {'sourceIni': audit['input'], 'sourceNode': row['node'], 'name': row['prefab_name'], 'prefab': str(prefab),
-            **({'assetPath': row['asset_path']} if 'asset_path' in row else {}),
-            **({key: row[key] for key in ('sourcePrefab', 'hostNode') if key in row}),
+    return {**entry, 'prefab': str(prefab),
             **({'shared': True, 'action': 'refreshed' if existing and existing.is_file() else 'created'}
                if row.get('shared') else {}),
             **({'luaBindMerge': plan['luaBindMerge']} if 'luaBindMerge' in plan else {}),
-            'nodeCount': plan['targetNodeCount'], 'origins': row['origins'], 'resolution': row['resolution'],
+            'nodeCount': plan['targetNodeCount'],
             'warnings': result['warnings'], 'visualBindings': result.get('visualBindings', {}),
             'layoutRefresh': result.get('layoutRefresh', {'status': 'not_computed'}),
             'runtimeValidation': 'not_computed'}

@@ -39,7 +39,9 @@ calls = []
 def convert(ini, **kwargs):
     calls.append(ini.stem)
     kwargs['progress']('Test message')
-    return ConversionResult(len(calls) != 1, kwargs['refresh_target'], base / 'one.json', {'error': 'Test failure'})
+    report = {'error': 'Test failure'} if len(calls) == 1 else {
+        'warnings': [{'code': 'widget_lua_bind_unmatched', 'prefab': 'WidgetCell.prefab'}]}
+    return ConversionResult(len(calls) != 1, kwargs['refresh_target'], base / 'one.json', report)
 pipeline.automatic_convert = convert
 original = tk.Tk.__init__
 def hidden(self, *args, **kwargs):
@@ -79,6 +81,7 @@ def exercise(app):
     app.retry_button.invoke()
     wait()
     assert calls == ['A', 'A'] and not app.failed
+    assert '沿用 1 个原 Widget' in app.table.set('0', 'state')
     assert app.progress['value'] == 1 and app.retry_button.instate(['disabled'])
     assert 'Test failure' in app.log.get('1.0', 'end')
     assert read_json(app.report)['counts'] == dict(success=1, unselected=1, skipped=1)
