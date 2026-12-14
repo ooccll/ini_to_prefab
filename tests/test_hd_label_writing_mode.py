@@ -43,9 +43,10 @@ def test_handle_wrap_uses_glyph_height_even_with_negative_text_spacing(text, wid
         visual_facts={'nodes': {'Caption': {'text': metadata}}},
         visual_assets={'hdCapabilities': dict(CAPABILITIES, layoutArrangement=True, widgetSizeAnchor=True)})
     label = labels_in(objects)['Caption']
-    assert label['_N$overflow'] == 0 and not label['_enableWrapText']
+    assert label['_N$overflow'] == 0 and label['_enableWrapText']
     assert label['_lineHeight'] == 16
-    assert box_for(label, objects) == (max(widths), height)
+    assert box_for(label, objects) == (514, 20)
+    assert objects[label['node']['__id__']]['_trs']['array'][:2] == [0, 40]
     assert any(w['code'] == 'hd_wrap_font_metrics' for w in report['warnings'])
 
 
@@ -126,8 +127,8 @@ def test_multiline_show_all_wraps_and_resizes_only_the_correct_axis(vertical, ov
     assert box_for(label, objects) == (60, 22)
 
 
-@pytest.mark.parametrize(('vertical', 'overflow', 'wrap'), [('0', 0, False), ('1', 1, True)])
-def test_multiline_show_all_keeps_conservative_overflow_under_parent_flow(vertical, overflow, wrap):
+@pytest.mark.parametrize(('vertical', 'overflow'), [('0', 0), ('1', 1)])
+def test_multiline_show_all_keeps_conservative_overflow_under_parent_flow(vertical, overflow):
     _, objects, report = build({
         'Flow': {'._WndType': 'Handle', '._Parent': 'Root', 'Width': '100', 'Height': '80', 'HandleType': '3'},
         'Caption': text_section(Vertical=vertical, MultiLine='1', ShowAll='1', **{'._Parent': 'Flow'}),
@@ -136,7 +137,7 @@ def test_multiline_show_all_keeps_conservative_overflow_under_parent_flow(vertic
     label = labels_in(objects)['Caption']
     assert label.get('_writingMode', 0) == int(vertical)
     assert label['_N$overflow'] == overflow
-    assert label['_enableWrapText'] is wrap
+    assert label['_enableWrapText'] is True
     assert box_for(label, objects) == (60, 22)
     if vertical == '1':
         assert any(w['code'] == 'hd_label_writing_mode_partial' and w['node'] == 'Caption'
@@ -150,7 +151,7 @@ def test_multiline_show_all_keeps_conservative_overflow_under_parent_flow(vertic
     (0, '', 0),
     (72, '补充说明' * 4, 224),
 ])
-def test_centered_handle_keeps_inline_width_with_or_without_a_sibling(sibling_y, text, measured_width):
+def test_centered_handle_preserves_declared_box_and_center_with_or_without_a_sibling(sibling_y, text, measured_width):
     sections = {
         'Flow': {'._WndType': 'Handle', '._Parent': 'Root', 'HandleType': '3',
                  'Width': '514', 'Height': '100', 'HAlign': '1', 'ContentVAlign': '1'},
@@ -168,9 +169,10 @@ def test_centered_handle_keeps_inline_width_with_or_without_a_sibling(sibling_y,
                                 visual_assets={'hdCapabilities': CAPABILITIES})
 
     label = labels_in(objects)['Caption']
-    assert box_for(label, objects) == (measured_width, 16)
+    assert box_for(label, objects) == (514, 20)
     assert label['_N$overflow'] == 0
-    assert not label['_enableWrapText']
+    assert label['_enableWrapText']
+    assert objects[builder.node_ids['Caption']]['_anchorPoint']['y'] == .5
     assert objects[builder.node_ids['Caption']]['_trs']['array'][:2] == [0, -31]
     assert builder.layout_arrangements['Flow']['layout_type'] == 4
     assert 'wrapInline' in builder.visual_bindings['Caption']

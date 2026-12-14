@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from ini_to_prefab.core import add_position_widgets
 from ini_to_prefab.hd_size_anchor import SizeAnchor
 from ini_to_prefab.hd_size_widget_graph import _layout_fields, bind_size_widgets, WIDTH, HEIGHT, SIZE, POSITION
 from ini_to_prefab.planning import execute_plan
@@ -193,6 +194,64 @@ def test_wrap_splits_one_label_across_rows_without_multiline_or_richtext_keys(fo
         assert any(w['code'] == 'hd_wrap_ttf_spacing' for w in report['warnings'])
 
 
+@pytest.mark.parametrize('flags', [{}, {'AutoSize': '0', 'ShowAll': '1', 'VAlign': '0'}])
+def test_ganpei_inline_multiline_keeps_declared_box_while_wrap_uses_glyph_width(flags):
+    title = {'._WndType': 'Text', 'Width': '300', 'Height': '17', 'MultiLine': '1',
+             'OrgText': '1', '$Text': '标题', **flags}
+    meta = dict(resolved='标题', fontSize=15, color=[255]*4, measurementKnown=True,
+                lineCount=1, lineBoxes=[dict(x=0, y=0, w=264, h=17)])
+    b, objects, report = flow({'Text_GanpeiTitle1': (0, 0, 264, 17), 'Next': (264, 0, 30, 17)},
+        owner={'Width': '299', 'Height': '260'}, items={'Text_GanpeiTitle1': title},
+        metadata={'Text_GanpeiTitle1': meta})
+    add_position_widgets(objects, b.sections, 'Root', report, b.layout_facts)
+    label = labels_in(objects)['Text_GanpeiTitle1']
+    node = objects[label['node']['__id__']]
+    assert (node['_contentSize']['width'], node['_contentSize']['height']) == (300, 17)
+    assert (node['_anchorPoint']['x'], node['_anchorPoint']['y']) == (.5, 1)
+    assert node['_trs']['array'][:2] == [.5, 130]
+    assert label['_N$overflow'] == 0 and label['_enableWrapText'] and label['_lineHeight'] == 17
+    assert layout_of(objects)['_N$layoutType'] == 4
+    assert b.visual_bindings['Flow']['layoutArrangement']['maxInitialOffset'] == 0
+    assert not any(objects[r['__id__']]['__type__'] == 'cc.Widget' for r in node['_components'])
+    binding = b.visual_bindings['Text_GanpeiTitle1']['wrapInline']
+    assert binding['declaredSizeMapped'] and binding['multiLine'] and not binding['autoSize']
+    assert binding['showAll'] and binding['standaloneOverflow'] == 'ResizeHeight'
+    warning, = (w for w in report['warnings'] if w['code'] == 'hd_wrap_inline_overflow')
+    assert warning['node'] == 'Text_GanpeiTitle1'
+    assert warning['source'] == {'Width': '300', 'Height': '17', 'MultiLine': '1', **flags}
+
+
+@pytest.mark.parametrize(('extra', 'size', 'anchor_y', 'position', 'wrap'), [
+    ({'HAlign': '2', 'VAlign': '2'}, (80, 40), 0, (-30, 18), True),
+    ({'PivotY': '0.25'}, (30, 17), .75, (-5, 30.75), True),
+    ({'AutoSize': '1'}, (30, 17), .5, (-5, 26.5), False),
+    ({'MultiLine': '0'}, (30, 17), .5, (-5, 26.5), False),
+])
+def test_inline_multiline_respects_alignment_pivots_and_auto_size(extra, size, anchor_y, position, wrap):
+    text = {'._WndType': 'Text', 'Width': '80', 'Height': '40', 'MultiLine': '1',
+            'OrgText': '1', '$Text': '说明', **extra}
+    b, objects, report = flow({'Text': (30, 10, 30, 17)}, items={'Text': text})
+    node = objects[b.node_ids['Text']]
+    assert (node['_contentSize']['width'], node['_contentSize']['height']) == size
+    assert node['_anchorPoint']['y'] == anchor_y
+    assert node['_trs']['array'][:2] == list(position)
+    assert labels_in(objects)['Text']['_enableWrapText'] is wrap
+    assert any(w['code'] == 'hd_wrap_inline_overflow' for w in report['warnings']) is wrap
+    if 'PivotY' in extra:
+        assert not b.visual_bindings['Text']['wrapInline']['declaredSizeMapped']
+
+
+def test_inline_multiline_keeps_measured_box_when_another_item_uses_it_as_an_anchor():
+    b, objects, _ = flow({'Text': (0, 0, 30, 17), 'Other': (30, 0, 10, 10)}, caps={}, items={
+        'Text': {'._WndType': 'Text', 'Width': '80', 'Height': '40', 'MultiLine': '1'},
+        'Other': {'AnchorDst': '../Text', 'AnchorArgs': 'TOPLEFT,TOPRIGHT,0,0'},
+    })
+    node = objects[b.node_ids['Text']]
+    assert (node['_contentSize']['width'], node['_contentSize']['height']) == (30, 17)
+    assert not b.visual_bindings['Text']['wrapInline']['declaredSizeMapped']
+    assert labels_in(objects)['Text']['_enableWrapText']
+
+
 @pytest.mark.parametrize('font,kind', [('test.ttf', 'TTF'), ('test.fnt', 'BMFont')])
 def test_inline_fonts_ignore_stale_target_flags(font, kind):
     b, objects, _ = mixed(font=font, caps=dict(layoutWrap=False, layoutWrapTTF=False, layoutWrapBMFont=False))
@@ -288,7 +347,8 @@ def test_wrap_preview_does_not_claim_to_have_measured_inline_text(tmp_path, monk
         'Flow', 'Icon', 'Text', 'Tail'}
 
 
-def test_installed_wrap_layout_and_label_round_trip(tmp_path):
+@pytest.mark.parametrize('multiline', [False, True])
+def test_installed_wrap_layout_and_label_round_trip(tmp_path, multiline):
     if not shutil.which('node') or not (EXPORTER / 'bin/flatc.exe').is_file():
         pytest.skip('requires installed DX exporter and Node')
     manifest = {'inputs': []}
@@ -296,7 +356,8 @@ def test_installed_wrap_layout_and_label_round_trip(tmp_path):
     assert all(manifest['hdCapabilities'][k] for k in ('layoutWrap', 'layoutWrapTTF', 'layoutWrapBMFont'))
     subprocess.run(['node', Path(__file__).with_name('verify_layout_cell_margin.js'), DX.parent / 'engine'],
                    check=True, timeout=30)
-    _, objects, _ = mixed(caps=manifest['hdCapabilities'])
+    caption = {'MultiLine': '1', 'Width': '100', 'Height': '17'} if multiline else {}
+    _, objects, _ = mixed(caps=manifest['hdCapabilities'], caption=caption)
     prefab = tmp_path / 'Wrap.prefab'
     generation = execute_plan(plan_for(objects), prefab, tmp_path / 'generation.json')
     assert generation['ok'] and generation['validation']['errors'] == 0
@@ -309,4 +370,7 @@ def test_installed_wrap_layout_and_label_round_trip(tmp_path):
     assert layout['wrapItemVerticalAlign'] == 1 and layout['verticalDirection'] == 1
     label = tree['children'][1]['object']
     assert label['fontType'] == 'TTF' and label.get('overflowType', 'None') == 'None'
-    assert label['lineHeight'] == 16 and not label.get('enableWrap')
+    assert label['lineHeight'] == 16 and label.get('enableWrap', False) is multiline
+    if multiline:
+        assert label['node']['anchorPoint']['y'] == 1
+        assert label['node']['contentSize'] == {'w': 100, 'h': 17}

@@ -85,7 +85,7 @@ INI 的图片选项「通用透明度」对应 `Image.CommonAlpha`，默认关�
 
 横排单行普通文字同时声明 `AutoSize=1` 和 `ShowAll=0` 时，旧端先按文本测量尺寸。DX 使用 `cc.Label` 的 `None` 保持该行为，例如 `LoginRename.ini` 的两条改名提示。转换报告在 `labelAutoSize` 记录此映射。多行宽度、父布局、挂靠、交互热区及富文本约束仍按原规则处理。
 
-固定边长的 `ShowAll=1`、`MultiLine=1` 文字保留源换行限制。横排固定宽度、自动增高，竖排固定高度、自动扩宽。在保留静态位置的居中 Handle 中，如果横排文字独占一行、文字居中且声明宽度等于整行宽度，转换器保留该宽度和行中心，生成 `ResizeHeight` 并开启自动换行。例如 `Text_SkipAnimation_Comment` 的初始文案占 224 像素，换行宽度为 514 像素。父级仍按源快照放置各行。
+固定边长的 `ShowAll=1`、`MultiLine=1` 文字在可独立调整尺寸时保留源换行限制。横排使用 `ResizeHeight` 固定宽度、自动增高，竖排使用 `ResizeWidth` 固定高度、自动扩宽。由父级 Wrap 拆行的文字按 §3.13 转换。
 
 父级 Layout、同排子项、锚点或子节点依赖原文字框时，横排沿用先前的转换结果，竖排用 `Clamp` 保留原框和换列。竖排裁剪使用 DX 的字形度量和标点规则，负间距使用 DX 支持的零值。边界条件与无法等价的源设置写入 `visualBindings.<文字>.labelWritingMode` 和 `hd_label_writing_mode_partial`。
 
@@ -198,6 +198,10 @@ DX r7137 为现有 `cc.Widget` 增加两个独立的全屏目标。转换器分�
 | `RowSpacing` | `_N$spacingY` | 只在相邻行之间加入，同行间距为 0 |
 
 **行内文字。** KGUI 在自动换行 Handle 内按 `Text.RichText` 判断文字是否参与行内拆分，缺省开启，即使没有写 `MultiLine` 也生效。可行内排版的横排纯文字具有可识别的字体时，保留原节点与本地化引用，写 `cc.Label + Overflow.NONE`，由 Wrap 根据剩余宽度拆行。有可靠度量时，文字行高取源字高。缺少分行度量时保留 Label 行高，由引擎测量文字。BMFont 通过 Label 的 `_spacingX` 导出 `bitmapSpacingX`。TTF 的额外字间距无法等价测量时记录 `hd_wrap_ttf_spacing`。空行内 Label 不占空间。固定尺寸的 `RichText=0` 使用独立的 Clamp 文字框，可能裁剪全显内容时记录告警。
+
+**行内多行文本的初始属性。** 横排文字声明正宽高、`MultiLine=1`、`AutoSize=0`、`ShowAll=1` 时，Prefab 保留声明宽高并开启 Label 的多行开关。声明宽高后未写 `AutoSize` 等效于 0，未写 `ShowAll` 等效于 1。锚点 Y 按 `VAlign` 的顶、中、底分别写 1、0.5、0，缺省为顶部。转换器补偿初始坐标以保持文字对齐位置。自定义轴心、变换或锚点依赖与调整冲突时保留原矩形和轴心。
+
+例如 `LoginRoleList.ini` 的 `Text_GanpeiTitle1` 初始宽高为 300 × 17，锚点 Y 为 1。父级 `Handle_New_0` 宽 299，刷新时按字形占宽排列下一段文字。DX 只有在 `Overflow.NONE` 下才允许 Wrap 拆分文字，此时 Label 的多行开关保留在文件中，实际换行由 Wrap 控制。转换报告在 `wrapInline` 中记录源属性、默认值、声明尺寸是否写入和独立排版对应的 `ResizeHeight`，并以 `hd_wrap_inline_overflow` 提示这一限制。
 
 **适用范围。** `HandleType=1/2` 仅在直属矩形子项高度固定且均符合行高时使用 Wrap。`HandleType=4` 只映射排列，聊天业务逻辑留给脚本。普通 Handle 的 `AutoSize` 可能同时改变宽高，继续按原规则处理。树、Tab 分栏、WndContainer 和显式滚动布局保留专用路径。
 

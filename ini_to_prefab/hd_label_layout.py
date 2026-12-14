@@ -122,7 +122,7 @@ def text_anchor_targets(builder):
     return targets
 
 
-def text_resize_conflict(builder, name, cfg, label, axes):
+def text_resize_conflict(builder, name, cfg, label, axes, *, inline=False):
     owner_id = label['node']['__id__']
     # An interaction Text already has a separate display child. Its alignment
     # Widget positions it within the source interaction rectangle without resizing it.
@@ -141,6 +141,9 @@ def text_resize_conflict(builder, name, cfg, label, axes):
     transforms = (('PivotX', .5), ('PivotY', .5), ('PivotScaleX', 1), ('PivotScaleY', 1), ('PivotRotate', 0))
     if any(_num(cfg.get(key), default) != default for key, default in transforms):
         return '文字的自定义轴心或变换依赖原文字框'
+    if inline:
+        # Wrap measures the glyphs itself. It does not pack the initial Label box.
+        return None
     parent = builder.objects[owner['_parent']['__id__']]
     components = (builder.objects[ref['__id__']] for ref in parent['_components'])
     if any(component['__type__'] == 'cc.Layout' and component.get('_enabled', True) and
@@ -190,6 +193,35 @@ def _full_text_mode(builder, name, cfg, label, vertical, multiline):
     return (RESIZE_WIDTH if vertical else RESIZE_HEIGHT), None
 
 
+def _preserve_inline_multiline_box(builder, name, cfg, label, binding):
+    """Keep the authored box until Wrap lays out the text across sibling boundaries."""
+    if not (_literal_text_flag(cfg.get('MultiLine')) and fixed_text_box(cfg) and source_show_all(cfg)):
+        return
+    source = {key: cfg[key] for key in ('Width', 'Height', 'MultiLine', 'AutoSize', 'ShowAll',
+                                       'HAlign', 'VAlign', 'RichText') if key in cfg}
+    label['_enableWrapText'] = True
+    conflict = text_resize_conflict(builder, name, cfg, label, (0, 1), inline=True)
+    if not conflict:
+        node = builder.objects[label['node']['__id__']]
+        size, anchor, pos = node['_contentSize'], node['_anchorPoint'], node['_trs']['array']
+        width, height = _num(cfg['Width']), _num(cfg['Height'])
+        # Keep the measured alignment point fixed when replacing the glyph bounds.
+        # Leave anchor X alone and put anchor Y on the aligned edge or center.
+        align_x = (0., .5, 1.)[max(0, min(2, label['_N$horizontalAlign']))]
+        align_y = (1., .5, 0.)[max(0, min(2, label['_N$verticalAlign']))]
+        pos[0] += (anchor['x'] - align_x) * (width - size['width'])
+        pos[1] += (align_y - anchor['y']) * size['height']
+        anchor['y'] = align_y
+        size.update(width=width, height=height)
+    binding.update(source=source, multiLine=True, autoSize=False, showAll=True,
+                   declaredSizeMapped=not conflict, standaloneOverflow='ResizeHeight')
+    reason = '行内文字保留多行开关。Wrap 仅对 Overflow.NONE 拆行，无法同时启用独立的调整高度。'
+    if conflict:
+        reason += f'{conflict}，保留原排版矩形和轴心。'
+    builder.report['warnings'].append({'code': 'hd_wrap_inline_overflow', 'node': name,
+                                       'source': source, 'reason': reason})
+
+
 def bind_label_writing_modes(builder):
     caps = builder.visual_assets.get('hdCapabilities', {})
     facts = (builder.visual_facts or {}).get('nodes', {})
@@ -210,6 +242,7 @@ def bind_label_writing_modes(builder):
                 if plan['lineHeight'] is not None:
                     label['_lineHeight'] = plan['lineHeight']
                 binding = {'font': plan['font'], 'lineHeight': label['_lineHeight'], 'overflow': 'None'}
+                _preserve_inline_multiline_box(builder, name, cfg, label, binding)
                 if plan['font'] == 'BMFont':
                     binding['bitmapSpacingX'] = label['_spacingX']
                 elif label['_spacingX']:

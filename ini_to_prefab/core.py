@@ -1817,7 +1817,8 @@ class PrefabBuilder:
         from .hd_label_layout import bind_label_overflow, bind_label_writing_modes, text_anchor_targets
         caps = self.visual_assets.get('hdCapabilities', {})
         text_layout_caps = ('labelVertical', 'labelResizeHeight', 'richLocalization')
-        self.text_anchor_targets = text_anchor_targets(self) if any(caps.get(key) for key in text_layout_caps) else set()
+        self.text_anchor_targets = (text_anchor_targets(self) if self.layout_arrangements
+                                    or any(caps.get(key) for key in text_layout_caps) else set())
         root = self.root_name
         root_id = self._node(root, None, None)
         self.objects[0]["data"] = {"__id__": root_id}
