@@ -2,9 +2,10 @@ from collections import OrderedDict
 
 import pytest
 
-from ini_to_prefab.core import PrefabBuilder
+from ini_to_prefab.core import PrefabBuilder, add_position_widgets
+from ini_to_prefab.hd_widget_graph import _export_nodes, _source_components
 from ini_to_prefab.planning import EXISTING_COMPONENT_TYPES, execute_plan, symbolic_plan
-from ini_to_prefab.toolkit import read_json, verify_tools
+from ini_to_prefab.toolkit import call_json, read_json, verify_tools
 
 
 class Resolver:
@@ -113,7 +114,71 @@ def test_native_editbox_keeps_correct_references_and_placeholder_styles():
     assert text['__type__'] == placeholder['__type__'] == 'cc.Label'
     assert text['_string'] == '\u25cf' * 6
     assert placeholder['_N$file'] == {'__uuid__': 'font2'} and placeholder['_fontSize'] == 24
+    text_node = objs[text['node']['__id__']]
+    assert text_node['_contentSize']['width'] == 90 and text_node['_contentSize']['height'] == 32
     node = objs[placeholder['node']['__id__']]
-    assert node['_contentSize']['width'] == 90 and node['_contentSize']['height'] == 32
+    assert node['_contentSize']['width'] == 100 and node['_contentSize']['height'] == 40
     assert node['_opacity'] == 123 and node['_color']['r'] == 250
-    assert any(w['code'] == 'native_behavior_partial' and w['node'] == 'Edit' for w in report['warnings'])
+    warning, = [w for w in report['warnings'] if w['code'] == 'native_behavior_partial' and w['node'] == 'Edit']
+    assert warning['source']['PaddingLeft'] == '4' and warning['source']['PlaceholderHAlign'] == '2'
+
+
+@pytest.mark.parametrize('settings, text_edges, placeholder_edges', [
+    ({}, (0, 0, 0, 0), (0, 0, 0, 0)),
+    ({'PaddingLeft': '4', 'PaddingRight': '6', 'PaddingTop': '3', 'PaddingBottom': '5',
+      'PlaceholderLeft': '7.5', 'PlaceholderTop': '2', '$Text': 'value', 'OrgText': '1'},
+     (4, 6, 3, 5), (7.5, 0, 2, 0)),
+])
+def test_editbox_stretches_only_internal_nodes(settings, text_edges, placeholder_edges):
+    builder, objects, report = build({
+        'Edit': {'._WndType': 'WndEdit', '._Parent': 'Root', 'Width': '100', 'Height': '40', **settings},
+        'Icon': {'._WndType': 'WndWindow', '._Parent': 'Edit', 'Width': '16', 'Height': '16'},
+    })
+    add_position_widgets(objects, builder.sections, 'Root', report)
+    edit = next(o for o in objects if o['__type__'] == 'cc.EditBox')
+    owner = objects[edit['node']['__id__']]
+    children = [objects[r['__id__']] for r in owner['_children']]
+    assert [n['_name'] for n in children] == ['BACKGROUND_SPRITE', 'TEXT_LABEL', 'PLACEHOLDER_LABEL', 'Icon']
+    assert [n['_active'] for n in children[:3]] == [True, bool(settings.get('$Text')), not settings.get('$Text')]
+    counts, projected = _export_nodes(objects, _source_components(objects), builder.node_ids['Root'])
+    for ref in owner['_children']:
+        assert counts[ref['__id__']] == 1 and projected[ref['__id__']] == edit['node']['__id__']
+
+    def widget(node):
+        components = [objects[r['__id__']] for r in node['_components']]
+        result, = [c for c in components if c['__type__'] == 'cc.Widget']
+        return result
+
+    for i, edges in enumerate(((0, 0, 0, 0), text_edges, placeholder_edges)):
+        child = children[i]
+        fill = widget(child)
+        assert fill['node'] == owner['_children'][i] and fill['_target'] == edit['node']
+        assert fill['_enabled'] and fill['alignMode'] == 2 and fill['_alignFlags'] == 45
+        assert all(fill['_isAbs' + side] for side in ('Left', 'Right', 'Top', 'Bottom'))
+        assert (fill['_left'], fill['_right'], fill['_top'], fill['_bottom']) == edges
+        left, right, top, bottom = edges
+        size = child['_contentSize']
+        assert (size['width'], size['height']) == (100 - left - right, 40 - top - bottom)
+        assert child['_trs']['array'][:2] == ([0, 0] if i == 0 else [-50 + left, 20 - top])
+    icon = widget(children[3])
+    assert icon['alignMode'] == 1 and icon['_alignFlags'] == 9
+
+
+def test_editbox_resize_updates_visible_label_and_background(tmp_path):
+    _, objects, _ = build({'Edit': {'._WndType': 'WndEdit', '._Parent': 'Root', 'Width': '100', 'Height': '40',
+        'PaddingLeft': '4', 'PaddingRight': '6', 'PaddingTop': '3', 'PaddingBottom': '5',
+        'PlaceholderLeft': '7', 'PlaceholderTop': '2', '$Placeholder': 'hint', 'OrgPlaceholder': '1'}})
+    path = tmp_path / 'assets/Prefab/Root.prefab'
+    (tmp_path / 'project.json').write_text('{"version":"2.4.9","ui_solution":"hd"}', encoding='ascii')
+    result = execute_plan(plan_for(objects), path, tmp_path / 'generation.json')
+    assert result['ok'] and result['validation']['errors'] == 0
+    resize = [{'id': axis, 'node': {'path': 'Root/Edit'}, 'property': '_contentSize.' + axis, 'value': value}
+              for axis, value in [('width', 160), ('height', 50)]]
+    show_text = [{'id': role, 'node': {'path': 'Root/Edit/' + role}, 'property': '_active', 'value': active}
+                 for role, active in [('TEXT_LABEL', True), ('PLACEHOLDER_LABEL', False)]]
+    for edits, role, expected in [(resize, 'PLACEHOLDER_LABEL', (153, 48)), (resize + show_text, 'TEXT_LABEL', (150, 42))]:
+        trial = call_json('prefab_render', 'query', path, '--request', '-', request={'trial': edits})['data']['trial']
+        assert trial['applied']
+        changes = {(c['path'], c['field']): c['after'] for c in trial['layoutChanges']}
+        for name, size in [('BACKGROUND_SPRITE', (160, 50)), (role, expected)]:
+            assert tuple(changes['Root/Edit/' + name, 'contentSize.' + axis] for axis in ('width', 'height')) == size

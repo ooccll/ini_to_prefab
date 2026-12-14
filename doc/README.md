@@ -109,7 +109,9 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 可运行 `node tests/verify_layout_cell_margin.js` 核对 DX 引擎的换行、动态居中与空文字行为。使用已配置 DX 引擎的 Creator 2.4.9 时，可运行 `python tests/verify_dynamic_centering.py` 在隔离工程中检查连续更新 Label 后的居中、节点身份和兄弟位置。验证工程和报告仅写入 `temp/dynamic-centering/`。
 
-**节点定位。** 转换后的普通子节点使用已有 `cc.Widget`，默认按 `ON_WINDOW_RESIZE`（序列化值 `1`）刷新。HD 尺寸跟随节点使用 `ALWAYS`（值 `2`），目标改尺寸时同一个 Widget 也会刷新位置。普通非文字节点默认使用 Left/Top。文字节点按旧 INI 的 `HAlign/VAlign` 映射 Anchor 和 Widget，水平左、中、右对应 `LEFT`、`HORIZONTAL_CENTER`、`RIGHT`，垂直上、中、下对应 `TOP`、`VERTICAL_CENTER`、`BOTTOM`。直接父级 `AnchorArgs` 优先于测量结果，因此父级居中的文字会保留 HorizontalCenter/VerticalCenter。根节点由 Prefab 使用方定位。Layout、ScrollView 内容、滚动条滑块和 EditBox 内部节点由对应原生组件控制。运行期间脚本可调整 Widget 偏移或显式刷新布局。转换报告的 `positioning` 字段记录每个节点的定位方式、对齐值和跳过原因。
+**节点定位。** 转换后的普通子节点使用已有 `cc.Widget`，默认按 `ON_WINDOW_RESIZE`（序列化值 `1`）刷新。HD 尺寸跟随节点使用 `ALWAYS`（值 `2`），目标改尺寸时同一个 Widget 也会刷新位置。普通非文字节点默认使用 Left/Top。文字节点按旧 INI 的 `HAlign/VAlign` 映射 Anchor 和 Widget，水平左、中、右对应 `LEFT`、`HORIZONTAL_CENTER`、`RIGHT`，垂直上、中、下对应 `TOP`、`VERTICAL_CENTER`、`BOTTOM`。直接父级 `AnchorArgs` 优先于测量结果，因此父级居中的文字会保留 HorizontalCenter/VerticalCenter。根节点由 Prefab 使用方定位。Layout、ScrollView 内容和滚动条滑块由对应原生组件控制。运行期间脚本可调整 Widget 偏移或显式刷新布局。转换报告的 `positioning` 字段记录每个节点的定位方式、对齐值和跳过原因。
+
+**输入框尺寸跟随。** 转换 `WndEdit` 时，工具给三个自动生成的子节点添加四边拉伸的 `cc.Widget`，目标为父 EditBox，刷新模式为 `ALWAYS`。`BACKGROUND_SPRITE` 四边为 0。`TEXT_LABEL` 使用 `PaddingLeft/Right/Top/Bottom`。`PLACEHOLDER_LABEL` 使用独立的 `PlaceholderLeft` 和 `PlaceholderTop`，右、下为 0。未配置的边距默认为 0。INI 中另行声明的子控件沿用各自的布局规则。
 
 | 功能 | 当前转换方式 | 未等价部分 |
 | --- | --- | --- |
@@ -118,7 +120,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 | 按钮 / 复选框 | HD 支持普通按钮四态字体和特效、勾选框八态图和特效及五项字体。分页继续使用 ToggleObject/ToggleGroup | 多帧状态组、独立禁用悬停和无法唯一绑定的文字或特效保留源证据及告警 |
 | Animate | 优先复用界面目录中与节点同名的 `.anim`。缺少片段时，按源 UITex 动画组的帧序、每帧毫秒数、方向和循环次数生成 `assets/Animation/<Prefab 相对目录>/<Prefab 名>/<节点名>.anim`，绑定到 `cc.Animation` 并自动播放。重新转换沿用已有片段和 UUID。LoopCount=0 保持静止 | 候选有歧义、资源损坏、缺帧或帧间隔无法还原时保留静态画面并记录告警。播放使用 Cocos 累计时间，卡顿后的当前帧可能与旧客户端不同 |
 | Text | 使用 Label。支持相应能力的 DX 可转换竖排、列方向和间距。多行全显在文字框可扩张时使用横排 ResizeHeight 或竖排 ResizeWidth。[Wrap 行内多行文本](dx-feature-integration.md#313-wrap-自动换行)保留声明宽高、多行开关和垂直对齐对应的锚点，使用 Overflow.NONE 由父级拆行。在已映射的 FlexHandle Grid 内，固定宽高文字沿用固定排版尺寸。刷新后的差异记录在 layoutRefresh | 支持相应开关的 DX 可转换横排单行固定框的 `AutoEtc` 与 `AutoTip`。不能等价表达的文字排版记录源设置与告警 |
-| WndEdit | 数字（`Type=0` 或缺省）映射为 `NUMERIC(2)`。英文（`Type=1`）和汉字（`Type=2`）在 `MultiLine=0` 或缺省时使用 `SINGLE_LINE(6)`，在 `MultiLine=1` 时使用 `ANY(0)`。密码框启用密码遮罩，文本密码使用 `SINGLE_LINE(6)`。保留文本和占位标签、背景组件引用、独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 英文模式也可输入中文。输入模式和源约束的差异见 `editbox_input_mode_partial` 告警。初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox |
+| WndEdit | 数字（`Type=0` 或缺省）映射为 `NUMERIC(2)`。英文（`Type=1`）和汉字（`Type=2`）在 `MultiLine=0` 或缺省时使用 `SINGLE_LINE(6)`，在 `MultiLine=1` 时使用 `ANY(0)`。密码框启用密码遮罩，文本密码使用 `SINGLE_LINE(6)`。保留文本和占位标签、背景组件引用、独立字符串表、字体、颜色和透明度 | 英文模式也可输入中文。输入模式和源约束的差异见 `editbox_input_mode_partial` 告警。四边拉伸无法保证占位文字的最小单行高度。当前 HD 导出器保留三个子节点、挂靠目标和边距，但固定写入 `isAlignOnce=true`，游戏内改尺寸后的刷新取决于客户端 |
 | WndNewScrollBar | HD 工程把直属轨道、滑块及方向按钮绑定到 `cc.Scrollbar` 和 `cc.ScrollView`，按源步长换算滚轮与按钮位移。满足迁移条件的同级方向按钮移入轨道 | 无法迁移的方向按钮、不能等价的翻页距离、双轴滚轮和滚动动画在报告中说明。旧工程沿用已有的显示同步映射 |
 | FlexHandle / WndFlexContainer | DX 按主轴和对齐方式生成横排、竖排、Grid 或 Wrap。WndFlexContainer 的直属 Handle 留在排版层外。支持固定外边距、经核实的自动长度和单个窗口填满行内剩余宽度 | 单项填宽按初始同排占宽计算，显隐变化需业务同步。反向排列、无法核实的伸缩、自动边距等保留静态结果与告警。见 [窗口 Flex 分层](dx-feature-integration.md#wndflexcontainer) |
 

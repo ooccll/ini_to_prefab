@@ -724,9 +724,7 @@ class PrefabBuilder:
             if shadow is not None:
                 component_ids.append(shadow)
         elif typ == "WndEdit":
-            edit_components, edit_children = self._editbox(name, node_id, cfg)
-            component_ids.extend(edit_components)
-            node["_children"].extend({"__id__": child_id} for child_id in edit_children)
+            component_ids.append(self._editbox(name, node_id, cfg))
         elif typ == "WndScroll" or (typ in {"WndList", "WndTreeList", "WndFlexContainer"} and name in self.scroll_specs):
             component_ids.extend(self._scroll(name, node_id, cfg))
         elif typ in {"WndList", "WndTreeList"} and not _bool(cfg.get('AutoLength')):
@@ -1383,8 +1381,12 @@ class PrefabBuilder:
                 fields = [k for k in ('PaddingLeft', 'PaddingRight', 'PaddingTop', 'PaddingBottom',
                           'PlaceholderHAlign', 'PlaceholderVAlign', 'PlaceholderLeft', 'PlaceholderTop') if k in cfg]
             if fields:
-                self.report['warnings'].append({'code': 'native_behavior_partial', 'node': name,
-                    'fields': fields, 'reason': 'Initial properties retained; no custom component or runtime script is generated'})
+                warning = {'code': 'native_behavior_partial', 'node': name, 'fields': fields,
+                           'reason': 'Initial properties retained; no custom component or runtime script is generated'}
+                if typ == 'WndEdit':
+                    warning.update(source={k: cfg[k] for k in fields},
+                                   reason='Creator 使用 Widget 持续对齐。当前 HD 导出器写入 isAlignOnce=true，游戏内的尺寸跟随取决于客户端。')
+                self.report['warnings'].append(warning)
 
     def _editbox_input_mode(self, name: str, cfg: dict[str, str], password: bool) -> int:
         edit_type = _int(cfg.get('Type'))
@@ -1406,10 +1408,10 @@ class PrefabBuilder:
                 'inputMode': mode, 'reason': reason})
         return mode
 
-    def _editbox(self, name: str, node_id: int, cfg: dict[str, str]) -> tuple[list[int], list[int]]:
-        child_ids: dict[str, int] = {}
+    def _editbox(self, name: str, node_id: int, cfg: dict[str, str]) -> int:
+        from .hd_widget_graph import WIDGET_ALIGN_ALWAYS
+
         label_ids = {}
-        child_object_ids: list[int] = []
         password = _bool(cfg.get('Password'))
         text = self._text_value(cfg, '$Text')
         placeholder_cfg = dict(cfg, OrgText=cfg.get('OrgPlaceholder', '0'), TableType=cfg.get('PlaceholderTableType', '0'))
@@ -1419,26 +1421,24 @@ class PrefabBuilder:
                 if cfg.get(key) and not _literal_text_flag(cfg.get(flag)):
                     self.report['warnings'].append({'code': 'hd_localization_static', 'node': name,
                         'field': key, 'key': cfg[key], 'reason': 'EditBox exports this role as a static string'})
-        width, height = self._node_size(name)
-        left, right, top, bottom = (_num(cfg.get('Padding'+s)) for s in ('Left','Right','Top','Bottom'))
-        for child_name, active in (("BACKGROUND_SPRITE", True), ("TEXT_LABEL", False), ("PLACEHOLDER_LABEL", True)):
+        size = self.objects[node_id]['_contentSize']
+        width, height = size['width'], size['height']
+        padding = tuple(_num(cfg.get('Padding' + side)) for side in ('Left', 'Right', 'Top', 'Bottom'))
+        # KWndEdit positions the placeholder relative to the edit box, independently of text padding.
+        placeholder_edges = (_num(cfg.get('PlaceholderLeft')), 0, _num(cfg.get('PlaceholderTop')), 0)
+        for child_name, active, (left, right, top, bottom) in (
+            ('BACKGROUND_SPRITE', True, (0, 0, 0, 0)),
+            ('TEXT_LABEL', bool(text), padding),
+            ('PLACEHOLDER_LABEL', not text, placeholder_edges),
+        ):
             background = child_name == 'BACKGROUND_SPRITE'
-            is_placeholder = child_name == 'PLACEHOLDER_LABEL'
-            if not background: active = not bool(text) if is_placeholder else bool(text)
-            child = {"__type__": "cc.Node", "_name": child_name, "_objFlags": 0,
-                     "_migrationOrigin":{"kind":"internal","owner":name,"role":child_name},
-                     "_parent": {"__id__": node_id}, "_children": [], "_active": active, "_components": [],
-                     "_prefab": None, "_opacity": 255, "_color": _color(255, 255, 255),
-                     "_contentSize": _size(width if background else max(0,width-left-right), height if background else max(0,height-top-bottom)),
-                     "_anchorPoint": _vec2(.5,.5) if background else _vec2(0,1),
-                     "_trs": _trs(0,0) if background else _trs(-width/2+left+(_num(cfg.get('PlaceholderLeft')) if is_placeholder else 0),
-                         height/2-top-(_num(cfg.get('PlaceholderTop')) if is_placeholder else 0)), "_eulerAngles": _vec3(0, 0, 0),
-                     "_skewX": 0, "_skewY": 0, "_is3DNode": False, "_groupIndex": 0,
-                     "groupIndex": 0, "_id": ""}
-            cid = self.add(child)
-            child_object_ids.append(cid)
-            child_ids[child_name] = cid
-            if child_name == "BACKGROUND_SPRITE":
+            x, y = (0, 0) if background else (left - width / 2, height / 2 - top)
+            cid = self.add_internal_node(name, child_name, child_name, node_id,
+                                         max(0, width - left - right), max(0, height - top - bottom), x, y)
+            child = self.objects[cid]
+            child['_active'] = active
+            child['_anchorPoint'] = _vec2(.5, .5) if background else _vec2(0, 1)
+            if background:
                 components = self._sprite(name, cid, {"Image": cfg.get("Image", ""), "Frame": cfg.get("Frame", "-1"), "ImageType": "10"})
                 comp = components[0] if components else None
             else:
@@ -1452,10 +1452,10 @@ class PrefabBuilder:
                 comp = self._label(name, cid, label_cfg, use_visual=False)
                 components = [comp]
             label_ids[child_name] = comp
-            child["_components"] = [{"__id__": i} for i in components + self.text_effect_ids.get(cid, [])]
-            pref = self.add({"__type__": "cc.PrefabInfo", "root": {"__id__": 1}, "asset": {"__id__": 0},
-                             "fileId": _file_id(), "sync": False})
-            child["_prefab"] = {"__id__": pref}
+            widget_id = self._content_widget(cid)
+            self.objects[widget_id].update(alignMode=WIDGET_ALIGN_ALWAYS, _left=left, _right=right,
+                                           _top=top, _bottom=bottom)
+            child["_components"] = [{"__id__": i} for i in components + self.text_effect_ids.get(cid, []) + [widget_id]]
         edit = {"__type__": "cc.EditBox", "_name": "", "_objFlags": 0, "node": {"__id__": node_id},
                 "_enabled": True, "_string": text, "returnType": 0,
                 "maxLength": _int(cfg.get("MaxLen"), 0), "_tabIndex": 0, "editingDidBegan": [],
@@ -1466,7 +1466,7 @@ class PrefabBuilder:
                 "_N$inputFlag": 0 if password else 5,
                 "_N$inputMode": self._editbox_input_mode(name, cfg, password),
                 "_id": ""}
-        return [self.add(edit)], child_object_ids
+        return self.add(edit)
 
     def _scroll(self, name: str, node_id: int, cfg: dict[str, str]) -> list[int]:
         content_id = None

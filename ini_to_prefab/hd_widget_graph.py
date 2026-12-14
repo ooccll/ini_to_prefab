@@ -176,16 +176,9 @@ def _export_nodes(objects, components, root):
                             # the ScrollView; only its content goes through projection.
                             pending.append((track, special))
             continue
-        if edit := types.get('cc.EditBox'):
-            # EditBox does not export its native sub-label and background nodes.
-            removed = set()
-            for field in ('_N$textLabel', '_N$placeholderLabel'):
-                ref = (edit.get(field) or {}).get('__id__')
-                if ref is not None:
-                    removed.add(objects[ref]['node']['__id__'])
-            if children and not edit.get('_N$backgroundImage'):
-                removed.add(children[0])
-            children = [child for child in children if child not in removed]
+        if 'cc.EditBox' in types:
+            # Node.parse_properties has already parsed the children before EditBox
+            # removes the source references. Their Widgets survive HD export.
             special = node
         pending.extend((child, special) for child in children)
     return counts, projected
@@ -346,7 +339,7 @@ def bind_cross_widgets(objects, sections, layout, report, *, specs=None, frame_o
                 ancestor = _parent(objects, node)
                 while ancestor is not None:
                     if 'cc.EditBox' in components[ancestor]:
-                        raise ValueError('输入框内部节点可能被展平或移除')
+                        raise ValueError('输入框内部节点的跨节点挂靠未验证')
                     ancestor = _parent(objects, ancestor)
                 o = objects[node]
                 if (o['_trs']['array'][3:9] != [0, 0, 0, 1, 1, 1] or
