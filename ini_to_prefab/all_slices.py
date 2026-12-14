@@ -4,12 +4,14 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from time import monotonic
 
 from .atlas import png_size
 from .single_image import image_meta
 from .slice_plan import SlicePlan, encode_json
-from .slice_target_publish import apply_slices, pending_recovery, recover_slices
+from .atlas_publication import AtlasMutex
+from .publication import digest
 
 BORDERS = ('borderLeft', 'borderRight', 'borderTop', 'borderBottom')
 
@@ -20,7 +22,6 @@ class Preview:
     recursive: bool
     overwrite: bool
     files: list[Path]
-    recovery_pending: bool
     applied_frames: int = 0
 
 
@@ -176,29 +177,77 @@ def scan(cocos_dir, *, recursive=True, overwrite=True, log=None):
             _asset(plan, path, overwrite)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
             plan.warnings.append(dict(image=_label(plan, path), message=str(exc)))
-    return Preview(plan, recursive, overwrite, files, any(pending_recovery(r) for r in roots))
+    return Preview(plan, recursive, overwrite, files)
 
 
-def recover(plan):
-    return sum(recover_slices(r, plan.target.allowed_roots) for r in plan.target.allowed_roots)
+def _check_snapshot(path, expected):
+    if path.is_symlink() or path.resolve() != path or digest(path) != expected:
+        raise RuntimeError(f'扫描后文件已变化，请重新扫描：{path}')
+
+
+def _check_png(path, size):
+    if path.resolve() != path or png_size(path) != size:
+        raise RuntimeError(f'PNG 尺寸或路径已变化，请重新扫描：{path}')
+
+
+def _write_one(path, content, expected):
+    # Only the new bytes are staged, beside the target for atomic replacement.
+    with AtlasMutex(path):
+        stream = NamedTemporaryFile(dir=path.parent, prefix='.ui-slice-', delete=False)
+        temporary = Path(stream.name)
+        try:
+            with stream:
+                stream.write(content)
+            _check_snapshot(path, expected)
+            if expected is not None:
+                os.replace(temporary, path)
+            elif os.name == 'nt':
+                # Windows rename refuses to overwrite a newly created META.
+                os.rename(temporary, path)
+            else:
+                os.link(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _write_batch(target, log):
+    total = len(target.outputs)
+    if log:
+        log(f'正在校验资源，待写入 {total} 个文件')
+    for path in target.outputs:
+        if (not path.name.lower().endswith(('.png.meta', '.plist.meta', '.json'))
+                or not any(path != root and path.is_relative_to(root) for root in target.allowed_roots)
+                or path not in target.expected
+                or (target.expected[path] is None and path.with_suffix('') not in target.png_sizes)):
+            raise ValueError(f'无效的九宫写入目标：{path}')
+    for path, expected in target.expected.items():
+        _check_snapshot(path, expected)
+    for png, size in target.png_sizes.items():
+        _check_png(png, size)
+
+    done = 0
+    for path, content in target.outputs.items():
+        try:
+            expected = target.expected[path]
+            if expected is None:
+                png = path.with_suffix('')
+                _check_png(png, target.png_sizes[png])
+            _write_one(path, content, expected)
+        except (OSError, RuntimeError, ValueError) as error:
+            raise RuntimeError(f'已写入 {done}/{total} 个文件，已写入的更改将保留。'
+                               f'请重新扫描后继续。失败文件：{path}\n{error}') from error
+        done += 1
+        if log and (done % 50 == 0 or done == total):
+            log(f'写入资源 {done}/{total}')
 
 
 def apply(plan, *, log=None):
     target = plan.target
-    if plan.recovery_pending or any(pending_recovery(r) for r in target.allowed_roots):
-        raise ValueError('请先恢复中断的写入并重新扫描')
     if plan.applied_frames or not target.outputs:
         return 0
     if _inventory(target.allowed_roots, plan.recursive) != plan.files:
         raise ValueError('资源清单已变化，请重新扫描')
-    if log:
-        log(f'正在校验并备份 {len(target.outputs)} 个文件')
-
-    def progress(done, total):
-        if log and (done % 50 == 0 or done == total):
-            log(f'写入资源 {done}/{total}')
-
-    apply_slices(target, progress=progress)
+    _write_batch(target, log)
     plan.applied_frames = len(target.changes)
     return plan.applied_frames
 
@@ -213,5 +262,4 @@ def report(plan):
                 atlasCount=sum(p.name.lower().endswith('.plist.meta') for p in plan.files),
                 frameCount=len(target.changes) + target.unchanged,
                 changes=target.changes, matching=target.matching, unchanged=target.unchanged,
-                warnings=target.warnings, appliedFrames=plan.applied_frames,
-                recoveryPending=plan.recovery_pending)
+                warnings=target.warnings, appliedFrames=plan.applied_frames)

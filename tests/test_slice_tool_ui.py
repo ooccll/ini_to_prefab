@@ -66,29 +66,6 @@ def test_report_cannot_overwrite_cocos_asset(backend, tmp_path):
     assert backend == []
 
 
-def test_apply_recovers_before_rescanning_and_writing(backend, monkeypatch, tmp_path):
-    scanner = ui.slice_tool.scan
-    pending = True
-
-    def scan(*args, **kwargs):
-        plan = scanner(*args, **kwargs)
-        plan['recoveryPending'] = pending
-        return plan
-
-    def recover(plan):
-        nonlocal pending
-        assert plan['recoveryPending']
-        backend.append(('recover',))
-        pending = False
-
-    monkeypatch.setattr(ui.slice_tool, 'scan', scan)
-    monkeypatch.setattr(ui.slice_tool, 'recover', recover)
-    output = tmp_path / 'recovered.json'
-    assert ui.main(['--cocos-dir', '.', '--apply', '--report', str(output)]) == 0
-    assert [call[0] for call in backend] == ['scan', 'recover', 'scan', 'apply']
-    assert not json.loads(output.read_text(encoding='utf-8'))['recoveryPending']
-
-
 def test_gui_requires_fresh_preview_after_directory_edit(backend):
     tk = pytest.importorskip('tkinter')
     try:

@@ -32,7 +32,7 @@ def summary(result):
     text = (f"扫描 {result['atlasCount']} 个图集，{result['singleCount']} 张独立图，共读取 {result['frameCount']} 帧。"
             f"需修改 {len(result['changes'])} 帧，新建 {result['newMetaCount']} 份 META，无需修改 {result['unchanged']} 帧，"
             f"告警 {len(result['warnings'])} 条。")
-    return text + (' 检测到上次中断的写入，请先恢复。' if result.get('recoveryPending') else '')
+    return text
 
 
 def row_details(row):
@@ -129,6 +129,7 @@ class SliceWindow:
         self.export_button = ttk.Button(actions, text='导出报告…', command=self.export)
         for button in (self.scan_button, self.apply_button, self.export_button):
             button.pack(side='left', padx=(0, 8))
+        ttk.Label(actions, text='直接写入，不保留备份。中断后可重新扫描继续。').pack(side='left', padx=6)
         self.progress = ttk.Progressbar(actions, mode='indeterminate', length=105)
         self.progress.pack(side='right')
         self.log = ScrolledText(main, wrap='word', height=3, state='disabled')
@@ -210,10 +211,8 @@ class SliceWindow:
         for widget in self.inputs:
             widget.configure(state='disabled' if self.running else 'normal')
         self.scan_button.configure(state='disabled' if self.running or not self.paths()[0] else 'normal')
-        pending = self.result and self.result.get('recoveryPending')
-        can_apply = self.plan is not None and self.result and (pending or self.result['changes']) and not self.applied
-        self.apply_button.configure(text='恢复上次写入' if pending else '应用更改',
-                                    state='normal' if can_apply and not self.running else 'disabled')
+        can_apply = self.plan is not None and self.result and self.result['changes'] and not self.applied
+        self.apply_button.configure(state='normal' if can_apply and not self.running else 'disabled')
         self.export_button.configure(state='normal' if self.result and not self.running else 'disabled')
 
     def switch_group(self):
@@ -278,7 +277,7 @@ class SliceWindow:
         if selection:
             self.set_details(row_details(self.rows()[int(selection[0])]))
 
-    def scan(self, recover_plan=None):
+    def scan(self):
         if self.running:
             return
         cocos, recursive, overwrite = self.paths()
@@ -287,20 +286,15 @@ class SliceWindow:
         self.invalidate()
 
         def preview(log):
-            if recover_plan is not None:
-                slice_tool.recover(recover_plan)
             plan = slice_tool.scan([gui_path(p) for p in cocos], recursive=recursive, overwrite=overwrite, log=log)
             return plan, slice_tool.report(plan)
 
-        self.start('recover' if recover_plan is not None else 'scan', preview)
+        self.start('scan', preview)
 
     def apply(self):
         if self.running or self.applied or self.plan is None:
             return
         plan = self.plan
-        if self.result.get('recoveryPending'):
-            self.scan(recover_plan=plan)
-            return
         if not self.result['changes']:
             return
 
@@ -314,8 +308,7 @@ class SliceWindow:
         self.running = True
         self.controls()
         self.progress.start()
-        self.status.set({'scan': '正在扫描图片资源…', 'apply': '正在应用宫格边距…',
-                         'recover': '正在恢复上次写入并重新扫描…'}[operation])
+        self.status.set('正在扫描图片资源…' if operation == 'scan' else '正在应用宫格边距…')
         paths = self.paths()
 
         def worker():
@@ -356,10 +349,10 @@ class SliceWindow:
                 messagebox.showerror('操作失败', value, parent=self.root)
             else:
                 value, self.result = value
-                if kind in ('scan', 'recover'):
+                if kind == 'scan':
                     self.plan = value
                     self.group.set(next((key for key in GROUPS if self.result[key]), 'changes'))
-                    self.status.set(('上次写入已恢复。' if kind == 'recover' else '') + summary(self.result))
+                    self.status.set(summary(self.result))
                 else:
                     self.applied = True
                     self.status.set(f"已应用 {value} 帧，无需修改 {self.result['unchanged']} 帧，"
@@ -412,11 +405,6 @@ def main(argv=None):
             check_report_path(args.report)
         plan = slice_tool.scan(args.cocos_dir, recursive=not args.no_recursive, overwrite=not args.keep_existing)
         result = slice_tool.report(plan)
-        if args.apply and result.get('recoveryPending'):
-            slice_tool.recover(plan)
-            print('已恢复上次写入，重新扫描资源。')
-            plan = slice_tool.scan(args.cocos_dir, recursive=not args.no_recursive, overwrite=not args.keep_existing)
-            result = slice_tool.report(plan)
         print(summary(result))
         for row in result['warnings']:
             print(row_details(row))

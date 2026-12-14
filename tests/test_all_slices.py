@@ -47,7 +47,7 @@ def test_mismatch_and_concurrent_edit(atlas):
     plan = tool.scan(root)
     original = meta.read_bytes()
     game.write_bytes(b'[]')
-    with pytest.raises(RuntimeError, match='changed'):
+    with pytest.raises(RuntimeError, match='已变化'):
         tool.apply(plan)
     assert meta.read_bytes() == original
     result = tool.scan(root).target
@@ -67,25 +67,34 @@ def test_independent_sprite_and_changed_inventory(atlas):
     assert not tool.scan(root, recursive=False).target.outputs
 
 
-def test_progress_failure_rolls_back_both_files(atlas):
+def test_no_backup_and_resume_partial_write(atlas, tmp_path, monkeypatch):
     root, meta, game = atlas
     plan = tool.scan(root)
-    originals = meta.read_bytes(), game.read_bytes()
-    calls = []
+    original_meta, original_game = meta.read_bytes(), game.read_bytes()
+    replace = tool.os.replace
 
-    def interrupt(done, total):
-        calls.append((done, total))
-        if done == 2:
-            raise RuntimeError('interrupted')
+    def fail_second(source, destination):
+        if destination == game:
+            raise PermissionError('locked')
+        return replace(source, destination)
 
-    with pytest.raises(RuntimeError, match='interrupted'):
-        tool.apply_slices(plan.target, progress=interrupt)
-    assert calls == [(1, 2), (2, 2)]
-    assert (meta.read_bytes(), game.read_bytes()) == originals
-    assert not tool.pending_recovery(root)
+    with monkeypatch.context() as patch:
+        patch.setattr(tool.os, 'replace', fail_second)
+        with pytest.raises(RuntimeError, match='已写入 1/2'):
+            tool.apply(plan)
+    assert meta.read_bytes() != original_meta and game.read_bytes() == original_game
+    assert not list(root.rglob('.ui-slice-*'))
+    assert not (tmp_path / 'state').exists()
+    remaining = tool.scan(root)
+    assert set(remaining.target.outputs) == {game}
+    logs = []
+    assert tool.apply(remaining, log=logs.append) == 1
+    assert not any('备份' in line for line in logs)
+    assert not (tmp_path / 'state').exists()
+    assert not tool.scan(root).target.outputs
 
 
-def test_multiple_roots_create_meta_once_and_rollback(atlas, tmp_path):
+def test_multiple_roots_create_meta_once_without_backups(atlas, tmp_path):
     from PIL import Image
 
     root, meta, game = atlas
@@ -99,16 +108,6 @@ def test_multiple_roots_create_meta_once_and_rollback(atlas, tmp_path):
     assert report['newMetaCount'] == report['singleCount'] == report['atlasCount'] == 1
     assert report['frameCount'] == 2 and not report['warnings']
     assert not created.exists()
-    original = meta.read_bytes(), game.read_bytes(), png.read_bytes()
-
-    def interrupt(done, total):
-        if done == total:
-            raise RuntimeError('stop')
-
-    with pytest.raises(RuntimeError, match='stop'):
-        tool.apply_slices(plan.target, progress=interrupt)
-    assert not created.exists()
-    assert (meta.read_bytes(), game.read_bytes(), png.read_bytes()) == original
     assert tool.apply(plan) == 2
     data = json.loads(created.read_bytes())
     sub = data['subMetas']['a.b']
@@ -138,34 +137,22 @@ def test_missing_meta_race_and_bad_directory(atlas, tmp_path):
     assert created.read_bytes() == b'other' and meta.read_bytes() == original
 
 
-def test_recovery_deletes_only_new_meta_after_interruption(atlas, tmp_path):
-    import os
-    import subprocess
-    import sys
+def test_new_meta_created_during_write_is_preserved(atlas, monkeypatch):
     from PIL import Image
 
     root, meta, game = atlas
-    texture = tmp_path / 'Texture'
-    texture.mkdir()
-    png = texture / 'test.png'
-    Image.new('RGBA', (20, 21)).save(png)
-    original = png.read_bytes(), meta.read_bytes(), game.read_bytes()
-    code = """
-import os, sys
-from ini_to_prefab import all_slices as tool
-plan = tool.scan(sys.argv[1:])
-def stop(done, total):
-    if done == total:
-        os._exit(77)
-tool.apply_slices(plan.target, progress=stop)
-"""
-    child = subprocess.run([sys.executable, '-c', code, str(texture), str(root)],
-                           env=os.environ.copy(), timeout=30)
-    assert child.returncode == 77
-    created = texture / 'test.png.meta'
-    assert created.exists()
-    pending = tool.scan([root, texture])
-    assert pending.recovery_pending
-    assert tool.recover(pending) == 3
-    assert not created.exists()
-    assert (png.read_bytes(), meta.read_bytes(), game.read_bytes()) == original
+    png = root / 'icon.png'
+    Image.new('RGBA', (9, 9)).save(png)
+    created = root / 'icon.png.meta'
+    plan = tool.scan(root, recursive=False)
+    write = tool._write_one
+
+    def compete(path, content, expected):
+        created.write_bytes(b'external')
+        write(path, content, expected)
+
+    monkeypatch.setattr(tool, '_write_one', compete)
+    with pytest.raises(RuntimeError, match='已写入 0/1'):
+        tool.apply(plan)
+    assert created.read_bytes() == b'external'
+    assert not list(root.rglob('.ui-slice-*'))
