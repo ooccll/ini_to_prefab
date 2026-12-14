@@ -29,7 +29,7 @@ def source_ini(tmp_path):
 @pytest.fixture
 def open_app(tmp_path, monkeypatch):
     monkeypatch.setattr(gui, "home_dir", lambda: tmp_path)
-    monkeypatch.setattr(gui, "find_codex", lambda: "")
+    monkeypatch.setattr(gui, "find_codex", lambda: "local-codex")
 
     def run_inline(self, operation, callback):
         self.cancel.clear()
@@ -360,3 +360,22 @@ def test_partial_rescans_keep_other_results_and_validate_only_selected_ai(tmp_pa
         assert dynamic_load_groups(app.report) == refreshed
         assert app.table.set(refreshed[other][0], "status") == "AI 待复核"
         assert app.table.set(refreshed[panel][0], "status") == "未解析"
+
+
+def test_local_codex_ignores_saved_executable(tmp_path, open_app, monkeypatch):
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"codex":"obsolete.exe"}', encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(gui, "list_models", lambda exe, *_: calls.append(exe) or [])
+    with open_app() as app:
+        app.refresh_models()
+        assert calls == ["local-codex"]
+        app.save_settings()
+        assert "codex" not in read_json(settings)
+        monkeypatch.setattr(gui, "find_codex", lambda: "")
+        errors = []
+        monkeypatch.setattr(gui.messagebox, "showerror", lambda *args: errors.append(args))
+        app.refresh_models()
+        app.run_analysis({})
+        assert len(errors) == 2
+        assert calls == ["local-codex"]

@@ -97,7 +97,6 @@ class App:
         except (OSError, ValueError):
             settings = {}
         self.path = tk.StringVar(value=settings.get("default_root", "G:/HD/sword3-products/client/ui/Config/Default"))
-        self.exe = tk.StringVar(value=settings.get("codex", find_codex()))
         self.model = tk.StringVar(value="CLI 默认模型")
         self.effort = tk.StringVar(value="默认")
         self.search = tk.StringVar()
@@ -130,16 +129,10 @@ class App:
         self.button(source, "选择单个 INI", self.browse_ini, side="left", padx=3)
         self.button(source, "开始扫描", self.scan, side="left", padx=3)
         self.button(source, "打开已有结果", self.open_report, side="left", padx=3)
-        ai = ttk.LabelFrame(main, text="2. 可选 AI 分析 · 复用本机 Codex 登录配置", padding=8)
+        ai = ttk.LabelFrame(main, text="2. 可选 AI 分析 · 自动使用本机 Codex CLI 和登录配置", padding=8)
         ai.pack(fill="x", pady=8)
-        first = ttk.Frame(ai)
-        first.pack(fill="x")
-        ttk.Label(first, text="Codex 程序").pack(side="left")
-        ttk.Entry(first, textvariable=self.exe).pack(side="left", fill="x", expand=True, padx=8)
-        self.button(first, "选择程序", self.browse_exe, side="left", padx=3)
-        self.button(first, "读取可用模型", self.refresh_models, side="left", padx=3)
         second = ttk.Frame(ai)
-        second.pack(fill="x", pady=(8, 0))
+        second.pack(fill="x")
         ttk.Label(second, text="模型").pack(side="left")
         self.model_box = ttk.Combobox(second, textvariable=self.model, state="readonly", values=["CLI 默认模型"], width=34)
         self.model_box.pack(side="left", padx=8)
@@ -147,6 +140,7 @@ class App:
         ttk.Label(second, text="推理强度").pack(side="left")
         self.effort_box = ttk.Combobox(second, textvariable=self.effort, state="readonly", values=["默认"], width=10)
         self.effort_box.pack(side="left", padx=8)
+        self.button(second, "读取可用模型", self.refresh_models, side="left", padx=3)
         actions = ttk.Frame(ai)
         actions.pack(fill="x", pady=(7, 0))
         self.button(actions, "AI 分析选中项", self.analyze_selected, side="left", padx=3)
@@ -259,11 +253,6 @@ class App:
         path = filedialog.askopenfilename(title='选择要检测的 INI 界面', filetypes=[('INI 界面', '*.ini')])
         if path:
             self.path.set(path)
-
-    def browse_exe(self):
-        path = filedialog.askopenfilename(title="选择 codex.exe", filetypes=[("Codex", "*.exe"), ("所有文件", "*")])
-        if path:
-            self.exe.set(path)
 
     def scan(self):
         path = self.path.get()
@@ -386,7 +375,10 @@ class App:
         return [r["id"] for r in self.report["records"] if r["status"] == "unresolved" and r["id"] in selected]
 
     def refresh_models(self):
-        executable = self.exe.get()
+        executable = find_codex()
+        if not executable:
+            messagebox.showerror("未找到 Codex CLI", "请安装本机 Codex CLI 或将其加入 PATH 后重试。静态扫描仍可使用。")
+            return
         self.launch(lambda progress: list_models(executable, home_dir(), self.cancel.is_set), self.models_ready)
 
     def models_ready(self, models):
@@ -503,7 +495,10 @@ class App:
 
     def run_analysis(self, groups):
         # None is the table selection. An empty string is a group of Lua calls with no known INI.
-        executable = self.exe.get()
+        executable = find_codex()
+        if not executable:
+            messagebox.showerror("未找到 Codex CLI", "请安装本机 Codex CLI 或将其加入 PATH 后重试。静态扫描仍可使用。")
+            return
         model = self.selected_model()
         model_id = model["id"] if model else ""
         effort = "" if self.effort.get() == "默认" else self.effort.get()
@@ -581,7 +576,7 @@ class App:
 
     def save_settings(self):
         try:
-            write_json(self.settings_path, {"default_root": self.path.get(), "codex": self.exe.get()})
+            write_json(self.settings_path, {"default_root": self.path.get()})
         except OSError:
             pass
 
