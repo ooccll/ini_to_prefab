@@ -116,7 +116,7 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 | Text | 使用 Label。支持相应能力的 DX 可转换竖排、列方向和间距。多行全显在文字框可扩张时使用横排 ResizeHeight 或竖排 ResizeWidth。[Wrap 行内多行文本](dx-feature-integration.md#313-wrap-自动换行)保留声明宽高、多行开关和垂直对齐对应的锚点，使用 Overflow.NONE 由父级拆行。在已映射的 FlexHandle Grid 内，固定宽高文字沿用固定排版尺寸。刷新后的差异记录在 layoutRefresh | 支持相应开关的 DX 可转换横排单行固定框的 `AutoEtc` 与 `AutoTip`。不能等价表达的文字排版记录源设置与告警 |
 | WndEdit | 数字（`Type=0` 或缺省）映射为 `NUMERIC(2)`。英文（`Type=1`）和汉字（`Type=2`）在 `MultiLine=0` 或缺省时使用 `SINGLE_LINE(6)`，在 `MultiLine=1` 时使用 `ANY(0)`。密码框启用密码遮罩，文本密码使用 `SINGLE_LINE(6)`。保留文本和占位标签、背景组件引用、独立字符串表、字体、颜色、透明度、初始内边距和偏移 | 英文模式也可输入中文。输入模式和源约束的差异见 `editbox_input_mode_partial` 告警。初始化后对齐、输入覆盖层及动态内边距遵循原生 EditBox |
 | WndNewScrollBar | HD 工程把直属轨道、滑块及方向按钮绑定到 `cc.Scrollbar` 和 `cc.ScrollView`，按源步长换算滚轮与按钮位移。满足迁移条件的同级方向按钮移入轨道 | 无法迁移的方向按钮、不能等价的翻页距离、双轴滚轮和滚动动画在报告中说明。旧工程沿用已有的显示同步映射 |
-| FlexHandle / WndFlexContainer | DX 按主轴和换行生成横排、竖排或 Grid。横向换行需要末端对齐、同行或整组垂直对齐时，可用 Wrap。支持固定外边距和经核实的自动高度 | 反向排列、非等分伸缩、自动边距、均分与有效外边距组合等情况保留静态结果与告警。见 [DX 布局映射](dx-feature-integration.md#39-layout-居中和平均分布) |
+| FlexHandle / WndFlexContainer | DX 按主轴和对齐方式生成横排、竖排、Grid 或 Wrap。WndFlexContainer 的直属 Handle 留在排版层外。支持固定外边距、经核实的自动长度和单个窗口填满行内剩余宽度 | 单项填宽按初始同排占宽计算，显隐变化需业务同步。反向排列、无法核实的伸缩、自动边距等保留静态结果与告警。见 [窗口 Flex 分层](dx-feature-integration.md#wndflexcontainer) |
 
 `CleanDxPanel` 的外层列表宽 401，两个信息组各宽 200，默认并排，说明文字独占下一行。外层与两个信息组都使用横向起排的 `cc.Layout` Grid，尺寸模式为 NONE。组内自适应 Label 按文字测量，固定尺寸的多行说明按自己的宽度折行。支持尺寸跟随的 HD 工程继续用 Widget 让两组高度分别跟随标题高度加 10、加 0，说明宽度跟随第二组宽度加 171。业务代码更新百分比、分钟数或节点显隐后，由引擎重新排版。
 

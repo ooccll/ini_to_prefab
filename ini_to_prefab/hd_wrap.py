@@ -73,12 +73,13 @@ def project_wrap(width, height, options, padding, cells):
     return positions, height
 
 
-def measure_wrap(builder, name, options, padding, *, margins=None, inline=None, size_followers=()):
+def measure_wrap(builder, name, options, padding, *, margins=None, inline=None, size_followers=(), children=None):
     facts = (builder.layout_facts or {}).get('nodes', {})
     owner = facts.get(name, {})
     inline = inline or {}
     cells, rects = [], {}
-    children = builder.children.get(name, ())
+    if children is None:
+        children = builder.children.get(name, ())
     if not children and not options['resize']:
         return None
     bounds = _rect(owner, owner=True)

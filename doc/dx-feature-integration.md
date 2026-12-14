@@ -136,6 +136,23 @@ CLI 保存的转换计划包含工具哈希，升级预览器后需要重新生�
 
 `WndContainer_School` 保留 `Handle_Hot`、裁剪和滚动引用。260 像素宽的区域每行可放两个 87 像素的窗口。两边各留 43 像素并按行左对齐，纵向使用 DX 整组居中。这样末行只剩一项时仍与第一列对齐。DX 的主轴居中会逐行计算，Wrap 也如此。如果整个列表缩到只剩一项、容器改宽或单元格尺寸变化，固定留白可能需要调整。此类差异记录为 `wnd_container_layout_partial`，保留 Layout。详见[窗口容器转换](../ini_to_prefab/wnd_container.py)。
 
+#### WndFlexContainer
+
+旧端 `KWndFlexContainer` 只排列可见的直属子窗口。转换时，Grid、Wrap 和线性布局的边距、伸缩及首帧位置校验都只统计子窗口。若容器有直属 Handle，原节点保留背景、锚点及裁剪，工具增加一个名为 `Layout` 的子节点，按原顺序移入窗口并挂上 `cc.Layout`。初始隐藏的窗口仍在该层，显示后参与排版。没有装饰和独立裁剪需求时沿用原层级。显式滚动布局优先，未通过布局校验的容器保留静态结构。
+
+固定大小的排版层用四边距为零的 `cc.Widget` 跟随原窗口。开启 `AutoLength` 时，排版层只沿主轴拉伸，外层用 Widget 跟随排版层计算出的高度或宽度，增长时固定上边或左边。若目标不支持尺寸跟随或外层已有其它尺寸目标，分层自动长度保留静态结果并告警。
+
+以 `BaseClassWnd/SearchWnd.ini` 为例，`Wnd_Search_Logs` 的直属子节点为 `Handle_Search_MLog` 和 `Layout`。图标、输入框和清除按钮的路径增加一层 `Layout/`。同名冲突时排版层名称追加下划线，实际路径见转换报告的 `wnd_container_layout_layer.targetPaths`。动态创建子窗口、按路径查找或判断父节点时要使用新层级。
+
+横向、起点排列、允许换行的固定容器中，若当前全部窗口可见且同排，只有一个子窗口设置有效的 `FlexGrow` 和 `FlexShrink`（均至少为 1），工具核对其它固定宽度、内外边距和源布局矩形。吻合时使用仅跟随宽度的 Widget，位置由 Layout 控制。
+
+| 搜索框 | 排版方式 | 清除按钮显示时的输入框宽度 | 保持初始单行的最小宽度 |
+| --- | --- | --- | --- |
+| `Wnd_Search_Logs` | Grid，左上起排 | 190 − 28 − (5 + 16 + 4) = 137 | 155 |
+| `Wnd_Search_Logs_J` | Wrap，整组垂直居中 | 192 − 28 − (6 + 16) = 142 | 164 |
+
+`hd_flex_fill_partial` 记录伸缩项、初始宽度偏移、单行宽度下限及源字段。Widget 的宽度偏移是常量。上例隐藏清除按钮后，业务脚本需将输入框的 `sizeAnchorWidthOffset` 改为 `-28`，显示时恢复为 `-53` 或 `-50`。子项改宽、增删或容器缩窄到需要换行时也须重新计算。工具不生成业务脚本。
+
 ### 3.10 Flex 子项的四边外边距
 
 DX r6951 的 `cc.LayoutCellMargin` 可设置 Layout 直属子节点的四边外边距。目标引擎注册并消费该组件、导出器和 FlatBuffers 支持 `layoutMargin` 时，`hdCapabilities.layoutCellMargin` 为 `true`。GUI 一键转换和 CLI 计划生成使用同一能力。使用旧计划时，重新准备目标工程能力并生成转换计划即可应用新映射。
@@ -211,7 +228,7 @@ DX r7137 为现有 `cc.Widget` 增加两个独立的全屏目标。转换器分�
 
 **适用范围。** `HandleType=1/2` 仅在直属矩形子项高度固定且均符合行高时使用 Wrap。`HandleType=4` 只映射排列，聊天业务逻辑留给脚本。普通 Handle 的 `AutoSize` 可能同时改变宽高，继续按原规则处理。树、Tab 分栏、WndContainer 和显式滚动布局保留专用路径。
 
-**Flex。** 正向横排且允许换行的 FlexHandle 和 WndFlexContainer，在 `JustifyContent=2` 或需要同行、整组垂直对齐时尝试 Wrap。支持 `JustifyContent=0/1/2`、`AlignItems=1/2/3`、`AlignContent=1/2/3`。固定内外边距参与换行。固定宽度且 `AutoLength=1` 时只增长高度，空内容收至上下内边距之和。依赖逐项伸缩、反向排列、自动边距或独立自适应文字的组合不走该路径。原有平均分布仍由 Grid 处理。
+**Flex。** 正向横排且允许换行的 FlexHandle 和 WndFlexContainer，在 `JustifyContent=2` 或需要同行、整组垂直对齐时尝试 Wrap。支持 `JustifyContent=0/1/2`、`AlignItems=1/2/3`、`AlignContent=1/2/3`。固定内外边距参与换行。固定宽度且 `AutoLength=1` 时只增长高度，空内容收至上下内边距之和。除[单个子窗口填宽](#wndflexcontainer)外，依赖逐项伸缩、反向排列、自动边距或独立自适应文字的组合不走该路径。原有平均分布仍由 Grid 处理。
 
 **普通 Handle 的排版告警。** [Wrap 映射](../ini_to_prefab/hd_wrap.py)保留子节点的顺序和显隐状态。旧端未开启 `IgnoreInvisibleChild` 时，隐藏项在旧端占位，DX Wrap 会跳过这些子项，报告记录 `hd_layout_hidden_space_partial`。转换器用同一源快照的父子矩形和文字分行预测首次排版，单轴偏差超过 0.5 像素时在 `hd_layout_initial_offset` 中记录最大预测偏差。这两种情况均继续生成并启用 Wrap。预测值不代表引擎实测偏差。
 

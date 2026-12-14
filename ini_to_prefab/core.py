@@ -1658,17 +1658,15 @@ class PrefabBuilder:
             # Targets are resolved against the final export tree after simplification.
             return None
         if parent_name:
+            from .responsive import flow_controls_position
             parent_cfg = self.sections.get(parent_name, {})
             parent_type = parent_cfg.get("._WndType", "")
-            window_flow = (parent_type == "WndContainer" and _int(parent_cfg.get("ContainerType")) != 0
-                           and cfg.get("._WndType", "").startswith("Wnd"))
-            owns_placement = window_flow or parent_name in self.flex_row_grids or self.layout_arrangements.get(parent_name)
+            flow_parent = flow_controls_position(parent_cfg, cfg)
+            owns_placement = flow_parent and (parent_type == "WndContainer" or parent_name in self.flex_row_grids
+                                              or self.layout_arrangements.get(parent_name))
             if owns_placement and not any(
                     cfg.get(key) for key in ('AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs')):
                 return None  # Grid owns placement; there is no source anchor to report.
-            flow_parent = ((parent_type == "Handle" and _int(parent_cfg.get("HandleType")) != 0) or
-                           window_flow or
-                           parent_type in {"WndList", "WndTreeList", "WndFlexContainer", "FlexHandle"})
             scroll_content = parent_type == "WndScroll" and name in {
                 parent_cfg.get("ScrollHandle"), parent_cfg.get("ScrollContainer")}
             scrollbar_thumb = parent_type == "WndNewScrollBar" and parent_cfg.get("SlideBtn") == name
@@ -2235,7 +2233,9 @@ def add_position_widgets(objects: list[dict[str, Any]], sections: OrderedDict[st
             parent_section = cfg.get('._Parent')
             flex = (flex_layouts or {}).get(parent_section, {})
             layout_type = flex.get('_layoutOptions', {}).get('layout_type')
-            if layout_type in (1, 2) and source_nodes.get(parent_section) == parent_id:
+            origin = parent.get('_migrationOrigin', {})
+            flex_layer = origin.get('role') == 'wnd-container-layout' and origin.get('owner') == parent_section
+            if layout_type in (1, 2) and (source_nodes.get(parent_section) == parent_id or flex_layer):
                 from .hd_widget_graph import WIDGET_ALIGN_ALWAYS, ensure_widget
                 horizontal = layout_type == 1
                 flag = 1 if horizontal else 8

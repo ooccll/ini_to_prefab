@@ -234,6 +234,9 @@ def bind_size_widgets(objects, sections, report, specs):
     sizes = {}
     for name, spec in specs.items():
         owner, target = names.get(name), names.get(spec.target)
+        if spec.target_role and target is not None:
+            target = next((child for child in _children(objects, target)
+                           if objects[child].get('_migrationOrigin', {}).get('role') == spec.target_role), None)
         fullscreen = spec.target is None
         if owner is None or (not fullscreen and target is None):
             reason = '尺寸关联的源节点或目标节点在结构精简后不可用'
@@ -293,7 +296,8 @@ def bind_size_widgets(objects, sections, report, specs):
         attrs = {'width': 'width' in offsets, 'height': 'height' in offsets,
                  'widthOffset': offsets.get('width', 0), 'heightOffset': offsets.get('height', 0)}
         widget = ensure_widget(objects, owner, components[owner].get('cc.Widget'))
-        target = None if spec.target is None else {'__id__': names[spec.target]}
+        target_id = sizes[owner, WIDTH if attrs['width'] else HEIGHT]
+        target = None if target_id is None else {'__id__': target_id}
         widget.update(_enabled=True, alignMode=WIDGET_ALIGN_ALWAYS, sizeAnchorTarget=target,
                       sizeAnchorWidth=attrs['width'], sizeAnchorHeight=attrs['height'],
                       sizeAnchorWidthOffset=attrs['widthOffset'], sizeAnchorHeightOffset=attrs['heightOffset'])
@@ -307,4 +311,5 @@ def bind_size_widgets(objects, sections, report, specs):
                     positions.get(child, (None,))[0] == owner):
                 components[child]['cc.Widget']['alignMode'] = WIDGET_ALIGN_ALWAYS
         if name in rows:
-            rows[name].update(alignMode=WIDGET_ALIGN_ALWAYS, sizeAnchor={'target': spec.target or 'client', **attrs})
+            path = f"{spec.target}/{objects[target_id]['_name']}" if spec.target_role else spec.target or 'client'
+            rows[name].update(alignMode=WIDGET_ALIGN_ALWAYS, sizeAnchor={'target': path, **attrs})

@@ -12,6 +12,7 @@ MAX_FLOAT32 = float.fromhex('0x1.fffffep127')
 class SizeAnchor:
     target: str | None  # None is the viewport, independent of every Prefab node.
     offsets: tuple[float | None, float | None]
+    target_role: str | None = None  # Resolve an internal child of target after simplification.
 
 
 def warn_size_anchor(report, name, cfg, reason, **extra):

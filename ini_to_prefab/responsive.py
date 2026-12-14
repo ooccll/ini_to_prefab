@@ -19,6 +19,21 @@ def _nonzero(value):
         return False
 
 
+def window_flow_child(parent, child):
+    """KGUI window containers arrange child windows, independently of the root Handle."""
+    if not child.get('._WndType', '').startswith('Wnd'):
+        return False
+    kind = parent.get('._WndType')
+    return kind == 'WndFlexContainer' or (kind == 'WndContainer' and _nonzero(parent.get('ContainerType')))
+
+
+def flow_controls_position(parent, child):
+    kind = parent.get('._WndType')
+    return (kind in {'FlexHandle', 'WndList', 'WndTreeList'}
+            or (kind == 'Handle' and _nonzero(parent.get('HandleType')))
+            or window_flow_child(parent, child))
+
+
 def parent_widget(name, parent, sections, layout):
     cfg = sections[name]
     if not any(cfg.get(k) for k in ('AnchorDst', 'AnchorArgs', 'StretchAnchorDst', 'StretchAnchorArgs')):
@@ -26,10 +41,7 @@ def parent_widget(name, parent, sections, layout):
     if parent not in sections:
         return None, 'Root/client anchor requires a runtime viewport target'
     pcfg = sections[parent]
-    if (pcfg.get('._WndType') in {'WndFlexContainer', 'FlexHandle', 'WndList', 'WndTreeList'}
-            or (pcfg.get('._WndType') == 'Handle' and _nonzero(pcfg.get('HandleType')))
-            or (pcfg.get('._WndType') == 'WndContainer' and _nonzero(pcfg.get('ContainerType'))
-                and cfg.get('._WndType', '').startswith('Wnd'))):
+    if flow_controls_position(pcfg, cfg):
         return None, 'Parent layout controls placement; anchor/stretch constraints retained for review'
     allowed = {parent, 'parent', '..', '../', '..\\'}
     if cfg.get('AnchorDst') not in allowed:

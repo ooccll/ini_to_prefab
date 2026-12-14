@@ -2,7 +2,7 @@
 import math
 
 from .audit import EXTERNAL_LAYERS
-from .responsive import ANCHORS
+from .responsive import ANCHORS, flow_controls_position
 
 
 # Bare sides have no coordinate on the other axis in KGUI CalcRelativePosition.
@@ -311,10 +311,7 @@ def cross_widget_spec(name, sections, layout, *, size_anchor=None, design_sizes=
     try:
         if not parent_cfg and not viewport:
             raise ValueError('Root or external source has no parent coordinate frame')
-        if (parent_cfg.get('._WndType') in FLOW or
-                (parent_cfg.get('._WndType') == 'Handle' and int(parent_cfg.get('HandleType') or 0)) or
-                (parent_cfg.get('._WndType') == 'WndContainer' and int(parent_cfg.get('ContainerType') or 0)
-                 and _window(cfg))):
+        if flow_controls_position(parent_cfg, cfg):
             raise ValueError('Parent layout controls source placement')
         if _window(cfg) and int(cfg.get('AnchorDefault') or 0):
             raise ValueError('AnchorDefault disables the initial window position binding')

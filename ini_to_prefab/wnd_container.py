@@ -1,8 +1,10 @@
-"""Map KWndContainer's child-window flow independently of its root Handle."""
+"""Keep window layouts independent of the window's own Handle and mask."""
 
 from .core import _bool, _int, _num
 from .hd_layout_arrangement import ARRANGEMENT_FIELDS, EDGES, measure_layout_offset, record_arrangement
+from .hd_size_anchor import SizeAnchor
 from .hd_widget_graph import WIDGET_ALIGN_ALWAYS
+from .responsive import window_flow_child
 
 
 # ContainerType starts at the indicated corner. Do not reverse the input list.
@@ -88,7 +90,15 @@ def _grid(builder, name, cfg, windows, owner):
     return options, padding
 
 
-def _layout_layer(builder, name, owner_id, windows, decorations, explicit):
+def window_children(builder, name):
+    windows, decorations = [], []
+    for child in builder.children.get(name, ()):
+        participates = window_flow_child(builder.sections[name], builder.sections[child])
+        (windows if participates else decorations).append(child)
+    return windows, decorations
+
+
+def _layout_layer(builder, name, owner_id, windows, decorations, scroll_layout):
     """Introduce a same-size coordinate frame before pivots and Widget resolution."""
     owner = builder.objects[owner_id]
     size = owner['_contentSize']
@@ -108,14 +118,23 @@ def _layout_layer(builder, name, owner_id, windows, decorations, explicit):
     widget_id = builder._content_widget(layer_id)
     widget = builder.objects[widget_id]
     widget['alignMode'] = WIDGET_ALIGN_ALWAYS
-    if explicit is not None:
+    if scroll_layout is not None:
         # An explicit scroll list grows along its own axis.
-        widget['_alignFlags'] = 13 if explicit['_N$layoutType'] == 1 else 41
+        widget['_alignFlags'] = 13 if scroll_layout['_N$layoutType'] == 1 else 41
+    options = builder.flex_row_grids.get(name, {}).get('_layoutOptions', {})
+    if options.get('resize') == 1:
+        # Stretch only the main axis. The layer measures the other axis and the
+        # outer window follows it. Aligning both axes here would introduce a cycle.
+        grows_down = options['start_axis'] == 0
+        widget['_alignFlags'] = 40 if grows_down else 5
+        offsets = (None, 0) if grows_down else (0, None)
+        builder.size_anchors[name] = SizeAnchor(name, offsets, target_role='wnd-container-layout')
     layer['_components'].append({'__id__': widget_id})
     binding = builder.visual_bindings.setdefault(name, {})
     binding['windowLayout'] = dict(layer=layer_name, decorations=decorations, windows=windows,
                                     targetPaths={child: f'{layer_name}/{child}' for child in windows})
     builder.report['warnings'].append(dict(code='wnd_container_layout_layer', node=name, layer=layer_name,
+        targetPaths=binding['windowLayout']['targetPaths'],
         reason='窗口子项移入排版层，脚本查找、父节点判断和动态添加窗口需使用新层级。'))
     return layer_id
 
@@ -126,25 +145,26 @@ def bind_window_layouts(builder):
                 if obj['__type__'] == 'cc.ScrollView' and obj.get('content')}
     for name, owner_id in builder.node_ids.items():
         cfg = builder.sections[name]
-        if cfg.get('._WndType') != 'WndContainer' or not _int(cfg.get('ContainerType')):
+        flex = cfg.get('._WndType') == 'WndFlexContainer'
+        if not flex and (cfg.get('._WndType') != 'WndContainer' or not _int(cfg.get('ContainerType'))):
             continue
         owner = builder.objects[owner_id]
         components = {builder.objects[r['__id__']]['__type__']: r for r in owner['_components']}
         existing = components.get('cc.Layout')
-        explicit = builder.objects[existing['__id__']] if existing else None
-        windows, decorations = [], []
-        for child in builder.children.get(name, []):
-            is_window = builder.sections[child].get('._WndType', '').startswith('Wnd')
-            (windows if is_window else decorations).append(child)
+        if flex and not existing:
+            continue  # A rejected Flex mapping must not fall through to WndContainer's Grid.
+        layout = builder.objects[existing['__id__']] if existing else None
+        windows, decorations = window_children(builder, name)
         # DX chooses a single node type, with Layout ahead of Mask. ScrollView
         # exports its own clip and projects the children of its content node.
         target = owner_id
         if decorations or ('cc.Mask' in components and owner_id not in contents):
-            target = _layout_layer(builder, name, owner_id, windows, decorations, explicit)
-        if explicit is not None:
+            scroll_layout = layout if name not in builder.flex_row_grids else None
+            target = _layout_layer(builder, name, owner_id, windows, decorations, scroll_layout)
+        if existing:
             if target != owner_id:
                 owner['_components'].remove(existing)
-                explicit['node'] = {'__id__': target}
+                layout['node'] = {'__id__': target}
                 builder.objects[target]['_components'].append(existing)
             continue
         options, padding = _grid(builder, name, cfg, windows, owner)

@@ -354,4 +354,46 @@ assert.equal(Layout.Type.WRAP, 4);
         assert.deepEqual([row.width, row.height], [222, 21]);
     }
 }
+// SearchWnd's Handle stays outside the layout. The edit is the only child
+// whose width follows the owner; cell margins still belong to Grid / Wrap.
+for (const centered of [false, true]) {
+    const initial = centered ? 192 : 190;
+    const owner = new SceneNode('Search', initial, 24, root);
+    const art = new SceneNode('Handle', 128, 23, owner);
+    const layer = new SceneNode('Layout', initial, 24, owner);
+    const icon = new SceneNode('Icon', 28, centered ? 20 : 24, layer);
+    const edit = new SceneNode('Edit', centered ? 142 : 137, 18, layer);
+    const clear = new SceneNode('Clear', 16, 16, layer);
+    for (const node of [owner, layer, icon, edit, clear]) node.anchorX = node.anchorY = .5;
+    layer.addComponent(Widget, {_alignFlags: 45, _target: owner, alignMode: Manager.AlignMode.ALWAYS});
+    const flow = layer.addComponent(Layout, {
+        type: centered ? Layout.Type.WRAP : Layout.Type.GRID, resizeMode: Layout.ResizeMode.NONE,
+        startAxis: Layout.AxisDirection.HORIZONTAL, wrapItemVerticalAlign: 0, wrapRowReverse: false,
+        verticalDirection: centered ? Layout.VerticalDirection.CENTER : Layout.VerticalDirection.TOP_TO_BOTTOM,
+    });
+    edit.addComponent(CellMargin, {marginTop: centered ? 1 : 3});
+    clear.addComponent(CellMargin, {marginLeft: centered ? 6 : 5, marginTop: centered ? 2 : 4,
+                                    marginRight: centered ? 0 : 4});
+    const fill = edit.addComponent(Widget, {
+        sizeAnchorTarget: owner, sizeAnchorWidth: true, sizeAnchorWidthOffset: centered ? -50 : -53,
+        alignMode: Manager.AlignMode.ALWAYS,
+    });
+    function verify(width, expectedEditWidth) {
+        owner.setContentSize(width, 24);
+        Manager.updateAlignment(owner);
+        Manager.updateAlignment(layer);
+        flow.updateLayout();
+        const topLeft = node => [node.x + (layer.width - node.width) / 2, (layer.height - node.height) / 2 - node.y];
+        assert.deepEqual([art.x, art.y, layer.width, edit.width], [0, 0, width, expectedEditWidth]);
+        assert.deepEqual(topLeft(icon), [0, centered ? 2 : 0]);
+        assert.deepEqual(topLeft(edit), [28, 3]);
+        if (clear.activeInHierarchy) assert.deepEqual(topLeft(clear), [width - (centered ? 16 : 20), 4]);
+    }
+    verify(initial, centered ? 142 : 137);
+    verify(initial + 30, centered ? 172 : 167);
+    clear.setActive(false);
+    verify(initial + 30, centered ? 172 : 167);
+    fill.sizeAnchorWidthOffset = -28; // The business script must release the button's footprint.
+    verify(initial + 30, initial + 2);
+}
 console.log('DX Creator Flex layout checks passed');

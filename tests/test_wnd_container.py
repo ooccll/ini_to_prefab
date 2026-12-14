@@ -1,6 +1,7 @@
 import pytest
 
 from ini_to_prefab.core import add_position_widgets
+from ini_to_prefab.hd_size_widget_graph import bind_size_widgets
 from ini_to_prefab.planning import simplify, symbolic_plan
 from ini_to_prefab.toolkit import call_json
 from test_native_mapping import build
@@ -79,9 +80,10 @@ def test_manual_is_untouched_and_empty_or_hidden_window_flows_remain_dynamic():
         assert layout['_N$horizontalDirection'] == 2 and len(layer['_children']) == count
 
 
-def test_explicit_scroll_layout_is_isolated_and_keeps_one_content_reference():
+@pytest.mark.parametrize('kind', ['WndContainer', 'WndFlexContainer'])
+def test_explicit_scroll_layout_is_isolated_and_keeps_one_content_reference(kind):
     sections = scene()
-    sections['Group'].update(DrawStyle='1')
+    sections['Group'].update({'._WndType': kind, 'DrawStyle': '1'})
     builder, objects, report = build(sections, root={'._WndType': 'WndScroll', 'ScrollContainer': 'Group'},
                                      scroll_specs={'Root': {'content': 'Group', 'layout': 'vertical'}})
     layout, layer = grid(objects)
@@ -91,7 +93,8 @@ def test_explicit_scroll_layout_is_isolated_and_keeps_one_content_reference():
     assert mask['node'] == scroll['content'] == scroll['_N$content'] == layer['_parent']
     assert layer['_parent'] == {'__id__': builder.node_ids['Group']}
     assert all(o['_alignFlags'] == 41 for o in objects if o['__type__'] == 'cc.Widget')
-    assert any(w['code'] == 'layout_explicit_override' for w in report['warnings'])
+    assert any(w['code'] == 'layout_explicit_override' or '显式指定的 Layout' in w.get('reason', '')
+               for w in report['warnings'])
 
 
 def test_independent_handle_anchor_is_preserved_while_mask_and_grid_are_separate():
@@ -165,3 +168,135 @@ def test_dx_refresh_after_hiding_a_route_recenters_the_other_and_leaves_art_stil
     moved, = [c for c in trial['layoutChanges']
               if c['path'] == 'Root/Group/Layout/Item0' and c['field'] == 'position.x']
     assert (moved['before'], moved['after']) == (-56, 0)
+
+
+def flex_scene(sections, boxes, *, size_anchor=True):
+    rects = {name: dict(zip(('x', 'y', 'w', 'h'), box)) for name, box in boxes.items()}
+    rects['Root'] = rects['Group']
+    facts = {'clipOwners': [], 'snapshots': [{'nodes': []}], 'nodes': {
+        name: {'status': 'final', 'snapshot': 0, 'rect': rect,
+               'parentRect': rects.get(sections.get(name, {}).get('._Parent'))}
+        for name, rect in rects.items()}}
+    capabilities = {'layoutArrangement': True, 'layoutCellMargin': True, 'layoutWrap': True,
+                    'layoutAutoLength': True, 'widgetSizeAnchor': size_anchor}
+    builder, objects, report = build(sections, layout_facts=facts, visual_assets={'hdCapabilities': capabilities})
+    add_position_widgets(objects, builder.sections, 'Root', report, facts, flex_layouts=builder.flex_row_grids)
+    bind_size_widgets(objects, builder.sections, report, builder.size_anchors)
+    return builder, objects, report
+
+
+def search_scene(centered=False):
+    width, icon_height, basis, edit_width, left = (192, 20, 114, 142, 6) if centered else (190, 24, 102, 137, 5)
+    sections = {
+        'Group': {'._Parent': 'Root', '._WndType': 'WndFlexContainer', 'Width': str(width), 'Height': '24',
+                  **({'AlignContent': '2'} if centered else {})},
+        'Art': {'._Parent': 'Group', '._WndType': 'Handle', 'Width': '128', 'Height': '23',
+                'AnchorDst': 'Group', 'AnchorArgs': 'TOPLEFT,TOPLEFT,-1,0', 'FlexMarginLeft': '-1'},
+        'Icon': {'._Parent': 'Group', '._WndType': 'WndWindow', 'Width': '28', 'Height': str(icon_height)},
+        'Edit': {'._Parent': 'Group', '._WndType': 'WndEdit', 'Width': str(basis), 'Height': '18',
+                 'FlexGrow': '1', 'FlexShrink': '1', 'FlexMarginTop': '1' if centered else '3'},
+        'Clear': {'._Parent': 'Group', '._WndType': 'WndButton', 'Width': '16', 'Height': '16',
+                  'FlexMarginLeft': str(left), 'FlexMarginTop': '2' if centered else '4',
+                  'FlexMarginRight': '0' if centered else '4'},
+    }
+    boxes = {'Group': (0, 0, width, 24), 'Art': (-1, 0, 128, 23), 'Icon': (0, 2 if centered else 0, 28, icon_height),
+             'Edit': (28, 3, edit_width, 18), 'Clear': (28 + edit_width + left, 4, 16, 16)}
+    return sections, boxes
+
+
+@pytest.mark.parametrize('centered', [False, True])
+def test_search_layout_excludes_art_and_only_edit_follows_available_width(centered):
+    sections, boxes = search_scene(centered)
+    builder, objects, report = flex_scene(sections, boxes)
+    layout, layer = grid(objects)
+    owner = objects[builder.node_ids['Group']]
+    assert [objects[r['__id__']]['_name'] for r in owner['_children']] == ['Art', 'Layout']
+    assert [objects[r['__id__']]['_name'] for r in layer['_children']] == ['Icon', 'Edit', 'Clear']
+    assert layout['_N$layoutType'] == (4 if centered else 3) and layout['_resize'] == 0
+    assert layer['_contentSize'] == owner['_contentSize']
+    widgets = {objects[c['node']['__id__']]['_name']: c for c in objects if c['__type__'] == 'cc.Widget'}
+    assert widgets['Layout']['_alignFlags'] == 45 and widgets['Art']['_left'] == -1
+    assert widgets['Edit']['_alignFlags'] == 0 and widgets['Edit']['sizeAnchorWidth']
+    assert widgets['Edit']['sizeAnchorTarget'] == layer['_parent']
+    assert widgets['Edit']['sizeAnchorWidthOffset'] == (-50 if centered else -53)
+    assert 'Icon' not in widgets and 'Clear' not in widgets
+    margins = builder.visual_bindings['Group']['layoutCellMargin']
+    assert margins['maxInitialOffset'] == 0 and set(margins['target']) == {'Edit', 'Clear'}
+    assert not any(w['code'] in {'container_mapping_requires_decision', 'anchor_mapping_partial'}
+                   for w in report['warnings'])
+    fill, = [w for w in report['warnings'] if w['code'] == 'hd_flex_fill_partial']
+    assert fill['minRowWidth'] == (164 if centered else 155)
+    assert fill['childSizing']['Edit']['FlexGrow'] == '1'
+    assert builder.visual_bindings['Group']['windowLayout']['targetPaths']['Edit'] == 'Layout/Edit'
+
+
+@pytest.mark.parametrize('case', ['unsupported', 'multiple', 'hidden', 'mismatch', 'basis', 'anchor', 'wrapping'])
+def test_rejected_flex_does_not_leave_a_layer_or_synthetic_size_binding(case):
+    sections, boxes = search_scene()
+    if case == 'multiple':
+        sections['Icon']['FlexGrow'] = '1'
+    if case == 'hidden':
+        sections['Clear']['LockShowAndHide'] = '1'
+    if case == 'mismatch':
+        boxes['Clear'] = (171, 4, 16, 16)
+    if case == 'basis':
+        sections['Edit']['FlexBasis'] = '100'
+    if case == 'anchor':
+        sections['Edit']['StretchAnchorDst'] = 'Group'
+    if case == 'wrapping':
+        sections['Edit']['Width'] = '150'
+    builder, objects, report = flex_scene(sections, boxes, size_anchor=case != 'unsupported')
+    assert not any(o['__type__'] in {'cc.Layout', 'cc.LayoutCellMargin'} or o.get('_name') == 'Layout'
+                   for o in objects)
+    assert ('Edit' in builder.size_anchors) == (case == 'anchor')
+    assert any(w['code'] == 'container_mapping_requires_decision' and 'Edit' in w['childSizing']
+               for w in report['warnings'])
+
+
+def test_linear_flex_uses_layer_for_cross_axis_and_keeps_hidden_windows():
+    sections = scene(2, width=240, h=30)
+    sections['Group'] = {'._WndType': 'WndFlexContainer', '._Parent': 'Root', 'Width': '240',
+                         'Height': '40', 'Wrap': '0', 'FlexPaddingTop': '3'}
+    sections['layout'] = sections.pop('Art')
+    sections['Item1']['LockShowAndHide'] = '1'
+    builder, objects, _ = flex_scene(sections, {'Group': (0, 0, 240, 40), 'Item0': (0, 3, 112, 30),
+                                               'Item1': (0, 0, 112, 30), 'layout': (-7, -192, 0, 0)})
+    layout, layer = grid(objects)
+    assert layer['_name'] == 'Layout_' and layout['_N$layoutType'] == 1
+    assert len(layer['_children']) == 2 and not objects[builder.node_ids['Item1']]['_active']
+    for name in ('Item0', 'Item1'):
+        node = objects[builder.node_ids[name]]
+        widget, = [objects[ref['__id__']] for ref in node['_components']
+                   if objects[ref['__id__']]['__type__'] == 'cc.Widget']
+        assert widget['_alignFlags'] == 1 and widget['_top'] == 3 and widget['_target'] == layout['node']
+
+
+def test_empty_window_flex_keeps_an_insertion_layer_outside_handle_flow():
+    sections = scene(0)
+    sections['Group']['._WndType'] = 'WndFlexContainer'
+    sections['Art']['HandleType'] = '5'
+    builder, objects, _ = build(sections, visual_assets=HD)
+    layouts = {objects[obj['node']['__id__']]['_name']: obj for obj in objects if obj['__type__'] == 'cc.Layout'}
+    assert {name: obj['_N$layoutType'] for name, obj in layouts.items()} == {'Art': 2, 'Layout': 3}
+    assert builder.visual_bindings['Group']['windowLayout']['windows'] == []
+
+
+@pytest.mark.parametrize('column', [False, True])
+def test_split_auto_length_uses_one_writer_per_axis(column):
+    sections = scene(1, width=100, height=30, w=100, h=30)
+    sections['Group'] = {'._WndType': 'WndFlexContainer', '._Parent': 'Root', 'Width': '100', 'Height': '30',
+                         'FlexDirection': '0' if column else '2', 'AutoLength': '1'}
+    boxes = {'Group': (0, 0, 100, 30), 'Art': (-7, -192, 0, 0), 'Item0': (0, 0, 100, 30)}
+    builder, objects, report = flex_scene(sections, boxes)
+    layout, layer = grid(objects)
+    assert layout['_resize'] == 1
+    owner = objects[builder.node_ids['Group']]
+    assert owner['_anchorPoint'] == layer['_anchorPoint']
+    assert layer['_trs']['array'][:2] == [0, 0]
+    widgets = {objects[c['node']['__id__']]['_name']: c for c in objects if c['__type__'] == 'cc.Widget'}
+    assert widgets['Layout']['_alignFlags'] == (5 if column else 40)
+    assert widgets['Group']['sizeAnchorTarget'] == layout['node']
+    assert widgets['Group']['sizeAnchorWidth'] == column and widgets['Group']['sizeAnchorHeight'] != column
+    assert not any(w['code'] == 'hd_size_widget_static' for w in report['warnings'])
+    _, fallback, _ = flex_scene(sections, boxes, size_anchor=False)
+    assert not any(o['__type__'] == 'cc.Layout' for o in fallback)
