@@ -90,13 +90,12 @@ def test_native_button_state_fonts_and_colors_survive_handle_folding(interactive
     assert button['_labelTextColor_click']['r'] == 240
     assert button['_labelTextColor_normal']['a'] == 255
     assert not any(w['code'] == 'hd_button_fonts_static' for w in builder.report['warnings'])
-    target_name = 'Title__text' if interactive_text else 'Title'
-    assert builder.objects[button['labelTransTarget']['__id__']]['_name'] == target_name
+    assert button['labelTransTarget'] == {'__id__': builder.node_ids['Title']}
 
     objects, _, _ = simplify(builder.objects, {'sections': builder.sections, 'lua': {'evidence': []}},
                              {'collapseHandles': [{'section': 'Handle', 'luaReviewed': True, 'reason': 'test'}]})
     post = next(c for c in objects if c.get('__type__') == 'cc.Button')
-    assert objects[post['labelTransTarget']['__id__']]['_name'] == target_name
+    assert objects[post['labelTransTarget']['__id__']]['_name'] == 'Title'
     assert not any(o.get('_name') == 'Handle' for o in objects)
 
 

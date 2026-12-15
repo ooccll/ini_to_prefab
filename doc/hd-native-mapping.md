@@ -16,7 +16,11 @@
 
 若按钮已有可映射的尺寸跟随，铺满按钮的背景通过原生 Widget 随相应轴调整。源 INI 显式指定的图片尺寸和偏移按原绘图框保留。
 
-按钮的直属 Handle 只承载内容。勾选「哑窗口」且直属 Handle 勾选「鼠标事件区域」时，按钮采用 Handle 的有效矩形作为点击区域，包括 Handle 相对按钮的偏移。按钮图片、Handle 和文字仍按原来的位置显示。`EventID` 是位掩码，「鼠标事件区域」对应 512，可以与其他事件组合。「鼠标进入离开」对应 256，单独勾选时使用原按钮矩形。
+`WndButton` 和 `WndCheckBox` 下任意层级的 Handle、文字、图片、动画等 Item 即使声明了点击或悬停事件，也不额外生成 `cc.Button`。文字保留在原节点上。子树内显式声明的按钮和勾选框仍分别生成 `cc.Button` 和 `cc.Toggle`。控件以外的 Item 沿用原来的事件转换规则。
+
+勾选「哑窗口」且直属 Handle 勾选「鼠标事件区域」时，按钮采用直属 Handle 的有效矩形作为点击区域，包括 Handle 相对按钮的偏移。嵌套 Item 的区域不参与计算。按钮图片、Handle 和文字仍按原来的位置显示。`EventID` 是位掩码，「鼠标事件区域」对应 512，可以与其他事件组合。「鼠标进入离开」对应 256，单独勾选时使用原按钮矩形。
+
+例如 `SystemMenu_Left.ini` 的 `Btn_VoiceHall` 保留一个 Button，三个语音状态 Handle 和 `Animate_CurrentChannel` 均只显示内容。报告的 `visualBindings.<子项名>.itemEvents` 记录所属控件 `controlOwner`、源事件掩码和未映射的事件位。独立事件、悬停提示或 Lua 回调需要业务脚本处理。动画的「当前房间」提示保存在 `sourceTip`，可通过 `item_events_partial` 告警定位。
 
 转换报告的 `visualBindings.<按钮名>.handleHitArea` 记录源 Handle、映射结果及按钮局部坐标系中的矩形。遇到父 Layout 重排、遮罩裁剪等几何冲突时，工具保留静态布局并报告原因。由运行时改变尺寸的 Handle 以转换时的矩形为准。
 
@@ -63,7 +67,7 @@ HD 转换器为以下四种 `ImageType` 启用 `cc.SpriteExt` 的「实时背景
 
 ## 勾选框
 
-勾选框的直属 Handle 与普通按钮共用热区规则。勾选框节点上的 `cc.Toggle` 接收点击，直属 Handle 只承载内容。勾选框启用「哑窗口」且直属 Handle 的 `EventID` 含「鼠标事件区域」位（512）时，Toggle 采用 Handle 的矩形和偏移，底图与文字保留原绘制位置。组合值 768 使用同一热区，单独勾选「鼠标进入离开」（256）或关闭「哑窗口」时使用勾选框原来的点击范围。嵌套 Handle 按普通 Item 的事件规则转换。
+勾选框与[普通按钮](#普通按钮)共用子项事件和热区规则。勾选框节点上的 `cc.Toggle` 接收点击，下方各层 Item 均不额外生成 Button。勾选框启用「哑窗口」且直属 Handle 的 `EventID` 含「鼠标事件区域」位（512）时，Toggle 采用 Handle 的矩形和偏移，底图与文字保留原绘制位置。组合值 768 使用同一热区，单独勾选「鼠标进入离开」（256）或关闭「哑窗口」时使用勾选框原来的点击范围。
 
 转换报告在 `visualBindings.<勾选框名>.handleHitArea` 中记录映射结果。多个直属 Handle 同时声明热区、矩形尺寸无效或布局冲突时，保留原点击范围并记录原因。直属 Handle 的 `itemEvents` 记录源鼠标事件掩码及未实现位，旧 Lua 业务回调需在目标工程中绑定。
 

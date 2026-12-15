@@ -26,7 +26,7 @@ def test_non_mouse_events_do_not_make_buttons(event):
 @pytest.mark.parametrize('event', [None, '0', '16', '256', '512', '768', '0x311', '4096'])
 @pytest.mark.parametrize('dummy', ['0', '1'])
 @pytest.mark.parametrize('kind,component', [('WndButton', 'cc.Button'), ('WndCheckBox', 'cc.Toggle')])
-def test_button_handle_does_not_get_an_independent_button(kind, component, event, dummy):
+def test_direct_and_nested_handles_do_not_get_independent_buttons(kind, component, event, dummy):
     handle = {'._WndType': 'Handle', '._Parent': 'Button', 'Width': '60', 'Height': '40'}
     if event is not None:
         handle['EventID'] = event
@@ -38,8 +38,11 @@ def test_button_handle_does_not_get_an_independent_button(kind, component, event
     })
 
     assert [(o['node']['__id__'], o['__type__']) for o in objects
-            if o['__type__'] in {'cc.Toggle', 'cc.Button'}] == [
-        (b.node_ids['Button'], component), (b.node_ids['Item'], 'cc.Button')]
+            if o['__type__'] in {'cc.Toggle', 'cc.Button'}] == [(b.node_ids['Button'], component)]
+    nested = b.visual_bindings['Item']['itemEvents']
+    assert nested['sourceEventID'] == nested['unsupportedMask'] == 16
+    assert not nested['buttonAdded'] and not nested['nativeEvents']
+    assert any(w['node'] == 'Item' and w['code'] == 'item_events_partial' for w in report['warnings'])
     if event_mask(event) & MOUSE_EVENTS:
         binding = b.visual_bindings['ButtonHandle']['itemEvents']
         assert binding['sourceEventID'] == event_mask(event)
@@ -47,6 +50,36 @@ def test_button_handle_does_not_get_an_independent_button(kind, component, event
         assert binding['unsupportedMask'] == (event_mask(event) & ~512 if dummy == '1' else event_mask(event))
         assert bool(binding['unsupportedMask']) == any(
             w['node'] == 'ButtonHandle' and w['code'] == 'item_events_partial' for w in report['warnings'])
+
+
+@pytest.mark.parametrize('kind', ['WndButton', 'WndCheckBox'])
+def test_item_events_under_controls_keep_source_facts_without_extra_buttons(kind):
+    b, objects, report = build({
+        'Control': {'._WndType': kind, '._Parent': 'Root', 'DummyWnd': '1'},
+        'Body': {'._WndType': 'Handle', '._Parent': 'Control', 'EventID': '837'},
+        'State': {'._WndType': 'Handle', '._Parent': 'Body', 'EventID': '768'},
+        'Group': {'._WndType': 'Handle', '._Parent': 'State'},
+        'Icon': {'._WndType': 'Image', '._Parent': 'Group', 'EventID': '0x200'},
+        'Caption': {'._WndType': 'Text', '._Parent': 'Group', 'EventID': '16', 'OrgText': '1', '$Text': 'Title'},
+        'Channel': {'._WndType': 'Animate', '._Parent': 'Body', 'EventID': '768', 'LockShowAndHide': '1',
+                    'OrgTip': '1', '$Tip': '当前房间'},
+        'InnerButton': {'._WndType': 'WndButton', '._Parent': 'Control'},
+        'InnerBody': {'._WndType': 'Handle', '._Parent': 'InnerButton', 'EventID': '16'},
+        'Outside': {'._WndType': 'Handle', '._Parent': 'Root', 'EventID': '768'},
+    })
+    buttons = {objects[o['node']['__id__']]['_name'] for o in objects if o['__type__'] == 'cc.Button'}
+    assert buttons == ({'Control', 'InnerButton', 'Outside'} if kind == 'WndButton' else {'InnerButton', 'Outside'})
+    assert b.visual_bindings['Outside']['itemEvents']['buttonAdded']
+    assert b.visual_bindings['InnerBody']['itemEvents']['controlOwner'] == 'InnerButton'
+    assert not objects[b.node_ids['Channel']]['_active']
+    assert next(o for o in objects if o['__type__'] == 'cc.Label')['node'] == {'__id__': b.node_ids['Caption']}
+    for name, mask in [('State', 768), ('Icon', 512), ('Caption', 16), ('Channel', 768)]:
+        events = b.visual_bindings[name]['itemEvents']
+        assert events['controlOwner'] == 'Control'
+        assert events['sourceEventID'] == events['unsupportedMask'] == mask
+        assert not events['buttonAdded'] and not events['nativeEvents'] and 'mappedTo' not in events
+        assert any(w['code'] == 'item_events_partial' and w['node'] == name for w in report['warnings'])
+    assert b.visual_bindings['Channel']['itemEvents']['sourceTip'] == {'OrgTip': '1', '$Tip': '当前房间'}
 
 
 @pytest.mark.parametrize('kind', ['WndButton', 'WndCheckBox', 'WndPage'])

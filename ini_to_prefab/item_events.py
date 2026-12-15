@@ -17,23 +17,37 @@ def event_mask(value):
         return 0
 
 
+def _item_control_owner(builder, name):
+    """Find the nearest source Button or CheckBox before any Handle folding."""
+    if builder.sections[name].get('._WndType', '').startswith('Wnd'):
+        return None
+    while name != builder.root_name:
+        name = builder.sections[name]['._Parent']
+        if builder.sections[name].get('._WndType') in HANDLE_EVENT_OWNERS:
+            return name
+    return None
+
+
 def add_item_button(builder, name, node_id, component_ids):
     cfg = builder.sections[name]
     mask = event_mask(cfg.get('EventID'))
     if not mask & MOUSE_EVENTS:
         return
-    parent = builder.sections.get(cfg.get('._Parent'), {})
-    if cfg.get('._WndType') == 'Handle' and parent.get('._WndType') in HANDLE_EVENT_OWNERS:
+    owner = _item_control_owner(builder, name)
+    if owner is not None:
         from .core import _bool
-        # The window button owns interaction. Its geometry pass handles the
-        # dummy window's event area separately from the Handle's callbacks.
-        unsupported = mask & ~MOUSE_EVENT_AREA if _bool(parent.get('DummyWnd')) else mask
-        binding = {'sourceEventID': mask, 'mouseMask': mask & MOUSE_EVENTS, 'buttonAdded': False,
+        # Only a direct Handle contributes to the dummy control's hit rectangle.
+        direct_area = (cfg.get('._WndType') == 'Handle' and cfg.get('._Parent') == owner
+                       and _bool(builder.sections[owner].get('DummyWnd')))
+        unsupported = mask & ~MOUSE_EVENT_AREA if direct_area else mask
+        binding = {'controlOwner': owner, 'sourceEventID': mask, 'mouseMask': mask & MOUSE_EVENTS, 'buttonAdded': False,
                    'businessCallbacksMigrated': False, 'nativeEvents': [], 'unsupportedMask': unsupported}
+        if cfg.get('$Tip') and cfg['$Tip'].casefold() != 'tip':
+            binding['sourceTip'] = {key: cfg[key] for key in ('$Tip', 'OrgTip', 'TipTableType') if key in cfg}
         builder.visual_bindings.setdefault(name, {})['itemEvents'] = binding
-        if unsupported:
+        if unsupported or 'sourceTip' in binding:
             builder.report['warnings'].append({'code': 'item_events_partial', 'node': name, **binding,
-                'reason': '控件直属 Handle 保留源事件设置，独立 Item 事件和 Lua 回调未映射。'})
+                'reason': f'由 {owner} 接收交互，子项不生成独立 Button。子项的独立事件、提示和 Lua 回调未映射。'})
         return
     existing = {'cc.Button', 'cc.Toggle', 'cc.EditBox', 'cc.ScrollView', 'cc.Slider', 'cc.Scrollbar'}
     types = {builder.objects[c]['__type__'] for c in component_ids}
