@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 from .hd_size_anchor import MAX_FLOAT32
 from .item_events import HANDLE_EVENT_OWNERS, MOUSE_EVENT_AREA, event_mask
+from .layout import rect_geometry
 from .node_identity import source_node_ids, source_section
 from .transforms import multiply
 
@@ -20,9 +21,12 @@ class _Rect(NamedTuple):
     width: float
     height: float
 
+    def center(self):
+        return self.left + self.width / 2, self.bottom + self.height / 2
+
     def edges(self):
-        return (self.left, self.left + self.width, self.left + self.width / 2,
-                self.bottom, self.bottom + self.height, self.bottom + self.height / 2)
+        x, y = self.center()
+        return self.left, self.left + self.width, x, self.bottom, self.bottom + self.height, y
 
 
 def handle_hit_areas(sections):
@@ -44,6 +48,17 @@ def _rect(node):
     return _Rect(-anchor['x'] * width, -anchor['y'] * height, width, height)
 
 
+def _linear_transform(node):
+    sx, sy = node['_trs']['array'][7:9]
+    rotation = node['_eulerAngles']['z']
+    skew_x, skew_y = node.get('_skewX', 0), node.get('_skewY', 0)
+    angle = math.radians(rotation)
+    skew_x = math.tan(math.radians(skew_x))
+    skew_y = math.tan(math.radians(skew_y))
+    cosine, sine = math.cos(angle), math.sin(angle)
+    return multiply((cosine * sx, sine * sx, -sine * sy, cosine * sy), (1, skew_y, skew_x, 1))
+
+
 def _handle_bounds(node):
     rect = _rect(node)
     if min(rect.width, rect.height) <= 0:
@@ -52,17 +67,9 @@ def _handle_bounds(node):
         raise ValueError('Handle 的独立变换无法用按钮自身的矩形表示')
 
     x, y = node['_trs']['array'][:2]
-    sx, sy = node['_trs']['array'][7:9]
-    rotation = node['_eulerAngles']['z']
-    skew_x, skew_y = node.get('_skewX', 0), node.get('_skewY', 0)
-    if not all(math.isfinite(value) for value in (x, y, sx, sy, rotation, skew_x, skew_y)):
+    a, b, c, d = _linear_transform(node)
+    if not all(math.isfinite(value) for value in (x, y, a, b, c, d)):
         raise ValueError('Handle 的命中矩形无有效尺寸或偏移')
-    angle = math.radians(rotation)
-    skew_x = math.tan(math.radians(skew_x))
-    skew_y = math.tan(math.radians(skew_y))
-    cosine, sine = math.cos(angle), math.sin(angle)
-    a, b, c, d = multiply((cosine * sx, sine * sx, -sine * sy, cosine * sy),
-                          (1, skew_y, skew_x, 1))
     # KGUI tests the inverse of the Handle's world transform. Snap only the
     # off-axis terms of a quarter-turn within the legacy float's precision.
     if abs(b) <= 1e-7 * abs(a) and abs(c) <= 1e-7 * abs(d):
@@ -102,9 +109,6 @@ def _hit_rect(objects, components, button, handle, controlled):
     bounds = _handle_bounds(node)
     if min(bounds.width, bounds.height) <= 0 or not all(abs(v) <= MAX_FLOAT32 for v in bounds + bounds.edges()):
         raise ValueError('Handle 的命中矩形无有效尺寸或偏移')
-    anchor = (-bounds.left / bounds.width, -bounds.bottom / bounds.height)
-    if not all(abs(v) <= MAX_FLOAT32 for v in anchor):
-        raise ValueError('点击区域的锚点超出可导出范围')
     if bounds == _rect(objects[button]):
         return bounds
     parent = (objects[button].get('_parent') or {}).get('__id__')
@@ -120,6 +124,35 @@ def _hit_rect(objects, components, button, handle, controlled):
             objects[button]['_trs']['array'][7:9] != [1, 1]):
         raise ValueError('缩放按钮使用非直属父节点的 Widget，有效边距无法静态补偿')
     return bounds
+
+
+def _center_hit_area(objects, components, button, bounds, records):
+    # The hit center is local to the old pivot. Only the button translation
+    # passes through its linear transform. Children use the inverse local shift.
+    node = objects[button]
+    dx, dy = bounds.center()
+    a, b, c, d = _linear_transform(node)
+    shifts = [(button, a * dx + c * dy, b * dx + d * dy)]
+    shifts.extend((ref['__id__'], -dx, -dy) for ref in node['_children'])
+    for index, tx, ty in shifts:
+        x, y = objects[index]['_trs']['array'][:2]
+        if not (abs(x + tx) <= MAX_FLOAT32 and abs(y + ty) <= MAX_FLOAT32):
+            raise ValueError('点击区域居中后的节点位置超出可导出范围')
+    node['_contentSize'].update(width=bounds.width, height=bounds.height)
+    node['_anchorPoint'].update(x=0.5, y=0.5)
+    for index, tx, ty in shifts:
+        position = objects[index]['_trs']['array']
+        position[0] += tx
+        position[1] += ty
+        # A Widget targeting its own descendant substitutes the design-time
+        # origin when projecting the target, even after layout has run.
+        widget = components.get(index, {}).get('cc.Widget', {})
+        if baseline := widget.get('_descendantBaseline'):
+            baseline['x'] += tx
+            baseline['y'] += ty
+            record = records.get(source_section(objects[index]), {})
+            if 'descendantBaseline' in record:
+                record['descendantBaseline'] = dict(baseline)
 
 
 def _rebase_widget_margins(widget, owner_delta, target_delta, before_size, after_size, record):
@@ -212,7 +245,7 @@ def bind_handle_hit_areas(objects, builder):
                 controlled.add(owner_id)
 
     records = {record['node']: record for record in builder.report.get('positioning', {}).get('nodes', [])}
-    changed, effective = {}, {}
+    changed, mapped = {}, {}
     for name, handles in areas.items():
         button = nodes.get(name)
         binding = {'sourceHandles': {handle: event_mask(builder.sections[handle].get('EventID')) for handle in handles},
@@ -229,6 +262,7 @@ def bind_handle_hit_areas(objects, builder):
             node = objects[button]
             original = _rect(node)
             bounds = _hit_rect(objects, components, button, nodes.get(handle), controlled)
+            _center_hit_area(objects, components, button, bounds, records)
         except ValueError as exc:
             for handle in handles:
                 item_events = builder.visual_bindings.get(handle, {}).get('itemEvents')
@@ -238,13 +272,12 @@ def bind_handle_hit_areas(objects, builder):
             builder.report['warnings'].append({'code': 'button_handle_hit_area_static', 'node': name, **binding})
             continue
 
-        node['_contentSize'].update(width=bounds.width, height=bounds.height)
-        # Keeping the source origin preserves the local transforms of the entire
-        # visual subtree, including the Button's own rotation and scaling pivot.
-        node['_anchorPoint'].update(x=-bounds.left / bounds.width, y=-bounds.bottom / bounds.height)
+        mapped[button] = name
+        # Widget margins depend on edge movement in the original coordinate
+        # system, independent of the new anchor used to serialize that rectangle.
         if original != bounds:
             changed[button] = (original, bounds)
-        binding.update(mapped=True, handle=handle, coordinateSpace='button-local-y-up',
+        binding.update(mapped=True, handle=handle, coordinateSpace='source-button-local-y-up',
                        buttonRect=original._asdict(), hitRect=bounds._asdict())
         item_events = builder.visual_bindings.get(handle, {}).get('itemEvents')
         if item_events:
@@ -252,9 +285,6 @@ def bind_handle_hit_areas(objects, builder):
         if name in records and 'anchorPoint' in records[name]:
             records[name]['anchorPoint'] = dict(node['_anchorPoint'])
 
-        x, y = node['_trs']['array'][:2]
-        _, _, center_x, _, _, center_y = bounds.edges()
-        effective[name] = [bounds.width, bounds.height, x + center_x, y + center_y]
         handle_layout = _enabled(components, nodes[handle], 'cc.Layout') or {}
         handle_cfg = builder.sections[handle]
         if (handle_layout.get('_resize') == 1 or
@@ -266,4 +296,26 @@ def bind_handle_hit_areas(objects, builder):
                 'source': handle_cfg['AreaFile'], 'reason': '保留 Handle 的矩形点击区域和源命中位图路径。'})
     if changed:
         _rebase_widgets(objects, changed, records)
+    return _effective_geometry(objects, mapped, changed, builder.layout_facts)
+
+
+def _effective_geometry(objects, mapped, changed, layout):
+    # Nested buttons may have moved again when their parent was centered.
+    effective = {}
+    facts = (layout or {}).get('nodes', {})
+    for button, name in mapped.items():
+        node = objects[button]
+        size = node['_contentSize']
+        effective[name] = [size['width'], size['height'], *node['_trs']['array'][:2]]
+        if button not in changed:
+            continue
+        before, after = changed[button]
+        old_x, old_y = before.center()
+        new_x, new_y = after.center()
+        for ref in node['_children']:
+            child = ref['__id__']
+            section = source_section(objects[child])
+            if child not in mapped and section in facts and (geometry := rect_geometry(facts[section])):
+                w, h, x, y = geometry
+                effective[section] = [w, h, x + old_x - new_x, y + old_y - new_y]
     return effective

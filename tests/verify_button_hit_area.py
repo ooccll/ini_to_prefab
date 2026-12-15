@@ -106,7 +106,8 @@ async function run(request) {
   owner.on('click', () => ++clicks);
   try {
     await delay(300);
-    equal(sizeAt(owner), [110, 24, -30, 30], 'Button size and node origin');
+    equal([owner.anchorX, owner.anchorY], [0.5, 0.5], 'Button anchor');
+    equal(sizeAt(owner), [110, 24, -20, 30], 'Button size and node origin');
     equal(sizeAt(handle), [110, 24, -20, 30], 'Handle rectangle');
     titleBaseline = sizeAt(title);
     equal(titleBaseline.slice(2), [-45, 30], 'Handle child position');
@@ -123,7 +124,8 @@ async function run(request) {
     button.interactable = false;
     tap(20, 30, () => measure('Disabled'));
     equal(clicks, 1, 'Click while disabled');
-    equal(sizeAt(checkbox), [100, 20, -35, -30], 'Toggle size and origin');
+    equal([checkbox.anchorX, checkbox.anchorY], [0.5, 0.5], 'Toggle anchor');
+    equal(sizeAt(checkbox), [100, 20, 10, -30], 'Toggle size and origin');
     equal(sizeAt(checkHandle), [100, 20, 10, -30], 'Checkbox Handle');
     check(!checkHandle.getComponent(cc.Button), 'Unexpected Button on checkbox Handle');
     const checkVisual = frame => {
@@ -224,6 +226,7 @@ def verify_exported_controls(project):
     for control_type, alpha in [('Button', 0), ('Toggle', 128)]:
         control, = [child for child in root['children'] if child['object_type'] == control_type]
         assert control['object']['node'].get('opacity', 255) == 255
+        assert control['object']['node']['anchorPoint'] == {'x': 0.5, 'y': 0.5}
         assert control['object']['backgroundNodeName'] == 'Image_Bg'
         background, content = control['children']
         assert background['object']['node']['opacity'] == alpha
@@ -233,7 +236,6 @@ def verify_exported_controls(project):
     toggle, = [child for child in root['children'] if child['object_type'] == 'Toggle']
     props = toggle['object']
     assert props['node']['name'] == 'Check' and props['node']['contentSize'] == {'w': 100, 'h': 20}
-    assert props['node']['anchorPoint'] == {'x': 0.05, 'y': 0.5}
     assert props['enableCheckedSprites']
     image, handle = toggle['children']
     assert image['object_type'] == 'Sprite' and image['object']['node']['contentSize'] == {'w': 20, 'h': 20}

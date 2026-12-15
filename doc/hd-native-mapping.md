@@ -20,9 +20,11 @@
 
 勾选「哑窗口」且直属 Handle 勾选「鼠标事件区域」时，按钮采用直属 Handle 的有效矩形作为点击区域，包括 Handle 相对按钮的偏移。嵌套 Item 的区域不参与计算。按钮图片、Handle 和文字仍按原来的位置显示。`EventID` 是位掩码，「鼠标事件区域」对应 512，可以与其他事件组合。「鼠标进入离开」对应 256，单独勾选时使用原按钮矩形。
 
+映射成功后，按钮和勾选框的锚点统一为 `(0.5, 0.5)`。节点移到点击区域中心，直属子节点反向平移，保留原绘制位置。例如 `SystemMenu_Left.ini` 的 `Btn_Friend` 使用 `Handle_Char` 的 52×47 点击区域，按钮坐标为 `(4, -7.5)`，36×36 的 `Image_Bg` 在按钮内的坐标为 `(-4, 2.5)`。转换时会补偿已有的旋转和缩放，运行时再旋转或缩放按钮时以点击区域中心为轴。
+
 例如 `SystemMenu_Left.ini` 的 `Btn_VoiceHall` 保留一个 Button，三个语音状态 Handle 和 `Animate_CurrentChannel` 均只显示内容。报告的 `visualBindings.<子项名>.itemEvents` 记录所属控件 `controlOwner`、源事件掩码和未映射的事件位。独立事件、悬停提示或 Lua 回调需要业务脚本处理。动画的「当前房间」提示保存在 `sourceTip`，可通过 `item_events_partial` 告警定位。
 
-转换报告的 `visualBindings.<按钮名>.handleHitArea` 记录源 Handle、映射结果及按钮局部坐标系中的矩形。遇到父 Layout 重排、遮罩裁剪等几何冲突时，工具保留静态布局并报告原因。由运行时改变尺寸的 Handle 以转换时的矩形为准。
+转换报告的 `visualBindings.<按钮名>.handleHitArea` 记录源 Handle、映射结果及居中前按钮局部坐标系中的矩形。遇到父 Layout 重排、遮罩裁剪等几何冲突时，工具保留静态布局并报告原因。由运行时改变尺寸的 Handle 以转换时的矩形为准。
 
 转换忽略 `WndButton` 的「标准帧」`Frame`。按钮背景使用独立图片或 UITex 状态组。仅靠 `Frame` 提供帧号的按钮仍会保留交互，且不会为该帧生成 `cc.Sprite`。
 
