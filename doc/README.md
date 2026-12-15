@@ -71,6 +71,8 @@ python -m ini_to_prefab.cli auto --ini '<source.ini>' --dependency-report '<conv
 
 **生成与发布。** 目标目录中没有该组图片资源时才生成。只有发布新图集时才更新全局 Lua 图素索引。Prefab 同名更新时保留 UUID。暂存阶段校验资源关联，发布前核对本次读取和计划写入的文件是否发生并发变化。资源、目录 META、源切图、身份库、全局索引和 Prefab 的新增或更新参与同一事务。索引生成或最终校验失败时整组回滚，事务记录位于 `state/publications/`。
 
+最终校验从目标工程回读本次生成和复用的资源 META，主预制、Widget 和动画共用同一份 UUID 索引。Prefab 引用的 Cocos 内置材质 `builtin-2d-sprite` 无需在工程中查找。只有清单外的引用才触发补充查找，找到所需 UUID 后暂停，后续引用可继续查找。仍有缺失时整组回滚。发布前对新增或变更的 UUID 仍执行工程范围的冲突检查。
+
 历史缓存验证见 [旧图集同步说明](atlas-sync.md)。当前正式工具接入的 Creator 导入、重启和渲染验证见 [正式图集与单图转换](official-resource-conversion.md)。
 
 临时数据位于工具根目录 `temp/<任务ID>/`。原生工具通过临时 ASCII 盘符访问中文目录，实际数据仍在本任务目录中；无法建立映射时直接报告错误。成功保存 `reports/<任务ID>/result.json`、简化/保留原因、决策和运行时摘要，然后清理本次临时数据；失败保留现场。清理失败单独提示，不清理历史任务，也不沿目录链接删除其他资源。GUI 提供打开 Prefab 和报告目录的按钮。

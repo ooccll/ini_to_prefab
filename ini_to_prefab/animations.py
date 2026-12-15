@@ -93,7 +93,7 @@ def add_animations(b):
             animationClip=asset['uuid'], animationAsset=asset['asset'])
 
 
-def clip_dependencies(prefab, refs):
+def clip_dependencies(prefab, refs, *, resolver=None):
     """Resolve UUIDs inside animation resources, which prefab-only scans miss."""
     import tempfile
     from .toolkit import call_json
@@ -107,8 +107,11 @@ def clip_dependencies(prefab, refs):
         write_json(probe,[{'__type__':'cc.Prefab','data':{'__id__':1}},
             {'__type__':'cc.Node','_name':'AnimationReferences','_parent':None,'_children':[],
              '_components':[],'animationResources':payload}])
-        checked=call_json('prefab_tool','uuid',probe,'--resolve','--assets',assets)
-        from .asset_identity import include_embedded_textures
-        checked = include_embedded_textures(probe, checked, assets_root=assets)
+        if resolver is not None:
+            checked = resolver.references(probe)
+        else:
+            checked=call_json('prefab_tool','uuid',probe,'--resolve','--assets',assets)
+            from .asset_identity import include_embedded_textures
+            checked = include_embedded_textures(probe, checked, assets_root=assets)
     missing=[dict(r,clip=paths[int(r['field'].split('.')[1])]) for r in checked['refs'] if r.get('asset')=='(未找到)']
     return {'ok':not missing,'clips':len(paths),'references':checked['count'],'missing':missing}

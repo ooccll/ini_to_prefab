@@ -191,7 +191,7 @@ def test_fingerprint_rejects_changed_source_tools_or_target(tmp_path):
     assert not reusable(base,cache,fingerprint)
 
 
-def fake_package(ini, *, out_root, **kwargs):
+def fake_package(ini, *, out_root, components=(), **kwargs):
     from ini_to_prefab.core import ConversionResult
     from ini_to_prefab.toolkit import call_json
     from ini_to_prefab.report_io import ReportStore, write_report
@@ -202,7 +202,7 @@ def fake_package(ini, *, out_root, **kwargs):
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_bytes(b'atlas-output')
     plan={'kind':'prefab-create-plan','root':'root','assetUuid':'2f8f31f8-e26f-4af2-946e-dea0c77b9a04',
-          'nodes':[{'key':'root','name':'Screen','parent':None,'fileId':'L48x+OJvSvKUbt6gx3uaBA','attrs':{}}],'components':[]}
+          'nodes':[{'key':'root','name':'Screen','parent':None,'fileId':'L48x+OJvSvKUbt6gx3uaBA','attrs':{}}],'components':components}
     call_json('prefab_tool','create',prefab,'--plan','-','--force',request=plan)
     write_json(out_root/'visual-assets.json',{'unknowns':[]})
     write_json(out_root/'simplification-review.json',{'candidates':[{'section':'Handle','status':'retained','reason':'lua_indirect_bindings_not_proven_safe'}]})
@@ -673,3 +673,117 @@ def test_published_identity_changes_are_detected(tmp_path):
     write_json(target,{'uuid':'atlas','subMetas':{'frame':{'uuid':'new-frame'}}})
     with pytest.raises(ValueError,match='identity changed'):
         verify_published_identities(records)
+
+
+def test_publish_resolves_installed_frames_fonts_and_embedded_textures_without_scan(tmp_path, monkeypatch):
+    from ini_to_prefab import asset_identity, pipeline
+    from ini_to_prefab.core import SPRITE_MATERIAL_UUID
+    from ini_to_prefab.toolkit import call_json
+
+    assets = tmp_path / 'project/assets'
+    atlas = assets / 'UIAtlas/Panel.plist.meta'
+    font = assets / 'Fonts/Existing.ttf.meta'
+    texture = assets / 'Texture/Panel.png.meta'
+    write_json(atlas, {'uuid': 'atlas', 'subMetas': {'Panel.png': {'uuid': 'frame'}}})
+    write_json(font, {'uuid': 'font'})
+    write_json(texture, {'uuid': 'texture'})
+    ini = tmp_path / 'Screen.ini'
+    ini.touch()
+
+    def package(ini, *, out_root, **kwargs):
+        components = [
+            {'key': 'sprite', 'node': 'root', 'type': 'cc.Sprite', 'attrs': {
+                '_materials': [{'__uuid__': SPRITE_MATERIAL_UUID}], '_atlas': {'__uuid__': 'atlas'},
+                '_spriteFrame': {'__uuid__': 'frame'}}},
+            {'key': 'button', 'node': 'root', 'type': 'cc.Button', 'attrs': {
+                '_N$normalSprite': {'__uuid__': 'frame'},
+                '_N$disabledSprite': {'__type__': 'cc.SpriteFrame', 'content': {'texture': 'texture'}}}},
+            {'key': 'label', 'node': 'root', 'type': 'cc.Label', 'attrs': {'_N$file': {'__uuid__': 'font'}}},
+        ]
+        result = fake_package(ini, out_root=out_root, components=components, **kwargs)
+        write_json(out_root / 'visual-assets.json', {'unknowns': [], 'inputs': [{'path': str(font)}],
+                   'reusedFiles': {str(p): str(p) for p in (atlas, texture)}})
+        return result
+
+    def no_resolve(tool, *args, **kwargs):
+        assert '--resolve' not in args
+        return call_json(tool, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    monkeypatch.setattr(pipeline, '_convert_package', package)
+    monkeypatch.setattr(pipeline, 'call_json', no_resolve)
+    monkeypatch.setattr(asset_identity, 'call_json', no_resolve)
+    monkeypatch.setattr(asset_identity, 'os', SimpleNamespace(walk=lambda *a, **kw: pytest.fail('full scan')))
+    result = pipeline.automatic_convert(ini, prefab_root=assets / 'Prefab', atlas_output_root=assets / 'UIAtlas',
+                                        generate_prefab_meta=False)
+    assert result.ok, result.report
+    # Both Sprite and Label carry the built-in material. Preserve all occurrences
+    # plus the literal texture reference that the CLI's uuid command omits.
+    assert result.report['finalValidation']['references'] == 7
+    assert result.report['finalValidation']['unresolved'] == []
+
+
+def test_unknown_project_reference_falls_back_and_missing_uuid_rolls_back(tmp_path, monkeypatch):
+    from ini_to_prefab import pipeline
+
+    assets = tmp_path / 'project/assets'
+    external = assets / 'Other/External.png.meta'
+    write_json(external, {'uuid': 'external', 'subMetas': {'icon': {'uuid': 'from-project'}}})
+    outside = tmp_path / 'other-project/External.png.meta'
+    write_json(outside, {'uuid': 'missing'})
+    ini = tmp_path / 'Screen.ini'
+    ini.touch()
+
+    def package(ini, *, out_root, **kwargs):
+        sprite = {'key': 'sprite', 'node': 'root', 'type': 'cc.Sprite',
+                  'attrs': {'_spriteFrame': {'__uuid__': identifier}}}
+        result = fake_package(ini, out_root=out_root, components=[sprite], **kwargs)
+        write_json(out_root / 'visual-assets.json', {'unknowns': [], 'inputs': [{'path': str(outside)}]})
+        return result
+
+    monkeypatch.setattr(pipeline, 'PROJECT_ROOT', tmp_path / 'tool')
+    monkeypatch.setattr(pipeline, '_convert_package', package)
+    options = dict(prefab_root=assets / 'Prefab', atlas_output_root=assets / 'UIAtlas', generate_prefab_meta=False)
+    identifier = 'from-project'
+    first = pipeline.automatic_convert(ini, **options)
+    assert first.ok, first.report
+    before = sha256(first.prefab_path)
+    identifier = 'missing'
+    write_json(external, {'uuid': 'external', 'settings': {'uuid': identifier}})
+    failed = pipeline.automatic_convert(ini, **options)
+    assert not failed.ok and failed.report['stages']['publication'] == 'failed'
+    assert 'cannot resolve published resources' in failed.report['error'] and identifier in failed.report['error']
+    assert read_json(Path(failed.report['workDirectory']) / 'publication.json')['status'] == 'rolled_back'
+    assert sha256(first.prefab_path) == before
+
+
+def test_published_animation_uses_shared_resolver_and_checks_literal_textures(tmp_path, monkeypatch):
+    from ini_to_prefab import asset_identity
+    from ini_to_prefab.animations import clip_dependencies
+
+    assets = tmp_path / 'assets'
+    clip = assets / 'Animation/Screen/Loop.anim'
+    write_json(clip, {'frames': [{'__uuid__': 'frame'},
+                                {'__type__': 'cc.SpriteFrame', 'content': {'texture': 'texture'}}]})
+    atlas = assets / 'UIAtlas/Panel.plist.meta'
+    texture = assets / 'Texture/Panel.png.meta'
+    write_json(atlas, {'uuid': 'atlas', 'subMetas': {'Panel.png': {'uuid': 'frame'}}})
+    write_json(texture, {'uuid': 'texture'})
+    visits = []
+
+    def scan(root):
+        visits.append(root)
+        yield atlas
+        yield texture
+
+    monkeypatch.setattr(asset_identity, '_project_metas', scan)
+    resolver = asset_identity.PublishedAssets(assets, {}, [])
+    prefab = assets / 'Prefab/Screen.prefab'
+    refs = [{'asset': 'Animation/Screen/Loop.anim'}]
+    checked = clip_dependencies(prefab, refs, resolver=resolver)
+    assert checked == {'ok': True, 'clips': 1, 'references': 2, 'missing': []}
+    write_json(clip, {'frame': {'__type__': 'cc.SpriteFrame', 'content': {'texture': 'missing'}}})
+    failed = clip_dependencies(prefab, refs, resolver=resolver)
+    assert not failed['ok'] and failed['missing'][0]['uuid'] == 'missing'
+    assert failed['missing'][0]['clip'] == str(clip)
+    assert visits == [assets]

@@ -592,7 +592,7 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             if binding.get('animationSource') == 'existing':
                 path = (assets / (binding['animationAsset'] + '.meta')).resolve()
                 animation_metas[path] = path
-        from .asset_identity import verify_project_identities, verify_published_identities
+        from .asset_identity import PublishedAssets, verify_project_identities, verify_published_identities
         identities = verify_project_identities({**animation_metas, **reused_files, **publication.files}, assets,
                                                removed=publication.removals, changed_only=True)
         if progress: progress('发布到最终目录，并检查最终资源引用')
@@ -602,20 +602,27 @@ def automatic_convert(ini: Path, *, out_root: Path | None = None, client_root: P
             if report.get('widgetManifest'):
                 from .planning import check_snapshot
                 check_snapshot(report['widgetManifest']['inputs'])
-            verify_published_identities(identities)
+            from .animations import clip_dependencies
+            from .core import SPRITE_MATERIAL_UUID
+            installed = verify_published_identities(identities)
+            # Existing fonts, shared fills and authored LuaBind resources can
+            # be referenced without being published. Re-read their live METAs.
+            inputs = [Path(row['path']) for row in visual.get('inputs', []) if row['path'].endswith('.meta')]
+            for owner in (report, *report.get('widgets', [])):
+                for asset in owner.get('luaBindMerge', {}).get('assets', {}).values():
+                    inputs.append((assets / (asset.split('@', 1)[0] + '.meta')).resolve())
+            resolver = PublishedAssets(assets, installed, inputs, progress=progress)
             for current in final_prefabs:
                 check = call_json('prefab_tool', 'validate', current)
                 if check.get('errors', 0): raise RuntimeError('Final prefab validation failed')
-                refs = call_json('prefab_tool', 'uuid', current, '--resolve')
-                from .asset_identity import include_embedded_textures
-                refs = include_embedded_textures(current, refs)
-                from .animations import clip_dependencies
-                animation_refs = clip_dependencies(current, refs.get('refs', []))
+                refs = resolver.references(current, ignored={SPRITE_MATERIAL_UUID})
+                animation_refs = clip_dependencies(current, refs['refs'], resolver=resolver)
                 if not animation_refs['ok']:
                     raise RuntimeError('Published animation clips contain unresolved SpriteFrame references')
-                from .core import SPRITE_MATERIAL_UUID
                 missing = [r for r in refs.get('refs', []) if r.get('asset') == '(未找到)' and r.get('uuid') != SPRITE_MATERIAL_UUID]
-                if missing: raise RuntimeError('Final Creator project cannot resolve published resources')
+                if missing:
+                    unknown = ', '.join(sorted({ref['uuid'] for ref in missing}))
+                    raise RuntimeError(f'Final Creator project cannot resolve published resources: {current} ({unknown})')
                 validation = {'errors': check.get('errors', 0), 'references': refs.get('count', 0),
                               'unresolved': missing, 'animationFrames': animation_refs}
                 if current == final_prefab:
