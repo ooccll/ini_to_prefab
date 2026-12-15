@@ -29,6 +29,9 @@ from .layout import measured_size, rect_geometry
 
 
 SPRITE_MATERIAL_UUID = "eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432"
+LINEAR_FILL_TYPES = {1, 2, 3, 4}
+RADIAL_FILL_TYPES = {5, 13, 14, 15}
+PERCENTAGE_IMAGE_TYPES = LINEAR_FILL_TYPES | RADIAL_FILL_TYPES
 ALIGN = {"TOP": 1, "TOPCENTER": 1, "TOPLEFT": 1 | 8, "TOPRIGHT": 1 | 32,
          "CENTER": 2 | 16, "LEFTCENTER": 2 | 8, "RIGHTCENTER": 2 | 32,
          "BOTTOM": 4, "BOTTOMCENTER": 4, "BOTTOMLEFT": 4 | 8, "BOTTOMRIGHT": 4 | 32,
@@ -125,6 +128,25 @@ def _literal_text_flag(value):
 
 def _vec2(x: float, y: float) -> dict[str, Any]:
     return {"__type__": "cc.Vec2", "x": x, "y": y}
+
+
+def _apply_percentage_fill(sprite: dict, image_type: int, cfg: dict[str, str]) -> None:
+    raw = cfg.get('ImagePercent')
+    if cfg.get('._WndType') != 'Image':
+        raw = cfg.get('AnimatePercent', raw)
+    percent = max(0, min(1, _num(raw, 1)))
+    if image_type in LINEAR_FILL_TYPES:
+        sprite.update(_type=3, _fillType=0 if image_type in {1, 2} else 1,
+                      _fillStart=1 - percent if image_type in {2, 3} else 0, _fillRange=percent)
+        return
+
+    # KGUI measures radians clockwise from the top. Creator measures turns
+    # counterclockwise from the right. Hide modes draw the complementary arc.
+    angle = _num(cfg.get('TimeStartAngle'))
+    start = (0.25 - angle / math.tau) % 1 if math.isfinite(angle) else 0.25
+    extent = {5: 1 - percent, 13: -percent, 14: percent - 1, 15: percent}[image_type]
+    sprite.update(_type=3, _fillType=2, _fillCenter=_vec2(0.5, 0.5),
+                  _fillStart=start, _fillRange=extent)
 
 
 def _vec3(x: float, y: float, z: float) -> dict[str, Any]:
@@ -914,7 +936,8 @@ class PrefabBuilder:
             current = ancestor.get('._Parent')
         # Filled/rotated paint bounds have already been cropped/transformed by
         # the source renderer. Reconstruct their uncropped drawing rectangle.
-        if (image_type in {1,2,3,4,6,7,8,9} or transformed or separate_blur_sprite or separate_alpha_sprite or
+        if (image_type in PERCENTAGE_IMAGE_TYPES or image_only_transform or transformed or
+                separate_blur_sprite or separate_alpha_sprite or
                 rebuild_button_paint or (separate_control_sprite and not (paint and fact_rect))):
             w,h = self.objects[node_id]['_contentSize']['width'], self.objects[node_id]['_contentSize']['height']
             base = fact_rect or {'x':0, 'y':0, 'w':w, 'h':h}
@@ -950,13 +973,17 @@ class PrefabBuilder:
         if not has_sprite:
             return []
         obj = self._sprite_object(owner_id, data, 1 if image_type in {10,11,12,17,18,19} else 0)
-        if image_type in {1,2,3,4}:
-            percent=max(0,min(1,_num(cfg.get('AnimatePercent',cfg.get('ImagePercent')),1)))
-            obj.update(_type=3,_fillType=0 if image_type in {1,2} else 1,
-                       _fillStart=1-percent if image_type in {2,3} else 0,_fillRange=percent)
-        if image_type in {5,13,14,15} or image_type not in range(20):
+        if image_type in PERCENTAGE_IMAGE_TYPES:
+            _apply_percentage_fill(obj, image_type, cfg)
+            if obj['_fillStart'] and capabilities.get('spriteFillStartExport') is False:
+                self.report['warnings'].append({
+                    'code': 'sprite_fill_start_not_exported', 'node': name, 'imageType': image_type,
+                    'fillStart': obj['_fillStart'],
+                    'reason': 'Prefab retains fillStart but the target HD exporter lacks verified support for it',
+                })
+        elif image_type not in range(20):
             self.report['warnings'].append({'code':'sprite_mode_partial','node':name,'imageType':image_type,
-                'reason':'Radial timer or unknown mode has no verified equivalent native configuration'})
+                'reason':'Unknown image mode has no verified equivalent native configuration'})
         limitations = [blur_note] if native_blur and blur_note else []
         if data and image_type in {10,11,12,17,18,19}:
             from .visual import slice_borders

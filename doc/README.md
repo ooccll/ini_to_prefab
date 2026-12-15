@@ -132,7 +132,9 @@ python -m ini_to_prefab.cli run --plan '<run>/plan.json' --prefab '<run>/project
 
 生成报告及一键结果中的 `layoutRefresh` 比较序列化图与 `prefab_render` 刷新后的宽、高、X、Y，逐节点记录变化；固定尺寸不代表 Layout 不会重排子节点。隐藏分支标记 skipped，静态几何相同不代表游戏交互通过。发现变化保留候选并标记 needs_review；检查执行失败阻止一键发布。
 
-图片模式 1–4 映射为原生 Sprite Filled，按源 ImagePercent/AnimatePercent 设置裁切方向和比例。7/8/9 的翻转及 6 的弧度旋转只作用于内部 Sprite 渲染节点，源子节点与点击区域不跟随图片变换。按钮的绘制区域使用未裁切尺寸，避免对已裁切/变换的 paintRect 再处理一次。图片模式 16–19 可使用 HD 实时背景模糊，17–19 分别保留九宫、左中右三宫和上中下三宫切片。径向计时、共享帧边距冲突和过小切片目标仍报告差异。窗口拖动热区和图片毛玻璃的转换条件见 [HD 工程属性映射](hd-native-mapping.md)。
+百分比图像使用原生 `cc.Sprite` 的填充模式。图片类型 1–4 按水平或垂直方向裁切，5、13、14、15 以图像中心做径向填充，保留起始角和显示或隐藏方向。各类型的起点、范围和 HD 导出限制见[百分比图像](hd-native-mapping.md#百分比图像)。
+
+7/8/9 的翻转及 6 的弧度旋转只作用于内部 Sprite 渲染节点，源子节点与点击区域不跟随图片变换。按钮的绘制区域使用未裁切尺寸，避免对已裁切或变换的 paintRect 再处理一次。图片模式 16–19 可使用 HD 实时背景模糊，17–19 分别保留九宫、左中右三宫和上中下三宫切片。共享帧边距冲突和过小切片目标仍报告差异。窗口拖动热区和图片毛玻璃的转换条件见 [HD 工程属性映射](hd-native-mapping.md)。
 
 普通按钮和勾选框的 Target 指向直属底图节点 `Image_Bg`。INI 的 `Alpha` 设置该节点的透明度，文字和其他内容使用各自节点的透明度。`WndButton` 和 `WndCheckBox` 下所有层级的 Item 均不因 `EventID` 额外生成 `cc.Button`，独立点击事件也遵循此规则。控件启用「哑窗口」且直属 Handle 勾选「鼠标事件区域」时，父 Button 或 Toggle 使用该 Handle 的矩形作为点击范围。详见[普通按钮](hd-native-mapping.md#普通按钮)和[勾选框](hd-native-mapping.md#勾选框)。
 

@@ -38,6 +38,27 @@ HD 普通按钮在 `cc.Button` 上保存文字目标、四态字体及状态特�
 
 热区使用无贴图、无点击过渡的 `cc.Button`，排在窗口已有子节点下层，使重叠的关闭按钮优先接收点击。支持目标拖动的 DX 会在该 Button 上添加 `cc.ButtonTargetDrag`。根窗口与嵌套窗口的“拖动目标”均显式引用当前预制的根节点。报告的 `visualBindings.<窗口名>.frameDrag` 给出热区名、有效目标和映射状态。游戏导出时根 LuaBind 的要求见 [DX 拖动条件和用法](dx-feature-integration.md#31-窗口拖动目标)。
 
+## 百分比图像
+
+以下八种 `ImageType` 均使用 `cc.Sprite` 的「填充」类型（`_type=3`），不改变节点尺寸和点击区域。表中 `p` 为 `ImagePercent`，缺省为 1，取值限制在 0 到 1 之间。动画按对应的直线填充方向读取 `AnimatePercent`。
+
+| ImageType | 进度增加时的效果 | 填充类型 | 填充起点 | 填充范围 |
+| --- | --- | --- | --- | --- |
+| 1 | 从左到右显示 | 水平 | 0 | p |
+| 2 | 从右到左显示 | 水平 | 1 − p | p |
+| 3 | 从上到下显示 | 垂直 | 1 − p | p |
+| 4 | 从下到上显示 | 垂直 | 0 | p |
+| 5 | 顺时针隐藏 | 径向 | s | 1 − p |
+| 13 | 顺时针显示 | 径向 | s | −p |
+| 14 | 逆时针隐藏 | 径向 | s | p − 1 |
+| 15 | 逆时针显示 | 径向 | s | p |
+
+径向填充的中心为 `(0.5, 0.5)`。KGUI 的 `TimeStartAngle` 从正上方起算，顺时针为正，单位是弧度，缺省为 0。Creator 从正右方起算，逆时针为正，单位是圈。因此起点 `s = (0.25 - TimeStartAngle / (2π)) mod 1`。隐藏模式从同一起点沿相反方向画出剩余区域。换算依据为 KGUI 的 `kpaintengine.cpp` 中的 `FillImagePartTypeTimer` 和 Creator 的 `radial-filled.js`。
+
+例如 `Playerbar.ini` 的 `Image_ACSJProgress` 是类型 15，起点为 0.25（正上方），缺省范围为 1（整图）。将范围设为 0.25 时，只显示左上四分之一。转换器只写静态初值。业务脚本更新进度时可按表重新计算范围，类型 2、3 还要同步更新起点。
+
+**HD 游戏导出限制**　当前 `creator-luacpp-support` 的 `Sprite.js` 和 `CreatorReader.fbs` 未传递 `fillStart`。Prefab 会保留正确的起点。目标导出器未确认支持此字段时，非零起点的节点会在转换报告中标记为 `sprite_fill_start_not_exported`。满图时可能看不出差异，建议在部分填充时检查游戏端方向。
+
 ## 图片毛玻璃
 
 HD 转换器为以下四种 `ImageType` 启用 `cc.SpriteExt` 的「实时背景模糊」。`bBackgroundBlur=true` 写在实际绘图的 Sprite 节点上。HD 按贴图透明度，在半透明区域显示模糊后的场景和下层 UI。

@@ -57,6 +57,64 @@ def test_percentage_crop_uses_native_filled_sprite_without_resizing_hit_rect(mod
     assert node(objs,'Image')['_contentSize']['width']==100
 
 
+@pytest.mark.parametrize('mode,extent', [(5, .75), (13, -.25), (14, -.75), (15, .25)])
+def test_radial_fill_uses_signed_visible_arc_and_keeps_node_geometry(mode, extent):
+    builder, objects, report = build({'Progress': {
+        '._WndType': 'Image', '._Parent': 'Root', 'Image': 'a', 'Frame': '8',
+        'Width': '80', 'Height': '40', 'ImageType': str(mode), 'ImagePercent': '.25',
+        'AnimatePercent': '.9', 'TimeStartAngle': str(-math.pi / 2),
+    }})
+    sprite = component(objects, 'cc.Sprite')
+    assert sprite['node'] == {'__id__': builder.node_ids['Progress']}
+    assert node(objects, 'Progress')['_contentSize'] == {'__type__': 'cc.Size', 'width': 80, 'height': 40}
+    assert (sprite['_type'], sprite['_fillType']) == (3, 2)
+    assert sprite['_fillCenter'] == {'__type__': 'cc.Vec2', 'x': .5, 'y': .5}
+    assert (sprite['_fillStart'], sprite['_fillRange']) == (.5, extent)
+    assert not any(w['code'] == 'sprite_mode_partial' for w in report['warnings'])
+
+
+@pytest.mark.parametrize('mode,attrs,start,extent', [
+    (15, {}, .25, 1),
+    (5, {}, .25, 0),
+    (13, {'ImagePercent': '2', 'TimeStartAngle': str(math.pi)}, .75, -1),
+    (14, {'ImagePercent': '-1', 'TimeStartAngle': str(2.5 * math.pi)}, 0, -1),
+    (15, {'ImagePercent': '0', 'TimeStartAngle': str(-2 * math.pi)}, .25, 0),
+])
+def test_radial_defaults_clamping_and_wrapping(mode, attrs, start, extent):
+    _, objects, _ = build({'Image_ACSJProgress': {
+        '._WndType': 'Image', '._Parent': 'Root', 'Image': 'a', 'Frame': '8',
+        'Width': '47', 'Height': '47', 'ImageType': str(mode), **attrs,
+    }})
+    sprite = component(objects, 'cc.Sprite')
+    assert (sprite['_fillStart'], sprite['_fillRange']) == pytest.approx((start, extent))
+
+
+@pytest.mark.parametrize('supported', [True, False])
+def test_fill_start_export_warning_only_for_nonzero_starts(supported):
+    base = {'._WndType': 'Image', '._Parent': 'Root', 'Image': 'a', 'Frame': '0', 'ImagePercent': '.25'}
+    _, objects, report = build({
+        'Top': dict(base, ImageType='15'), 'Right': dict(base, ImageType='15', TimeStartAngle=str(math.pi / 2)),
+        'Bar': dict(base, ImageType='2'), 'Left': dict(base, ImageType='1'),
+    }, visual_assets={'hdCapabilities': {'spriteFillStartExport': supported}})
+    warnings = [w for w in report['warnings'] if w['code'] == 'sprite_fill_start_not_exported']
+    assert {w['node']: w['fillStart'] for w in warnings} == ({} if supported else {'Top': .25, 'Bar': .75})
+    assert component(objects, 'cc.Sprite')['_fillStart'] == .25
+
+
+def test_fill_start_export_requires_both_parser_and_schema(tmp_path):
+    from ini_to_prefab.target_creator import HdCreator
+    project = tmp_path / 'Tools/CocosCreator/project_hd'
+    package = project / 'packages/creator-luacpp-support'
+    parser = package / 'core/parser/Sprite.js'
+    schema = package / 'CreatorReader.fbs'
+    parser.parent.mkdir(parents=True)
+    for reads_start, stores_start in [(True, False), (False, True), (True, True)]:
+        parser.write_text('this._properties.fillStart = component._fillStart;' if reads_start else '', encoding='utf-8')
+        schema.write_text('table Sprite { fillStart:float; }' if stores_start else '', encoding='utf-8')
+        caps = HdCreator(project, {'inputs': []}, None).capabilities()
+        assert caps['spriteFillStartExport'] == (reads_start and stores_start)
+
+
 @pytest.mark.parametrize('mode,sx,sy',[(7,1,-1),(8,-1,1),(9,-1,-1)])
 def test_flip_is_isolated_from_source_node_and_its_children(mode,sx,sy):
     b,objs,_=build({'Image':{'._WndType':'Image','._Parent':'Root','Width':'60','Height':'30',
@@ -202,7 +260,7 @@ def test_native_scrollbar_uses_component_refs_only_when_thumb_geometry_matches(r
     else: assert any(w['code']=='native_scrollbar_unmapped' for w in r['warnings'])
 
 
-@pytest.mark.parametrize('mode', [1,2,3,4,8])
+@pytest.mark.parametrize('mode', [1,2,3,4,5,8,13,14,15])
 def test_native_renderer_pixels_for_crop_and_flip(tmp_path,mode):
     import plistlib
     from PIL import Image
@@ -218,7 +276,7 @@ def test_native_renderer_pixels_for_crop_and_flip(tmp_path,mode):
         def resolve(self,*args):return {'uuid':frame['uuid'],'atlas_uuid':meta['uuid'],'width':8,'height':4}
     sections=OrderedDict({'Root':{'._WndType':'WndFrame','Width':'8','Height':'4'},
         'Image':{'._WndType':'Image','._Parent':'Root','Width':'8','Height':'4','Image':'a','Frame':'0',
-                 'ImageType':str(mode),'ImagePercent':'.5'}})
+                 'ImageType':str(mode),'ImagePercent':'.25' if mode in {5,13,14,15} else '.5'}})
     objs=PrefabBuilder('Root',sections,{'warnings':[],'errors':[]},PixelResolver()).build()
     output=assets/'Prefab/A.prefab';output.parent.mkdir()
     call_json('prefab_tool','create',output,'--force','--allow-unknown','--plan','-',request=symbolic_plan(objs,'pixels'))
@@ -231,6 +289,12 @@ def test_native_renderer_pixels_for_crop_and_flip(tmp_path,mode):
         if mode==3: assert p.getpixel((1,0))[3]==255 and p.getpixel((1,3))[3]==0
         if mode==4: assert p.getpixel((1,0))[3]==0 and p.getpixel((1,3))[3]==255
         if mode==8: assert p.getpixel((1,1))==(0,0,255,255) and p.getpixel((6,1))==(255,0,0,255)
+        if mode in {5,13,14,15}:
+            # Top left, top right, bottom left, bottom right. A quarter turn
+            # distinguishes both the direction and the visible/hidden modes.
+            alpha = tuple(p.getpixel(point)[3] for point in [(1,0), (6,0), (1,3), (6,3)])
+            assert alpha == {5: (255,0,255,255), 13: (0,255,0,0),
+                             14: (0,255,255,255), 15: (255,0,0,0)}[mode]
 
 
 def test_transformed_button_does_not_reapply_transformed_paint_bounds(button_visual_assets):

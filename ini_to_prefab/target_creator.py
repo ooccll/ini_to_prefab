@@ -178,6 +178,10 @@ class HdCreator:
                 components / 'CCSpriteExt.js': ("name: 'cc.SpriteExt'", 'sync:', 'flippedX:', 'flippedY:',
                                                'bBackgroundBlur:'),
             }),
+            'spriteFillStartExport': self.supports({
+                parser / 'Sprite.js': ('_fillStart',),
+                schema: ('fillStart:float',),
+            }),
             'spriteBackgroundBlur': self.supports({
                 components / 'CCSpriteExt.js': ("name: 'cc.SpriteExt'", 'bBackgroundBlur:'),
                 parser / 'Sprite.js': ("'cc.SpriteExt'",
