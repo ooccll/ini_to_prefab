@@ -211,6 +211,44 @@ def test_scroll_sibling_arrow_moves_onto_track_at_same_position(vertical):
     assert binding['reparentedArrows'] == [{'node': 'ArrowNext', 'sourceParent': 'Scroll', 'targetParent': 'Track'}]
 
 
+@pytest.mark.parametrize('vertical', [True, False])
+@pytest.mark.parametrize('extent', ['80', '200'])
+def test_hidden_track_accepts_both_declared_sibling_arrows(vertical, extent):
+    sections = scene(vertical, external_arrow=True, Track={'LockShowAndHide': '1'},
+                     Content={'Height' if vertical else 'Width': extent},
+                     ArrowPrev={'._Parent': 'Scroll', 'Width': '0', 'Height': '0'})
+    builder, objects, _ = build_hd(sections)
+    bar = next(o for o in objects if o['__type__'] == 'cc.Scrollbar')
+    track = objects[builder.node_ids['Track']]
+    assert not track['_active']
+    for field, name in [('decrementButton', 'ArrowPrev'), ('incrementButton', 'ArrowNext')]:
+        ref = {'__id__': builder.node_ids[name]}
+        assert objects[bar[field]['__id__']]['node'] == ref
+        assert objects[ref['__id__']]['_parent'] == bar['node']
+        assert objects[ref['__id__']]['_active']
+        assert track['_children'].count(ref) == 1
+        assert ref not in objects[builder.node_ids['Scroll']]['_children']
+
+
+def test_sibling_arrow_compensates_for_track_scale():
+    builder, objects, _ = build_hd(scene(external_arrow=True, Track={'PivotScaleX': '2'},
+                                         ArrowNext={'Left': '75', 'Width': '12', 'PivotScaleX': '3'}))
+    arrow = objects[builder.node_ids['ArrowNext']]
+    track = objects[builder.node_ids['Track']]
+    assert arrow['_parent'] == {'__id__': builder.node_ids['Track']}
+    parent, local = track['_trs']['array'], arrow['_trs']['array']
+    assert parent[0] + parent[7] * local[0] == pytest.approx(31)
+    assert parent[7] * local[7] == pytest.approx(3)
+
+
+def test_collapsed_track_still_binds_sibling_arrow_and_reports_position_limit():
+    builder, objects, _ = build_hd(scene(external_arrow=True, Track={'PivotScaleX': '0'}))
+    binding = builder.visual_bindings['Track']['nativeScrollbar']
+    assert binding['references']['incrementButton'] == 'ArrowNext'
+    assert objects[builder.node_ids['ArrowNext']]['_parent'] == {'__id__': builder.node_ids['Track']}
+    assert any('ArrowNext' in s and '不可逆' in s for s in binding['limitations'])
+
+
 def test_scroll_moved_arrow_preserves_an_authored_viewport_anchor():
     builder, objects, _ = build_hd(scene(external_arrow=True, ArrowNext={
         'Left': '75', 'Top': '80', 'AnchorDst': 'Scroll', 'AnchorArgs': 'LEFT,TOP,75,80',

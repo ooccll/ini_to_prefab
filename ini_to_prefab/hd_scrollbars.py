@@ -7,6 +7,7 @@ from copy import copy, deepcopy
 from .button_image_layout import has_custom_button_image
 from .core import _bool
 from .hd_scroll_motion import _ini_int, _local_edge, _same, _transform_ok, scrollbar_motion
+from .transforms import decompose, inverse, multiply
 
 
 AXES = (
@@ -250,10 +251,23 @@ def _resolve_axis(builder, owner, track, axis, arrow_keys):
             'limitations': limits}
 
 
+def _linear(node):
+    angle = math.radians(node['_eulerAngles']['z'])
+    c, s = math.cos(angle), math.sin(angle)
+    sx, sy = node['_trs']['array'][7:9]
+    skew = math.tan(math.radians(node.get('_skewX', 0)))
+    return c * sx, s * sx, c * sx * skew - s * sy, s * sx * skew + c * sy
+
+
+def _set_linear(node, matrix):
+    theta, sx, sy, skew = decompose(matrix)
+    node['_trs']['array'][5:9] = [math.sin(theta / 2), math.cos(theta / 2), sx, sy]
+    node['_eulerAngles']['z'] = math.degrees(theta)
+    node['_skewX'] = math.degrees(skew)
+
+
 def _promote_track(builder, candidate):
     """HD exports a linked track as a direct child. Compose its original ancestor transforms."""
-    from .transforms import decompose, multiply
-
     track, owner = candidate['trackId'], candidate['ownerId']
     old_parent = _parent(builder, track)
     if old_parent == owner:
@@ -265,11 +279,7 @@ def _promote_track(builder, candidate):
     while current != owner:
         ancestor = builder.objects[current]
         trs = ancestor['_trs']['array']
-        angle = math.radians(ancestor['_eulerAngles']['z'])
-        c, s = math.cos(angle), math.sin(angle)
-        sx, sy = trs[7:9]
-        skew = math.tan(math.radians(ancestor.get('_skewX', 0)))
-        linear = (c * sx, s * sx, c * sx * skew - s * sy, s * sx * skew + c * sy)
+        linear = _linear(ancestor)
         a, b, u, v = linear
         x, y = trs[0] + a * x + u * y, trs[1] + b * x + v * y
         matrix = multiply(linear, matrix)
@@ -277,12 +287,8 @@ def _promote_track(builder, candidate):
             node['_active'] = node['_active'] and ancestor['_active']
             node['_opacity'] = round(node['_opacity'] * ancestor['_opacity'] / 255)
         current = _parent(builder, current)
-    theta, sx, sy, skew = decompose(matrix)
-    trs = node['_trs']['array']
-    trs[:2] = [x, y]
-    trs[5:9] = [math.sin(theta / 2), math.cos(theta / 2), sx, sy]
-    node['_eulerAngles']['z'] = math.degrees(theta)
-    node['_skewX'] = math.degrees(skew)
+    node['_trs']['array'][:2] = [x, y]
+    _set_linear(node, matrix)
     for widget in _component_ids(builder, track, 'cc.Widget'):
         if not builder.objects[widget].get('_target'):
             builder.objects[widget]['_target'] = {'__id__': old_parent}
@@ -340,25 +346,23 @@ def _place_on_track(builder, candidate, arrow):
     if _within(builder, arrow_node_id, track):
         return _control_path(builder, arrow_node_id, track), False
 
-    # HD projects only the explicitly bound content and tracks. Moving an arrow
-    # out of a different subtree could change its layout or clipping semantics.
-    if (_protect_path(builder, arrow_node_id) != owner or _projecting(builder, arrow_node_id)
-            or _component_ids(builder, track, 'cc.Mask')):
+    # Declared sibling arrows inherit track visibility, including locked tracks.
+    if _protect_path(builder, arrow_node_id) != owner:
         raise ValueError('Control is outside the authored track and cannot be safely moved there')
     if any(builder.objects[c]['_name'] == arrow for c in _children(builder, track)):
         raise ValueError('Track already contains a control with this name')
 
     objects = builder.objects
     node, bar = objects[arrow_node_id], objects[track]
-    if not _transform_ok(node) or not _transform_ok(bar):
-        raise ValueError('方向按钮与轨道使用独立变换，保留按钮原层级')
-    if node['_active'] and not bar['_active']:
-        visibility = (builder.layout_facts or {}).get('nodes', {}).get(candidate['track'], {}).get('visibility', {})
-        if not candidate['noOverflow'] or visibility.get('blockingAncestor') != candidate['track']:
-            raise ValueError('Track is hidden independently of the direction control')
-
-    for axis in range(2):
-        node['_trs']['array'][axis] -= bar['_trs']['array'][axis]
+    local = inverse(_linear(bar))
+    x, y = (node['_trs']['array'][i] - bar['_trs']['array'][i] for i in range(2))
+    if local is None:
+        candidate['limitations'].append(f'{arrow}: 轨道变换不可逆，方向按钮仅换算位置偏移')
+        node['_trs']['array'][:2] = [x, y]
+    else:
+        a, b, c, d = local
+        node['_trs']['array'][:2] = [a * x + c * y, b * x + d * y]
+        _set_linear(node, multiply(local, _linear(node)))
     # Retain authored anchors relative to the same ScrollView if the old
     # Widget implicitly selected its parent. Generic Widgets are added later.
     for widget_id in _component_ids(builder, arrow_node_id, 'cc.Widget'):
