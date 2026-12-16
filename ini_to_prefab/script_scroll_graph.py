@@ -7,7 +7,7 @@ from .core import _bool, _vec2
 from .hd_scroll_motion import _transform_ok
 from .hd_scrollbars import _button_component, _children, _component_ids, _parent, arrow_state_limitations
 from .item_events import event_mask
-from .node_identity import available_child_name, source_section
+from .node_identity import source_section
 
 
 @dataclass
@@ -23,9 +23,8 @@ class ScrollPlan:
     bulletin: bool
     track_x: float
     track_y: float
-    clip_node_name: str | None
-    view_scale_x: float
-    native_clip: bool
+    # Left, bottom, right and top expansion beyond the source Handle.
+    margins: tuple[float, float, float, float]
 
 
 def _ref(index):
@@ -133,34 +132,23 @@ def _prepare(builder, match):
     dy = size['height'] * mask['_anchorPoint']['y'] - hy
     bar_x, bar_y = bar['_trs']['array'][:2]
     x, y = bar_x + dx, bar_y + dy
-    bounds = []
+    width, height = size['width'], size['height']
+    bounds = [(0, 0, width, height)]
     for i in [tid, *controls]:
         node = builder.objects[i]
         cx, cy = node['_trs']['array'][:2]
         offset_x, offset_y = (x, y) if _parent(builder, i) == tid else (dx, dy)
-        bounds.append(_rect_at(node, cx + offset_x, cy + offset_y))
-    width, height = size['width'], size['height']
-    exterior = [(l, b, r, t) for l, b, r, t in bounds if l < 0 or b < 0 or r > width or t > height]
-    clip_node_name = None
-    if exterior:
-        # The final view contains only the clip and the reparented source track.
-        clip_node_name = available_child_name('MashView', [bar['_name']])
-    # The native reader also clips children to the ScrollView's world rectangle.
-    # The login controller reads its unscaled width for wrapping both labels.
-    painted = [(l, b, r, t) for l, b, r, t in exterior if r > l and t > b]
-    view_scale_x = 1.0
-    fixed_width = not (builder.size_anchors.get(handle) or _bool(builder.sections[handle].get('AutoSize'))
-                       or any(builder.objects[i].get('_alignFlags', 0) & 40 == 40
-                              for i in _component_ids(builder, hid, 'cc.Widget')))
-    if (bulletin and painted and fixed_width and len(items) == 2
-            and all(_component_ids(builder, i, 'cc.Label') for i in items)
-            and all(l >= 0 and b >= 0 and t <= height for l, b, _, t in painted)):
-        view_scale_x = max(r for _, _, r, _ in painted) / width
+        rect = _rect_at(node, cx + offset_x, cy + offset_y)
+        # Zero-sized arrow placeholders have no painted area.
+        if rect[2] > rect[0] and rect[3] > rect[1]:
+            bounds.append(rect)
+    margins = (-min(r[0] for r in bounds), -min(r[1] for r in bounds),
+               max(r[2] for r in bounds) - width, max(r[3] for r in bounds) - height)
     step = match['pixelStep']
     if not math.isfinite(step) or step <= 0:
         raise ValueError('滚动步长无效')
     return ScrollPlan(hid, tid, items, fields, buttons, hit_button[0] if hit_button else None,
-                      base, view_name, bulletin, x, y, clip_node_name, view_scale_x, bool(painted and view_scale_x == 1))
+                      base, view_name, bulletin, x, y, margins)
 
 
 def _apply(builder, match, plan):
@@ -183,29 +171,12 @@ def _apply(builder, match, plan):
             if obj['_active']:
                 child_bottom = obj['_trs']['array'][1] - obj['_anchorPoint']['y'] * obj['_contentSize']['height']
                 content_height = max(content_height, top - child_bottom)
-    view = builder.add_internal_node(handle, plan.view_name, 'script-scroll-view', hid, width, height, left, bottom)
-    scale_x = plan.view_scale_x
-    builder.objects[view]['_trs']['array'][7] = scale_x
-    # KGUI clips the Handle's items. A sibling track can sit outside that rect.
-    # Creator uses content.parent for the viewport; HD exports the linked track separately.
-    viewport = view
-    mask_node = hid
-    if plan.clip_node_name:
-        viewport = builder.add_internal_node(handle, plan.clip_node_name, 'script-scroll-viewport',
-                                  view, width / scale_x, height, 0, 0)
-        fill = builder._content_widget(viewport, stretch_width=scale_x == 1)
-        builder.objects[viewport]['_components'].append(_ref(fill))
-        mask_node = viewport
-        for mask_id in _component_ids(builder, hid, 'cc.Mask'):
-            mask['_components'].remove(_ref(mask_id))
-            builder.objects[mask_id]['node'] = _ref(viewport)
-            builder.objects[viewport]['_components'].append(_ref(mask_id))
-    if not _component_ids(builder, mask_node, 'cc.Mask'):
-        mask_id = builder._mask(handle, mask_node, {})
-        builder.objects[mask_node]['_components'].append(_ref(mask_id))
+    west, south, east, north = plan.margins
+    view = builder.add_internal_node(handle, plan.view_name, 'script-scroll-view', hid,
+                                     width + west + east, height + south + north, left - west, bottom - south)
     content_y = height - content_height
     content = builder.add_internal_node(handle, plan.content_name, 'script-scroll-content',
-                             viewport, width, content_height, 0, content_y)
+                                        view, width, content_height, west, south + content_y)
     for i in items:
         _move(builder, i, content, -left, -bottom - content_y)
         obj = builder.objects[i]
@@ -219,10 +190,6 @@ def _apply(builder, match, plan):
                 label.update(_enableWrapText=True, _lineHeight=label['_fontSize'] + 5)
                 label.update({'_N$overflow': 3, '_N$horizontalAlign': 2 if section == 'Text_Bulletin_Data' else 0,
                               '_N$verticalAlign': 0})
-        if scale_x != 1:
-            # HD flattens the viewport/content nodes, so compensate on the exported child.
-            obj['_trs']['array'][0] /= scale_x
-            obj['_trs']['array'][7] /= scale_x
 
     bar_x, bar_y = bar['_trs']['array'][:2]
     for name in plan.controls.values():
@@ -232,8 +199,7 @@ def _apply(builder, match, plan):
         if _parent(builder, i) != tid:
             _move(builder, i, tid, -bar_x, -bar_y)
         builder.objects[i]['_migrationOrigin']['scriptScrollPosition'] = True
-    _move(builder, tid, view, plan.track_x / scale_x - bar_x, plan.track_y - bar_y)
-    bar['_trs']['array'][7] /= scale_x
+    _move(builder, tid, view, plan.track_x + west - bar_x, plan.track_y + south - bar_y)
     scroll_id, = builder._scroll(plan.view_name, view, {})
     if plan.wheel_button is not None:
         # Reuse the synthetic wheel hit-test component's slot. All source object IDs
@@ -246,8 +212,16 @@ def _apply(builder, match, plan):
                       nativeEvents=['mousewheel'])
         builder.report['warnings'][:] = [w for w in builder.report['warnings']
                                          if (w.get('code'), w.get('node')) != ('item_events_partial', handle)]
-    widget = builder._content_widget(view, stretch_width=scale_x == 1)
-    builder.objects[view]['_components'] = [_ref(scroll_id), _ref(widget)]
+    widget = builder._content_widget(view)
+    builder.objects[widget].update(_left=-west, _bottom=-south, _right=-east, _top=-north)
+    # Creator needs a stationary mask. Clip the combined view, never the smaller Handle.
+    masks = _component_ids(builder, hid, 'cc.Mask')
+    for mid in masks:
+        mask['_components'].remove(_ref(mid))
+        builder.objects[mid]['node'] = _ref(view)
+    if not masks:
+        masks.append(builder._mask(handle, view, {}))
+    builder.objects[view]['_components'] = [_ref(scroll_id), _ref(widget), *map(_ref, masks)]
     attrs = {'fixedHandleLength': plan.bulletin or not _bool(builder.sections[track].get('AutoResizeSlideButton')),
              'enableAutoHide': False, 'autoHideTime': 1, 'wheelScrollStep': match['pixelStep'],
              'scrollStep': 20 if plan.bulletin else match['pixelStep']}
@@ -262,8 +236,10 @@ def _apply(builder, match, plan):
                                        'showScrollBar': True, 'cancelInnerEvents': False})
     limitations = ['动态赋文、内容重测及方向键长按和边界状态由界面逻辑负责']
     limitations.extend(arrow_state_limitations(builder, (match.get('decrement'), match.get('increment'))))
-    if plan.native_clip:
-        limitations.append('HD 原生 ScrollView 按自身矩形裁剪，超出该范围的轨道或按钮部分可能不可见')
+    if west or east:
+        limitations.append(f'正文宽度为 {width:g}，视口宽度为 {width + west + east:g}，业务脚本应按正文宽度换行，避免覆盖滚动条')
+    if west or south or north:
+        limitations.append('HD 导出会展开内容节点，需复核正文起点和扩展视口后的滚动范围')
     if not plan.bulletin and any(_component_ids(builder, i, kind) for i in items
                                  for kind in ('cc.Button', 'cc.Toggle', 'cc.EditBox')):
         limitations.append('内容中的可交互条目需实测拖动结束后的点击行为')
@@ -271,8 +247,7 @@ def _apply(builder, match, plan):
         if name and min(builder.objects[builder.node_ids[name]]['_contentSize'][k] for k in ('width', 'height')) <= 0:
             limitations.append(f'{name} 的源点击区域尺寸为零')
     target_paths = {section: _node_path(builder, i) for section, i in moved_sources.items()}
-    internals = [view, content] + ([viewport] if plan.clip_node_name else [])
-    internal_paths = {builder.objects[i]['_migrationOrigin']['role']: _node_path(builder, i) for i in internals}
+    internal_paths = {builder.objects[i]['_migrationOrigin']['role']: _node_path(builder, i) for i in (view, content)}
     for i in (view, content):
         # Preserve existing report lookups when a source section does not own the same key.
         node = builder.objects[i]

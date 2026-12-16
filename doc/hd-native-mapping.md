@@ -168,10 +168,12 @@ HD 自动调整滑块长度时，随滑块拉伸的背景图在 Creator 中通�
 
 ### 由 Lua 联动的公告滚动框
 
-`LoginPassword.ini` 的公告页使用同级裁剪 Handle、纵向滚动条和两个方向按钮。转换器核对旧 Lua 中滚轮操作的轨道、轨道驱动的内容位移、按内容高度更新的步数，以及方向按钮操作的对象。关系唯一且 HD 工程支持交互滚动条时，工具在原 Handle 内生成 ScrollView，轨道挂在 ScrollView 下，滑块和方向按钮归入轨道。工具从共同父节点换算各控件位置。轨道或按钮越出正文区域时，工具把矩形 Mask 放在 `MashView` 节点上，只裁剪滚动内容。如果重挂后同级的轨道也叫 `MashView`，裁剪节点取名 `MashView_`。其他分支里的同名节点可以共存。报告中的 `nativeScrollbar.targetPaths` 优先按源分节记录目标路径，`internalTargetPaths` 按用途记录生成的视图、内容及裁剪节点路径。仅声明 `PixelScroll=1` 的 Handle 保留源裁剪语义。
+`LoginPassword.ini` 的公告页使用同级裁剪 Handle、纵向滚动条和两个方向按钮。转换器核对旧 Lua 中滚轮操作的轨道、轨道驱动的内容位移、按内容高度更新的步数，以及方向按钮操作的对象。关系唯一且 HD 工程支持交互滚动条时，工具在原 Handle 内生成 ScrollView，轨道挂在 ScrollView 下，滑块和方向按钮归入轨道。工具从共同父节点换算各控件位置。内容容器和轨道都是 ScrollView 的直接子节点。只有 `PixelScroll=1`、没有确认 Lua 联动的 Handle 保留原裁剪语义。
 
-以 `Page_Bulletin` 左上角为原点，公告正文从 `(34, 20)` 开始，尺寸为 208×153。轨道从 `(251, 25)` 开始，尺寸为 15×134。HD 原生端按 ScrollView 自身的屏幕矩形裁剪轨道。对这个固定宽度的登录公告，工具让 ScrollView 的屏幕宽度覆盖正文、9 像素间距和轨道，共 232 像素。脚本读取的逻辑宽度仍是 208。文字和轨道使用逆向横向缩放，保留各自在源公告页中的显示尺寸。
+视口取原 Handle、轨道、滑块和有面积的方向按钮的最小包围矩形。控件全部在正文内时保持原尺寸。控件越界时按实际方向扩展，以 Widget 四边偏移保留扩展量。零尺寸按钮保留引用和位置，不扩大视口。Creator 的矩形 Mask 挂在 ScrollView 上，外层 Handle 不裁剪轨道。工具不再生成 `MashView` 或缩放补偿。报告中的 `nativeScrollbar.targetPaths` 记录源分节的目标路径，`internalTargetPaths` 记录生成的视口和内容容器路径。
+
+以 `Page_Bulletin` 左上角为原点，公告正文从 `(34, 20)` 开始，尺寸为 208×153。轨道从 `(251, 25)` 开始，尺寸为 15×134。生成的 `Scroll_BulletinContent` 宽度为 208 + 9 + 15 = 232，高度为 153。`BulletinContent` 初始尺寸仍为 208×153，正文、日期和轨道均保持原始尺寸与位置。HD 导出时会展开内容节点，对向左、向上或向下扩展的视口，需在客户端复核正文起点和滚动范围。
 
 登录公告采用人工面板 `Login/PanelLogin.prefab` 中 `Scroll_BulletinContent` 的参数，方向按钮每次移动 20 像素，滚轮每格移动 10 像素。生成的 ScrollView 将 `cancelInnerEvents` 设为 `false`，使 Creator 在拖动超过触摸阈值时继续向滑块发送移动事件。该字段只影响 Creator 的手势分发，HD 原生导出器按滑块和方向按钮的绑定导出轨道。
 
-正文和日期使用固定宽度、换行和自适应高度。业务层填充文字后需要更新内部容器高度、安排日期位置并回顶，参考目标客户端的 `Lua/UI/Login/UILoginView.lua` 中的 `SetBulletin`。一键转换报告目录中的 `simplification-review.json` 记录了轨道的匹配证据和实际绑定，`result.json` 记录源滑块名称冲突、空点击区域等限制。
+正文和日期使用固定宽度、换行和自适应高度。目标客户端 `Lua/UI/Login/UILoginView.lua` 的 `SetBulletin` 当前读取视口宽度设置文字换行和内部容器宽度。使用新结构时，业务层需要按正文宽度 208 换行，避免按视口宽度 232 排版后覆盖滚动条。填充文字后仍需更新内部容器高度、安排日期位置并回顶。一键转换报告目录中的 `simplification-review.json` 记录了轨道的匹配证据和实际绑定，`result.json` 记录源滑块名称冲突、空点击区域等限制。

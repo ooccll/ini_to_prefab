@@ -83,7 +83,6 @@ def test_bulletin_scroll_hierarchy_positions_and_component_refs():
     before = fixed_rects(builder)
     original_labels = {name: world_rect(objects, builder.node_ids[name])
                        for name in ('Text_Bulletin_Content', 'Text_Bulletin_Data')}
-    physical_scale = 232 / 208
     # A source layout probe can already have installed the rectangle mask.
     handle_id = builder.node_ids[MATCH['handle']]
     mask_id = builder._mask(MATCH['handle'], handle_id, {})
@@ -100,35 +99,24 @@ def test_bulletin_scroll_hierarchy_positions_and_component_refs():
 
     assert children(builder.root_name) == [MATCH['handle']]
     assert children(MATCH['handle']) == ['Scroll_BulletinContent']
-    assert children('Scroll_BulletinContent') == ['MashView', MATCH['track']]
-    assert children('MashView') == ['BulletinContent']
+    assert children('Scroll_BulletinContent') == ['BulletinContent', MATCH['track']]
+    assert 'MashView' not in nodes
     assert children(MATCH['track']) == ['Btn_Split', 'Btn_Up', 'Btn_Down']
     assert set(components(MATCH['handle'])) == {'cc.Widget'}
-    assert set(components('Scroll_BulletinContent')) == {'cc.ScrollView', 'cc.Widget'}
-    clip = nodes['MashView']
-    assert set(components('MashView')) == {'cc.Mask', 'cc.Widget'}
-    assert objects[components('MashView')['cc.Mask']['node']['__id__']] is clip
+    assert set(components('Scroll_BulletinContent')) == {'cc.ScrollView', 'cc.Widget', 'cc.Mask'}
+    assert objects[mask_id]['node'] == nodes['BulletinContent']['_parent']
     assert sum(o['__type__'] == 'cc.Mask' for o in objects) == 1
-    clip_widget = components('MashView')['cc.Widget']
-    clip_widget_target = clip_widget['_target'] or clip['_parent']
-    assert clip_widget['_alignFlags'] == 13 and objects[clip_widget_target['__id__']] is nodes['Scroll_BulletinContent']
-    assert all(clip_widget[k] == 0 for k in ('_left', '_top', '_bottom'))
-    assert clip['_trs']['array'][:2] == [0, 0]
-    assert clip['_trs']['array'][7:9] == [1, 1]
-    assert clip['_contentSize']['width'] == pytest.approx(208 / physical_scale)
-    assert clip['_contentSize']['height'] == 153
-    assert clip['_anchorPoint'] == nodes['Scroll_BulletinContent']['_anchorPoint']
-    assert world_rect(objects, nodes['BulletinContent']['_parent']['__id__']) == pytest.approx(before['handle'])
+    assert nodes['BulletinContent']['_contentSize'] == nodes[MATCH['handle']]['_contentSize']
     assert not components('BulletinContent')
     assert nodes['Scroll_BulletinContent']['_trs']['array'][:2] == [-104, -76.5]
     assert nodes['BulletinContent']['_trs']['array'][:2] == [0, 0]
     scroll_node = nodes['Scroll_BulletinContent']
-    assert scroll_node['_contentSize'] == nodes[MATCH['handle']]['_contentSize']
-    assert scroll_node['_trs']['array'][7:9] == pytest.approx([physical_scale, 1])
+    assert (scroll_node['_contentSize']['width'], scroll_node['_contentSize']['height']) == (232, 153)
+    assert scroll_node['_trs']['array'][7:9] == pytest.approx([1, 1])
     outer = world_rect(objects, nodes[MATCH['track']]['_parent']['__id__'])
     assert outer == pytest.approx((before['handle'][0], before['handle'][1], before['track'][2], before['handle'][3]))
-    assert nodes[MATCH['track']]['_trs']['array'][:2] == pytest.approx([224.5 / physical_scale, 81])
-    assert nodes[MATCH['track']]['_trs']['array'][7:9] == pytest.approx([1 / physical_scale, 1])
+    assert nodes[MATCH['track']]['_trs']['array'][:2] == pytest.approx([224.5, 81])
+    assert nodes[MATCH['track']]['_trs']['array'][7:9] == pytest.approx([1, 1])
     for role, rect in fixed_rects(builder).items():
         assert rect == pytest.approx(before[role])
     assert before['track'][0] - before['handle'][2] == 9
@@ -137,7 +125,7 @@ def test_bulletin_scroll_hierarchy_positions_and_component_refs():
     for name, xy, align in (('Text_Bulletin_Content', [0, 153], 0), ('Text_Bulletin_Data', [0, 63], 2)):
         assert nodes[name]['_trs']['array'][:2] == xy
         assert nodes[name]['_anchorPoint']['x'] == 0 and nodes[name]['_anchorPoint']['y'] == 1
-        assert nodes[name]['_trs']['array'][7:9] == pytest.approx([1 / physical_scale, 1])
+        assert nodes[name]['_trs']['array'][7:9] == pytest.approx([1, 1])
         assert world_rect(objects, builder.node_ids[name]) == pytest.approx(original_labels[name])
         label = components(name)['cc.Label']
         assert 'cc.Widget' not in components(name)
@@ -156,19 +144,20 @@ def test_bulletin_scroll_hierarchy_positions_and_component_refs():
     for field, match_key in [('handleButton', 'thumb'), ('decrementButton', 'decrement'), ('incrementButton', 'increment')]:
         assert objects[bar[field]['__id__']] is components(MATCH[match_key])['cc.Button']
     widget = components('Scroll_BulletinContent')['cc.Widget']
-    assert widget['_alignFlags'] == 13 and objects[widget['_target']['__id__']] is nodes[MATCH['handle']]
+    assert widget['_alignFlags'] == 45 and widget['_right'] == -24 and objects[widget['_target']['__id__']] is nodes[MATCH['handle']]
     assert all(widget[k] == 0 for k in ('_left', '_top', '_bottom'))
     plan = symbolic_plan(objects, 'bulletin')
     assert sum(c['type'] == 'cc.Button' for c in plan['components']) == 3
     assert all(c['node'] != 'n/source/Handle_BulletinMessage' for c in plan['components'] if c['type'] == 'cc.Button')
     assert next(n['key'] for n in plan['nodes'] if n['name'] == 'BulletinContent').startswith('n/internal/')
     binding = builder.visual_bindings[MATCH['track']]['nativeScrollbar']
+    assert any('208' in msg and '232' in msg for msg in binding['limitations'])
     assert binding['sourcePaths']['Btn_Up'] == 'LoginPassword/Btn_Up'
     assert binding['targetPaths']['Btn_Up'].endswith('/Scroll_BulletinContent/Scroll_Bulletin/Btn_Up')
     assert not any(w['code'] == 'item_events_partial' for w in report['warnings'])
 
 
-def test_bulletin_compensates_nonzero_label_x_without_changing_its_source_width():
+def test_bulletin_preserves_nonzero_label_x_without_changing_its_source_width():
     src = sections()
     src['Text_Bulletin_Data'].update(Left='11', Width='190')
     builder, objects, _ = graph(src)
@@ -176,13 +165,13 @@ def test_bulletin_compensates_nonzero_label_x_without_changing_its_source_width(
     before = world_rect(objects, date_id)
     apply_script_scrolls(builder, [MATCH])
     date = objects[date_id]
-    assert date['_trs']['array'][0] == pytest.approx(11 * 208 / 232)
+    assert date['_trs']['array'][0] == 11
     assert date['_contentSize']['width'] == 190
     assert world_rect(objects, date_id) == pytest.approx(before)
 
 
-@pytest.mark.parametrize('case', ['auto_width', 'third_item', 'non_label', 'left_track', 'above_viewport'])
-def test_horizontal_compensation_requires_two_labels_fixed_width_and_right_side_overflow(case):
+@pytest.mark.parametrize('case', ['auto_width', 'third_item', 'non_label', 'left_track', 'above_viewport', 'below_viewport'])
+def test_view_bounds_include_external_controls_without_scaling(case):
     src = sections()
     if case == 'auto_width':
         src[MATCH['handle']]['AutoSize'] = '1'
@@ -194,12 +183,18 @@ def test_horizontal_compensation_requires_two_labels_fixed_width_and_right_side_
         src[MATCH['track']]['Left'] = '-25'
     elif case == 'above_viewport':
         src[MATCH['track']]['Top'] = '-10'
+    elif case == 'below_viewport':
+        src[MATCH['track']]['Top'] = '40'
     builder, objects, _ = graph(src)
     before = fixed_rects(builder)
     apply_script_scrolls(builder, [MATCH])
     scroll, = (o for o in objects if o['__type__'] == 'cc.ScrollView')
     owner = objects[scroll['node']['__id__']]
-    assert owner['_contentSize']['width'] == 208 and owner['_trs']['array'][7] == 1
+    assert owner['_trs']['array'][7:9] == [1, 1]
+    rects = [before['handle'], before['track']]
+    assert world_rect(objects, scroll['node']['__id__']) == tuple(
+        (min if i < 2 else max)(r[i] for r in rects) for i in range(4))
+    assert world_rect(objects, scroll['content']['__id__']) == before['handle']
     assert fixed_rects(builder) == before
 
 
@@ -211,7 +206,7 @@ def test_horizontal_compensation_requires_two_labels_fixed_width_and_right_side_
     ('decrement', 206, False),  # Only an arrow crosses the edge.
     ('thumb', 22, False),       # The track fits; its local thumb extends beyond the view.
 ])
-def test_content_mask_excludes_only_exterior_fixed_controls(control, left, inside):
+def test_view_mask_covers_content_and_fixed_controls(control, left, inside):
     src = sections()
     src[MATCH['track']]['Left'] = '185'
     src[MATCH['decrement']].update(Left='183', Top='1', Width='8', Height='8')
@@ -230,14 +225,10 @@ def test_content_mask_excludes_only_exterior_fixed_controls(control, left, insid
     assert objects[scroll['_N$verticalScrollBar']['__id__']] is bar
     content = objects[scroll['_N$content']['__id__']]
     mask_id = mask['node']['__id__']
-    assert world_rect(objects, mask_id) == before['handle']
-    if inside:
-        assert mask_id == builder.node_ids[MATCH['handle']]
-        assert content['_parent'] == scroll['node']
-    else:
-        assert objects[mask_id]['_name'] == 'MashView'
-        assert objects[mask_id]['_parent'] == scroll['node']
-        assert content['_parent'] == mask['node']
+    assert content['_parent'] == mask['node'] == scroll['node']
+    view_rect = world_rect(objects, mask_id)
+    assert (view_rect == before['handle']) == inside
+    assert view_rect == tuple((min if i < 2 else max)(r[i] for r in before.values()) for i in range(4))
 
 
 @pytest.mark.parametrize('panel_name', ['LoginPassword', 'OtherPanel'])
@@ -257,8 +248,9 @@ def test_external_track_uses_authored_viewport_anchor_and_preserves_existing_vie
     assert objects[existing_view_id]['_parent'] == original_parent
     mask, = (o for o in objects if o['__type__'] == 'cc.Mask')
     clip_id = mask['node']['__id__']
-    assert clip_id != existing_view_id and objects[clip_id]['_name'] == 'MashView'
-    assert world_rect(objects, clip_id) == pytest.approx(before['handle'])
+    assert clip_id != existing_view_id and objects[clip_id]['_name'] == 'Scroll_BulletinContent'
+    assert world_rect(objects, clip_id) == (before['handle'][0], before['handle'][1],
+                                            before['track'][2], before['handle'][3])
     assert world_rect(objects, builder.node_ids[MATCH['track']])[0] == pytest.approx(before['handle'][2] + 9)
 
 
@@ -271,14 +263,14 @@ def test_script_scroll_uses_final_paths_even_when_moved_items_share_generated_na
     assert not any(w['code'] == 'script_scroll_unmapped' for w in report['warnings'])
     binding = builder.visual_bindings[MATCH['track']]['nativeScrollbar']
     for name, role in [('Scroll_BulletinContent', 'script-scroll-view'), ('BulletinContent', 'script-scroll-content')]:
-        assert binding['targetPaths'][name].endswith('/MashView/BulletinContent/' + name)
+        assert binding['targetPaths'][name].endswith('/Scroll_BulletinContent/BulletinContent/' + name)
         assert binding['internalTargetPaths'][role].endswith('/' + name)
         assert binding['internalTargetPaths'][role] != binding['targetPaths'][name]
     content_ref = next(o for o in objects if o['__type__'] == 'cc.ScrollView')['_N$content']
     assert objects[content_ref['__id__']]['_migrationOrigin']['role'] == 'script-scroll-content'
 
 
-def test_clip_avoids_track_when_they_become_siblings():
+def test_source_track_named_mashview_is_preserved():
     src = sections()
     src['MashView'] = src.pop(MATCH['track'])
     src[MATCH['thumb']]['._Parent'] = 'MashView'
@@ -287,8 +279,8 @@ def test_clip_avoids_track_when_they_become_siblings():
     mask = next(o for o in objects if o['__type__'] == 'cc.Mask')
     clip = objects[mask['node']['__id__']]
     track = objects[builder.node_ids['MashView']]
-    assert (clip['_name'], track['_name']) == ('MashView_', 'MashView')
-    assert clip['_parent'] == track['_parent']
+    assert track['_name'] == 'MashView'
+    assert track['_parent'] == mask['node'] and clip['_name'] == 'Scroll_MashViewContent'
 
 
 def test_generic_content_height_and_top_edge_follow_source_items():

@@ -51,15 +51,11 @@ def test_script_scroll_survives_the_hd_exporter_and_flatbuffers(tmp_path):
     assert scroll['object_type'] == 'ScrollView'
     view = scroll['object']
     assert view['node']['name'] == 'Scroll_BulletinContent'
-    assert view['node']['contentSize'] == view['innerContainerSize'] == {'w': 208, 'h': 153}
-    # UILoginView reads the logical width to wrap text. The native stencil uses
-    # the transformed bounds of this ScrollView and must include the entire track.
-    scale_x = view['node']['scaleX']
-    assert scale_x == pytest.approx(232 / 208)
-    physical_width = view['node']['contentSize']['w'] * scale_x
-    assert physical_width == pytest.approx(232)
+    assert view['node']['contentSize'] == {'w': 232, 'h': 153}
+    assert view['innerContainerSize'] == {'w': 208, 'h': 153}
+    assert view['node'].get('scaleX', 1) == 1
     assert view['showScrollBar'] and view['direction'] == 'Vertical' and not view.get('bounceEnabled', False)
-    # HD projects the masked content's children into its native inner container.
+    # HD projects the content's children into its native inner container.
     assert [child['object']['node']['name'] for child in scroll['children']] == ['Text_Bulletin_Content',
                                                                                 'Text_Bulletin_Data']
     assert [child['object']['node']['position'] for child in scroll['children']] == [
@@ -68,21 +64,21 @@ def test_script_scroll_survives_the_hd_exporter_and_flatbuffers(tmp_path):
     for child in scroll['children']:
         node = child['object']['node']
         assert node['contentSize']['w'] == 208
-        assert scale_x * node['scaleX'] == pytest.approx(1)
-        assert scale_x * node['scaleX'] * node['contentSize']['w'] == pytest.approx(208)
+        assert node.get('scaleX', 1) == pytest.approx(1)
+        assert node.get('scaleX', 1) * node['contentSize']['w'] == pytest.approx(208)
     bar = view['verticalScrollBar']
     track = bar['track']
     assert track['object']['name'] == MATCH['track']
-    assert track['object']['position']['x'] * scale_x == pytest.approx(224.5)
+    assert track['object']['position']['x'] == pytest.approx(224.5)
     assert track['object']['position']['y'] == 81
     assert track['object']['contentSize'] == {'w': 15, 'h': 134}
     assert track['object']['anchorPoint'] == {'x': 0.5, 'y': 0.5}
     assert view['node']['anchorPoint'] == {'x': 0, 'y': 0}
-    width = track['object']['contentSize']['w'] * track['object']['scaleX'] * scale_x
+    width = track['object']['contentSize']['w'] * track['object'].get('scaleX', 1)
     assert width == pytest.approx(15)
-    track_left = track['object']['position']['x'] * scale_x - width / 2
-    assert track_left - view['node']['contentSize']['w'] == pytest.approx(9, abs=0.001)
-    assert track_left + width == pytest.approx(physical_width)
+    track_left = track['object']['position']['x'] - width / 2
+    assert track_left - view['innerContainerSize']['w'] == pytest.approx(9, abs=0.001)
+    assert track_left + width == view['node']['contentSize']['w']
     controls = {child['object']['node']['name']: child for child in track['children']}
     for field, role, position in [('handlePath', 'thumb', {'x': -0.5, 'y': 22.5}),
                                   ('decrementButtonPath', 'decrement', {'x': -10.5, 'y': 79}),
