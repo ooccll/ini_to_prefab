@@ -44,9 +44,65 @@ def test_vertical_scroll_grid_grows_from_top_and_preserves_item_positions(count)
         assert objects[child]['_trs']['array'][1] + 119 == original[child]['_trs']['array'][1]
 
 
+@pytest.mark.parametrize('kind,anchor', [('1', 0), ('2', 0), ('3', 1), ('4', 1)])
+@pytest.mark.parametrize('count', [0, 6])
+def test_horizontal_grid_pins_leading_edge_and_preserves_positions(kind, anchor, count):
+    sections = scene(count, width=300, height=80, Column='1', ContainerType=kind,
+                     HAlign='0', PivotX='0.25', PivotY='0.75', Left='10')
+    del sections['Art']
+    root = {'._WndType': 'WndScroll', 'Width': '320', 'Height': '80', 'HorScrollBar': 'Track'}
+    assets = {'hdCapabilities': {'interactiveScrollbar': True}}
+    _, before, _ = build(sections, root=root, visual_assets=assets)
+    builder, objects, _ = build(sections, root={**root, 'ScrollContainer': 'Group'}, visual_assets=assets)
+    layout, content = grid(objects)
+    assert layout['_resize'] == builder.visual_bindings['Group']['layoutArrangement']['target']['resize'] == 1
+    assert layout['_N$startAxis'] == 1 and layout['_N$horizontalDirection'] == anchor
+    assert content['_anchorPoint']['x'] == anchor and content['_anchorPoint']['y'] == 0.25
+    assert content['_trs']['array'][:2] == [300 * anchor - 150, -20]
+    old_layout, original = grid(before)
+    assert old_layout['_resize'] == 0 and original['_anchorPoint']['x'] == 0.25
+    for ref in content['_children']:
+        child = ref['__id__']
+        for axis in (0, 1):
+            assert (content['_trs']['array'][axis] + objects[child]['_trs']['array'][axis]
+                    == original['_trs']['array'][axis] + before[child]['_trs']['array'][axis])
+
+
+def test_horizontal_grid_compensates_rotated_scaled_origin():
+    sections = scene(1, width=200, Column='1', HAlign='0', PivotRotate='1.5707963267948966',
+                     PivotScaleX='2')
+    del sections['Art']
+    root = {'._WndType': 'WndScroll', 'Horizontal': '1', 'Width': '200', 'Height': '40'}
+    _, objects, _ = build(sections, root={**root, 'ScrollContainer': 'Group'})
+    _, content = grid(objects)
+    assert content['_trs']['array'][:2] == pytest.approx([0, 200])
+    assert objects[content['_children'][0]['__id__']]['_trs']['array'][0] == 56
+
+
+def test_centered_horizontal_grid_keeps_center_origin():
+    sections = scene(Column='1', HAlign='1')
+    del sections['Art']
+    _, objects, _ = build(sections, visual_assets=HD,
+                          root={'._WndType': 'WndScroll', 'Horizontal': '1', 'ScrollContainer': 'Group'})
+    layout, content = grid(objects)
+    assert layout['_N$horizontalDirection'] == 2
+    assert layout['_resize'] == 0 and content['_anchorPoint']['x'] == 0.5
+
+
+def test_explicit_horizontal_layout_pins_left_edge():
+    sections = scene()
+    del sections['Art']
+    _, objects, _ = build(sections, root={'._WndType': 'WndScroll', 'Horizontal': '1'},
+                          scroll_specs={'Root': {'content': 'Group', 'layout': 'horizontal'}})
+    layout, content = grid(objects)
+    assert layout['_N$layoutType'] == 1 and layout['_resize'] == 1
+    assert content['_anchorPoint']['x'] == 0
+
+
 @pytest.mark.parametrize('scroll,group', [
     ({'Horizontal': '1'}, {}), ({}, {'Column': '1'}), ({}, {'ContainerType': '2'}),
     ({'VerScrollBar': 'V', 'HorScrollBar': 'H'}, {}),
+    ({'VerScrollBar': 'V', 'HorScrollBar': 'H'}, {'Column': '1'}),
 ])
 def test_other_scroll_directions_keep_fixed_grid(scroll, group):
     sections = scene(**group)
@@ -54,7 +110,7 @@ def test_other_scroll_directions_keep_fixed_grid(scroll, group):
     _, objects, _ = build(sections, root={'._WndType': 'WndScroll', 'ScrollContainer': 'Group', **scroll},
                           visual_assets={'hdCapabilities': {'interactiveScrollbar': True}})
     layout, content = grid(objects)
-    assert layout['_resize'] == 0 and content['_anchorPoint']['y'] == 0.5
+    assert layout['_resize'] == 0 and content['_anchorPoint']['y'] == content['_anchorPoint']['x'] == 0.5
 
 
 def test_handle_is_separate_and_keeps_its_coordinates_and_identity():

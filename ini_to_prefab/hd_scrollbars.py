@@ -259,11 +259,11 @@ def _linear(node):
     return c * sx, s * sx, c * sx * skew - s * sy, s * sx * skew + c * sy
 
 
-def pin_vertical_scroll_grids(builder):
+def pin_scroll_layouts(builder):
     """Use the final scrollbar axes and Grid direction after inset normalization."""
     for scroll in builder.objects:
         if (scroll['__type__'] != 'cc.ScrollView' or not scroll.get('content')
-                or not scroll['vertical'] or scroll['horizontal']):
+                or scroll['vertical'] == scroll['horizontal']):
             continue
         owner = builder.objects[scroll['node']['__id__']]
         name = owner.get('_migrationOrigin', {}).get('section')
@@ -274,27 +274,43 @@ def pin_vertical_scroll_grids(builder):
         if inferred or builder.node_ids.get(target) != content_id:
             continue
         source = builder.sections[target]
-        if source.get('._WndType') != 'WndContainer' or _ini_int(source, 'ContainerType') not in (1, 3):
+        if source.get('._WndType') != 'WndContainer':
             continue
         layouts = _component_ids(builder, content_id, 'cc.Layout')
         if len(layouts) != 1:
             continue
         layout = builder.objects[layouts[0]]
-        # Column-first grids resize width. Only row-first grids grow down.
-        if (layout['_N$layoutType'] != 3 or layout['_N$startAxis'] != 0
-                or layout['_N$verticalDirection'] != 1 or layout['_resize'] != 0):
+        horizontal = scroll['horizontal']
+        kind = _ini_int(source, 'ContainerType')
+        if layout['_N$layoutType'] == 3:
+            # Column-first grids measure width. Row-first grids measure height.
+            if (layout['_N$startAxis'] != int(horizontal) or layout['_resize'] != 0
+                    or kind not in (1, 2, 3, 4)):
+                continue
+        elif not (horizontal and layout['_N$layoutType'] == 1 and layout['_resize'] == 1):
             continue
-        layout['_resize'] = 1
-        builder.visual_bindings[target]['layoutArrangement']['target']['resize'] = 1
+        if horizontal:
+            direction = layout['_N$horizontalDirection']
+            if direction not in (0, 1):
+                continue
+            axis, dimension, index, anchor = 'x', 'width', 0, direction
+        elif kind in (1, 3) and layout['_N$verticalDirection'] == 1:
+            axis, dimension, index, anchor = 'y', 'height', 1, 1
+        else:
+            continue
+        if layout['_N$layoutType'] == 3:
+            layout['_resize'] = 1
+            builder.visual_bindings[target]['layoutArrangement']['target']['resize'] = 1
         content = builder.objects[content_id]
-        offset = (1 - content['_anchorPoint']['y']) * content['_contentSize']['height']
-        content['_anchorPoint']['y'] = 1
+        offset = (anchor - content['_anchorPoint'][axis]) * content['_contentSize'][dimension]
+        content['_anchorPoint'][axis] = anchor
         # Preserve the rectangle and child positions even with a scaled or rotated pivot.
-        _, _, dx, dy = _linear(content)
+        a, b, c, d = _linear(content)
+        dx, dy = (a, b) if horizontal else (c, d)
         content['_trs']['array'][0] += dx * offset
         content['_trs']['array'][1] += dy * offset
         for child_id in _children(builder, content_id):
-            builder.objects[child_id]['_trs']['array'][1] -= offset
+            builder.objects[child_id]['_trs']['array'][index] -= offset
 
 
 def _set_linear(node, matrix):
