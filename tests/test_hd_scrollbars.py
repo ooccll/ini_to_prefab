@@ -110,6 +110,9 @@ def test_inset_grid_switches_axis_only_for_oversized_rows_that_fit_in_one_column
     _, objects, _ = build_hd(sections, layout_arrangement=True)
     layout, = [obj for obj in objects if obj['__type__'] == 'cc.Layout']
     assert layout['_N$startAxis'] == start_axis
+    content = objects[layout['node']['__id__']]
+    assert layout['_resize'] == (0 if start_axis else 1)
+    assert content['_anchorPoint']['y'] == (0.5 if start_axis else 1)
 
 
 @pytest.mark.parametrize('content_overrides', [{'ContainerType': '0'}, {'Width': '102'}, {'Height': '188'}],
@@ -120,7 +123,7 @@ def test_unsupported_inset_window_container_keeps_source_geometry(content_overri
     scroll = next(o for o in objects if o['__type__'] == 'cc.ScrollView')
     source_height = int(content_overrides.get('Height', '175'))
     assert content['_contentSize']['height'] == source_height
-    assert content['_trs']['array'][1] == 194 / 2 - 7 - source_height / 2
+    assert content['_trs']['array'][1] + (1 - content['_anchorPoint']['y']) * source_height == 194 / 2 - 7
     assert objects[scroll['_N$verticalScrollBar']['__id__']]['node'] == {'__id__': builder.node_ids['Track']}
     assert not any(w['code'] == 'native_scrollbar_unmapped' for w in report['warnings'])
 

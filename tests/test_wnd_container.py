@@ -26,6 +26,37 @@ def grid(objects):
     return layout, objects[layout['node']['__id__']]
 
 
+@pytest.mark.parametrize('count', [0, 1, 12])
+def test_vertical_scroll_grid_grows_from_top_and_preserves_item_positions(count):
+    sections = scene(count, width=440, height=238, w=218, h=50, HAlign='0')
+    del sections['Art']
+    root = {'._WndType': 'WndScroll', 'Width': '456', 'Height': '238'}
+    _, original, _ = build(sections, root=root)
+    builder, objects, _ = build(sections, root={**root, 'ScrollContainer': 'Group'})
+    layout, content = grid(objects)
+    assert layout['_resize'] == builder.visual_bindings['Group']['layoutArrangement']['target']['resize'] == 1
+    assert content['_anchorPoint']['y'] == 1
+    assert content['_trs']['array'][:2] == [-8, 119]
+    old_layout, old_content = grid(original)
+    assert old_layout['_resize'] == 0 and old_content['_anchorPoint']['y'] == 0.5
+    for ref in content['_children']:
+        child = ref['__id__']
+        assert objects[child]['_trs']['array'][1] + 119 == original[child]['_trs']['array'][1]
+
+
+@pytest.mark.parametrize('scroll,group', [
+    ({'Horizontal': '1'}, {}), ({}, {'Column': '1'}), ({}, {'ContainerType': '2'}),
+    ({'VerScrollBar': 'V', 'HorScrollBar': 'H'}, {}),
+])
+def test_other_scroll_directions_keep_fixed_grid(scroll, group):
+    sections = scene(**group)
+    del sections['Art']
+    _, objects, _ = build(sections, root={'._WndType': 'WndScroll', 'ScrollContainer': 'Group', **scroll},
+                          visual_assets={'hdCapabilities': {'interactiveScrollbar': True}})
+    layout, content = grid(objects)
+    assert layout['_resize'] == 0 and content['_anchorPoint']['y'] == 0.5
+
+
 def test_handle_is_separate_and_keeps_its_coordinates_and_identity():
     sections = scene()
     builder, objects, report = build(sections, visual_assets=HD)

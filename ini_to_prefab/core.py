@@ -1875,6 +1875,8 @@ class PrefabBuilder:
         add_animations(self)
         from .scrollbars import bind_native_scrollbars
         bind_native_scrollbars(self)
+        from .hd_scrollbars import pin_vertical_scroll_grids
+        pin_vertical_scroll_grids(self)
         from .hd_controls import bind_control_fonts
         from .hd_state_sfx import bind_control_sfx
         from .hd_toggle_images import bind_toggle_images

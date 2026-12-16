@@ -259,6 +259,44 @@ def _linear(node):
     return c * sx, s * sx, c * sx * skew - s * sy, s * sx * skew + c * sy
 
 
+def pin_vertical_scroll_grids(builder):
+    """Use the final scrollbar axes and Grid direction after inset normalization."""
+    for scroll in builder.objects:
+        if (scroll['__type__'] != 'cc.ScrollView' or not scroll.get('content')
+                or not scroll['vertical'] or scroll['horizontal']):
+            continue
+        owner = builder.objects[scroll['node']['__id__']]
+        name = owner.get('_migrationOrigin', {}).get('section')
+        if builder.sections.get(name, {}).get('._WndType') != 'WndScroll':
+            continue
+        target, inferred = builder.scroll_content(name)
+        content_id = scroll['content']['__id__']
+        if inferred or builder.node_ids.get(target) != content_id:
+            continue
+        source = builder.sections[target]
+        if source.get('._WndType') != 'WndContainer' or _ini_int(source, 'ContainerType') not in (1, 3):
+            continue
+        layouts = _component_ids(builder, content_id, 'cc.Layout')
+        if len(layouts) != 1:
+            continue
+        layout = builder.objects[layouts[0]]
+        # Column-first grids resize width. Only row-first grids grow down.
+        if (layout['_N$layoutType'] != 3 or layout['_N$startAxis'] != 0
+                or layout['_N$verticalDirection'] != 1 or layout['_resize'] != 0):
+            continue
+        layout['_resize'] = 1
+        builder.visual_bindings[target]['layoutArrangement']['target']['resize'] = 1
+        content = builder.objects[content_id]
+        offset = (1 - content['_anchorPoint']['y']) * content['_contentSize']['height']
+        content['_anchorPoint']['y'] = 1
+        # Preserve the rectangle and child positions even with a scaled or rotated pivot.
+        _, _, dx, dy = _linear(content)
+        content['_trs']['array'][0] += dx * offset
+        content['_trs']['array'][1] += dy * offset
+        for child_id in _children(builder, content_id):
+            builder.objects[child_id]['_trs']['array'][1] -= offset
+
+
 def _set_linear(node, matrix):
     theta, sx, sy, skew = decompose(matrix)
     node['_trs']['array'][5:9] = [math.sin(theta / 2), math.cos(theta / 2), sx, sy]
