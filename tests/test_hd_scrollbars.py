@@ -411,7 +411,10 @@ def test_track_lift_preserves_position_scale_and_inherited_visibility():
     track = objects[b.node_ids['Track']]
     wrapper_trs = before[old.node_ids['Wrapper']]['_trs']['array']
     source_trs = before[old.node_ids['Track']]['_trs']['array']
-    assert track['_parent'] == {'__id__': b.node_ids['Scroll']}
+    scroll, = [obj for obj in objects if obj['__type__'] == 'cc.ScrollView']
+    assert track['_parent'] == scroll['node']
+    assert objects[scroll['node']['__id__']]['_parent'] == {'__id__': b.node_ids['Scroll']}
+    assert objects[b.node_ids['Wrapper']]['_parent'] == {'__id__': b.node_ids['Scroll']}
     assert track['_trs']['array'][0] == pytest.approx(wrapper_trs[0] + wrapper_trs[7] * source_trs[0])
     assert track['_trs']['array'][7] == pytest.approx(wrapper_trs[7] * source_trs[7])
     assert not track['_active'] and track['_opacity'] == 64

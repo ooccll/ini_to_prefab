@@ -12,7 +12,7 @@ const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
 
-function assetDatabase(project, roots, scratch) {
+function assetDatabase(project, roots, scratch, source) {
     const imports = Object.create(null);
     // Legacy exporters index by UUID, while newer releases read Map.get(uuid).
     Object.defineProperty(imports, 'get', {value: uuid => imports[uuid]});
@@ -38,8 +38,16 @@ function assetDatabase(project, roots, scratch) {
         return file;
     }
 
+    // Self-contained scroll fixtures only use Creator's built-in sprite material.
+    // Avoid indexing the whole game when the staged package supplies all other UUIDs.
+    const required = new Set();
+    JSON.parse(source.toString('utf8').replace(/^\uFEFF/, ''), (key, value) => {
+        if (key === '__uuid__' && value !== 'eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432') required.add(value);
+        return value;
+    });
     for (const root of roots) {
         for (const directory of ['Fonts', 'UIAtlas', 'UIAtlas2', 'Texture', 'Animation']) {
+            if ([...required].every(uuid => records.has(uuid))) break;
             const base = path.join(root, directory);
             if (!fs.existsSync(base)) continue;
             for (const entry of fs.readdirSync(base, {withFileTypes: true, recursive: true})) {
@@ -82,7 +90,7 @@ function exportPrefab(source, project, stagedAssets) {
     const moduleLoad = Module._load;
     try {
         const roots = [stagedAssets, path.join(project, 'assets')].filter(Boolean);
-        const assetdb = assetDatabase(project, roots, scratch);
+        const assetdb = assetDatabase(project, roots, scratch, source);
         const profile = JSON.parse(fs.readFileSync(path.join(project, 'settings', 'project.json'), 'utf8'));
         global.Editor = {
             Project: {path: project},

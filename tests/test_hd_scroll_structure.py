@@ -5,6 +5,7 @@ import subprocess
 
 import pytest
 
+from ini_to_prefab.automatic import automatic_decisions
 from ini_to_prefab.core import add_position_widgets
 from ini_to_prefab.default_paths import DEFAULT_ASSETS_ROOT
 from ini_to_prefab.lua_bind import _remap_bindings
@@ -35,6 +36,146 @@ def world(objects, index):
         y += node['_trs']['array'][1]
         index = (node.get('_parent') or {}).get('__id__')
     return x, y
+
+
+def fixed_scene(container=True, **overrides):
+    sections = scene(external_arrow=True, **overrides)
+    if container:
+        sections['Scroll'].update(ScrollHandle='', ScrollContainer='Content')
+        sections['Content'].update({'._WndType': 'WndContainer', 'Left': '-41', 'Top': '59',
+                                    'DrawStyle': '1', 'ContainerType': '1'})
+    return {
+        'Scroll': sections.pop('Scroll'),
+        'Background': {'._WndType': 'Handle', '._Parent': 'Scroll', 'Left': '-6', 'Top': '25'},
+        'Title': {'._WndType': 'Handle', '._Parent': 'Background'},
+        **sections,
+        'Row': {'._WndType': 'WndWindow' if container else 'Handle', '._Parent': 'Content',
+                'Width': '100', 'Height': '200'},
+        'Help': {'._WndType': 'WndButton', '._Parent': 'Scroll', 'Left': '30', 'Top': '10'},
+    }
+
+
+def child_names(objects, node):
+    return [objects[r['__id__']]['_name'] for r in node['_children']]
+
+
+@pytest.mark.parametrize('container', [True, False], ids=['container', 'flush-handle'])
+def test_fixed_siblings_stay_outside_view_in_draw_order(tmp_path, container):
+    sections = fixed_scene(container, Scroll={'PivotX': '0.2', 'PivotY': '0.8'})
+    old, before, _ = build(sections)
+    b, objects, report = build_hd(sections, layout_arrangement=True)
+    scroll, = [o for o in objects if o['__type__'] == 'cc.ScrollView']
+    host = objects[b.node_ids['Scroll']]
+    view = objects[scroll['node']['__id__']]
+    assert child_names(objects, host) == ['Background', 'ScrollView', 'Help']
+    assert child_names(objects, view) == ['Content', 'Track']
+    assert view['_parent'] == {'__id__': b.node_ids['Scroll']}
+    assert view['_contentSize'] == host['_contentSize'] and view['_anchorPoint'] == host['_anchorPoint']
+    assert view['_trs']['array'][:2] == [0, 0]
+    assert scroll['content'] == scroll['_N$content'] == {'__id__': b.node_ids['Content']}
+    bar = objects[scroll['_N$verticalScrollBar']['__id__']]
+    assert objects[bar['_scrollView']['__id__']] is scroll
+    assert objects[bar['incrementButton']['__id__']]['node'] == {'__id__': b.node_ids['ArrowNext']}
+    assert objects[b.node_ids['ArrowNext']]['_parent'] == bar['node']
+    for name in ('Background', 'Title', 'Help', 'Row', 'Track', 'Thumb', 'ArrowNext'):
+        assert world(objects, b.node_ids[name]) == pytest.approx(world(before, old.node_ids[name]))
+    mask, = [o for o in objects if o['__type__'] == 'cc.Mask']
+    assert mask['node'] == (scroll['content'] if container else scroll['node'])
+    if container:
+        assert objects[b.node_ids['Content']]['_anchorPoint']['y'] == 1
+    binding = b.visual_bindings['Scroll']['scrollViewport']
+    assert binding['fixedChildren'] == ['Background', 'Help']
+    assert binding['targetPaths'] == {'Content': 'ScrollView/Content', 'Track': 'ScrollView/Track'}
+    add_position_widgets(objects, b.sections, 'Root', report)
+    plan = symbolic_plan(objects, 'fixed')
+    path = tmp_path / 'fixed.prefab'
+    call_json('prefab_tool', 'create', path, '--force', '--allow-unknown', '--plan', '-', request=plan)
+    assert call_json('prefab_tool', 'validate', path, '--force')['errors'] == 0
+    assert inspect_layout_refresh(path, plan)['differences'] == []
+
+
+@pytest.mark.parametrize('target', ['Items', 'Missing'])
+def test_fixed_children_survive_without_a_usable_track_or_content(target):
+    sections = {
+        'Scroll': {'._WndType': 'WndScroll', '._Parent': 'Root', 'ScrollContainer': target},
+        'ScrollView': {'._WndType': 'Handle', '._Parent': 'Scroll'},
+        'Items': {'._WndType': 'WndContainer', '._Parent': 'Scroll'},
+    }
+    b, objects, report = build_hd(sections)
+    scroll, = [o for o in objects if o['__type__'] == 'cc.ScrollView']
+    view = objects[scroll['node']['__id__']]
+    assert view['_name'] == 'ScrollView_'
+    assert objects[b.node_ids['ScrollView']]['_parent'] == {'__id__': b.node_ids['Scroll']}
+    assert child_names(objects, view) == (['Items'] if target == 'Items' else ['Content'])
+    if target == 'Missing':
+        assert objects[b.node_ids['Items']]['_parent'] == {'__id__': b.node_ids['Scroll']}
+        assert any(w['code'] == 'scroll_content_missing' for w in report['warnings'])
+
+
+def test_trackless_nested_handle_keeps_background_and_later_overlay():
+    sections = inset_handle(layout=False, Scroll={'VerScrollBar': ''})
+    for name in ('Track', 'Thumb', 'ArrowContainer', 'ArrowPrev', 'ArrowNext'):
+        del sections[name]
+    sections['Help'] = {'._WndType': 'WndButton', '._Parent': 'Scroll'}
+    b, objects, report = build_hd(sections)
+    host = objects[b.node_ids['Scroll']]
+    assert child_names(objects, host) == ['Background', 'ScrollView', 'Help']
+    assert child_names(objects, objects[b.node_ids['Background']]) == ['Decoration']
+    assert child_names(objects, objects[host['_children'][1]['__id__']]) == ['Content']
+    assert b.visual_bindings['Scroll']['handleViewport']['targetPaths']['Content'].endswith('/ScrollView/Content')
+    assert not any(w['code'] == 'scroll_nested_viewport_review' for w in report['warnings'])
+
+
+def test_fixed_handle_survives_automatic_simplification_and_host_lua_binding():
+    sections = fixed_scene()
+    original, old, _ = build(sections)
+    root = old[0]['data']['__id__']
+    value = original.add({'__type__': 'cc.LuaVariable', 'name': 'host', 'type': 0,
+                          '_node': {'__id__': original.node_ids['Scroll']}})
+    old[root]['_components'].append({'__id__': original.add({'__type__': 'cc.LuaBind',
+        'node': {'__id__': root}, 'scriptPath': 'UI/Panel', 'variables': [{'__id__': value}]})})
+    b, objects, _ = build_hd(sections, layout_arrangement=True)
+    decisions, _ = automatic_decisions(objects, {'sections': b.sections, 'lua': {'evidence': []}})
+    assert 'Background' not in {op['section'] for op in decisions['collapseHandles']}
+    graph = symbolic_plan(objects, 'fixed')
+    bindings, _ = _remap_bindings(old, graph)
+    assert bindings.values[0]['attrs']['_node'] == {'$ref': 'n/source/Scroll'}
+
+
+def test_dual_axis_views_move_only_bound_tracks_and_leave_plain_scroll_unchanged():
+    sections = scene(Scroll={'HorScrollBar': 'TrackH'},
+                     TrackH={'._WndType': 'WndNewScrollBar', '._Parent': 'Scroll'},
+                     ThumbH={'._WndType': 'WndButton', '._Parent': 'TrackH'})
+    b, objects, _ = build_hd(sections)
+    scroll, = [o for o in objects if o['__type__'] == 'cc.ScrollView']
+    assert scroll['node'] == {'__id__': b.node_ids['Scroll']}
+    sections['Extra'] = {'._WndType': 'WndNewScrollBar', '._Parent': 'Scroll'}
+    b, objects, _ = build_hd(sections)
+    scroll, = [o for o in objects if o['__type__'] == 'cc.ScrollView']
+    assert child_names(objects, objects[b.node_ids['Scroll']]) == ['ScrollView', 'Extra']
+    assert child_names(objects, objects[scroll['node']['__id__']]) == ['Content', 'Track', 'TrackH']
+    for axis in ('vertical', 'horizontal'):
+        bar = objects[scroll['_N$' + axis + 'ScrollBar']['__id__']]
+        assert objects[bar['node']['__id__']]['_parent'] == scroll['node']
+
+
+@pytest.mark.skipif(not DEFAULT_ASSETS_ROOT.is_dir() or not shutil.which('node'),
+                    reason='requires the installed HD Creator project and Node.js')
+def test_hd_export_preserves_fixed_title_and_help_around_scroll_content():
+    b, objects, report = build_hd(fixed_scene(), layout_arrangement=True)
+    add_position_widgets(objects, b.sections, 'Root', report)
+    result = subprocess.run(['node', str(Path(__file__).with_name('verify_hd_export.js')), '-',
+                             str(DEFAULT_ASSETS_ROOT.parent)], input=json.dumps(objects),
+                            capture_output=True, text=True, encoding='utf-8', timeout=60, check=True)
+    host, = json.loads(result.stdout)['root']['children']
+    background, view, help_button = host['children']
+    assert host['object_type'] == 'Node' and host['object']['name'] == 'Scroll'
+    assert background['object']['name'] == 'Background'
+    assert background['children'][0]['object']['name'] == 'Title'
+    assert help_button['object']['node']['name'] == 'Help'
+    assert view['object_type'] == 'ScrollView'
+    assert view['object']['verticalScrollBar']['incrementButtonPath'] == 'ArrowNext'
+    assert [child['object']['name'] for child in view['children']] == ['Row']
 
 
 @pytest.mark.parametrize('nested,vertical,layout', [(True, True, True), (False, True, True),

@@ -266,7 +266,8 @@ def pin_scroll_layouts(builder):
                 or scroll['vertical'] == scroll['horizontal']):
             continue
         owner = builder.objects[scroll['node']['__id__']]
-        name = owner.get('_migrationOrigin', {}).get('section')
+        origin = owner.get('_migrationOrigin', {})
+        name = origin.get('owner') if origin.get('role') == 'scroll-view' else origin.get('section')
         if builder.sections.get(name, {}).get('._WndType') != 'WndScroll':
             continue
         target, inferred = builder.scroll_content(name)
@@ -491,8 +492,6 @@ def _bind(builder, candidate, arrow_uses):
             path, reparented = _place_on_track(builder, candidate, arrow)
         except ValueError as exc:
             limitations.append(f'{key}={arrow}: {exc}')
-            if _parent(builder, builder.node_ids[arrow]) == owner_id:
-                limitations.append(f'{key}={arrow}: DX 仅导出已绑定的轨道和滚动内容，此按钮保留在 Creator Prefab')
         else:
             component[field] = {'__id__': arrow_id}
             references[field] = path
@@ -568,14 +567,19 @@ def _bind(builder, candidate, arrow_uses):
 
 
 def bind_hd_scrollbars(builder):
-    from .hd_scroll_structure import normalize_handle_view
+    from .hd_scroll_structure import normalize_handle_view, separate_fixed_children
 
     candidates = []
     uses = Counter()
     groups = defaultdict(list)
+    by_owner = defaultdict(list)
     for owner, cfg in builder.sections.items():
         if cfg.get('._WndType') != 'WndScroll':
             continue
+        # A nested content Handle needs its own viewport even without a usable track.
+        handle = builder.node_ids.get(cfg.get('ScrollHandle'))
+        if handle is not None and _parent(builder, handle) != builder.node_ids[owner]:
+            by_owner[owner] = []
         for field, axis, decrement, increment in AXES:
             track = cfg.get(field)
             if not track:
@@ -594,7 +598,6 @@ def bind_hd_scrollbars(builder):
 
     # One physical track can belong to one ScrollView axis. Prefer its nearest
     # declaring ancestor and, for a two-axis claim, the track's own direction.
-    by_owner = defaultdict(list)
     for track, claims in groups.items():
         owners = {row['ownerId'] for row in claims}
         parent = _parent(builder, claims[0]['trackId'])
@@ -628,6 +631,11 @@ def bind_hd_scrollbars(builder):
             builder.objects[:] = trial.objects
             builder.report['warnings'][:] = [w for w in builder.report['warnings']
                 if not (w.get('code') == 'scroll_nested_viewport_review' and w.get('node') == owner)]
+            if not group:
+                builder.visual_bindings.setdefault(owner, {})['handleViewport'] = {
+                    k: v for k, v in structure.items() if k != 'ownerId'}
+                builder.report['warnings'].append({'code': 'scroll_viewport_layer', 'node': owner,
+                    'targetPaths': structure['targetPaths'], 'limitations': structure['limitations']})
         for row in group:
             if structure:
                 row.update(ownerId=structure['ownerId'], structure=structure)
@@ -635,3 +643,4 @@ def bind_hd_scrollbars(builder):
             candidates.append(row)
     for row in candidates:
         _bind(builder, row, uses)
+    separate_fixed_children(builder)

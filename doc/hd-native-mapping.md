@@ -132,9 +132,13 @@ DX r6191 的五态字体字段写在 `cc.Toggle`，仅支持旧字段的 DX 写�
 
 ## 交互滚动条
 
-嵌套或带位置偏移的 `ScrollHandle` 使用独立生成的 `ScrollView` 子节点。原 `WndScroll` 保留为固定宿主，背景仍按原层级导出；绑定的 Handle 和轨道移入新视图。Handle 的初始子项世界坐标保持不变，固定 Layout 的四边留白保留原内容区的可用宽高。原先绑定到宿主的 LuaBind 变量仍引用宿主，隐藏字段 `type` 不影响节点匹配。整个过程只使用已有 Node、ScrollView、Scrollbar、Layout、Widget、Mask 等组件。
+HD 导出器只展开 ScrollView 的内容子项，并单独导出绑定的轨道。转换器在轨道和方向按钮接线后检查每个 `WndScroll`。如果还有固定子节点，原窗口保留为普通宿主，`cc.ScrollView` 移到与宿主同尺寸、同锚点的 `ScrollView` 子节点。新视口占用原内容的绘制位置，背景、标题和其他按钮留在视口外。已绑定的横竖轨道随内容移入视口，方向按钮跟随轨道。无轨道的列表也执行这项检查。仅含内容和已绑定轨道的普通列表保持原层级。
 
-报告 `visualBindings.<轨道>.nativeScrollbar.handleViewport` 记录新视图路径、源/目标路径、原内容尺寸和四边留白。业务脚本应按这些路径访问内容，并在动态插入条目后更新内容高度。HD 原生端按外视口矩形裁剪，旧 Handle 的独立裁剪边距及渐隐无法等价映射，仍记录限制。方向按钮的绑定与初始状态分别处理：`ButtonDisable`、`Disable`、`LockShowAndHide`、`Alpha` 不阻止显式方向绑定，同级按钮仍按目标导出规则移入轨道，并保留禁用、显隐与贴图透明度。工具分别绑定横、竖轴。嵌套 Handle 无法重组时沿用源层级，报告记录目标引擎对内容位置和裁剪的限制。
+例如 `LoginCustomRole/WndType_School` 下依次保留 `Handle_TypeS`、`ScrollView` 和 `Btn_LoginQuest`。新视口内是 `WndContainer_School` 与 `ScrollBar_School`。已有 LuaBind 变量仍指向原宿主，滚动方法应调用子视口。转换报告 `visualBindings.<窗口>.scrollViewport` 记录视口名、固定子节点和相对宿主的 Creator 路径。遇到同名节点时用报告中的实际名称。HD 游戏端查找列表项时需考虑 content 层已被展开。
+
+嵌套或带位置偏移的 `ScrollHandle` 使用独立生成的 `ScrollView` 子节点。绑定的 Handle 和轨道移入新视图。Handle 的初始子项世界坐标保持不变，固定 Layout 的四边留白保留原内容区的可用宽高。LuaBind 的隐藏字段 `type` 不影响节点匹配。整个过程只使用已有 Node、ScrollView、Scrollbar、Layout、Widget、Mask 等组件。
+
+报告 `visualBindings.<轨道>.nativeScrollbar.handleViewport` 记录新视图路径、源/目标路径、原内容尺寸和四边留白。没有可用轨道时，嵌套 Handle 的重组信息记录在 `visualBindings.<窗口>.handleViewport`。业务脚本应按这些路径访问内容，并在动态插入条目后更新内容高度。HD 原生端按外视口矩形裁剪，旧 Handle 的独立裁剪边距及渐隐无法等价映射，仍记录限制。`ButtonDisable`、`Disable`、`LockShowAndHide`、`Alpha` 不阻止显式方向绑定，同级按钮仍按目标导出规则移入轨道，并保留禁用、显隐与贴图透明度。工具分别绑定横、竖轴。嵌套 Handle 无法重组时保留内容所在分支的内部层级，报告记录目标引擎对内容位置和裁剪的限制。
 
 HD 的 `WndScroll` 按 `VerScrollBar`、`HorScrollBar` 设置方向。轨道隐藏、透明、尺寸为空、内容或滑块有偏移、布局或变换不同，都保留可解析的引用。隐藏的轨道保留初始显隐，只有隐藏轨道的视口仍能接收滚轮。此时滚轮使用 ScrollView 的原生处理，源步长保留在 `scrollStep`。方向按钮逐个绑定；显式轨道方向与轨道的 `Type` 冲突时取滚动框的声明。多个声明共用一条物理轨道时，绑定到最近的声明宿主；同一宿主的两轴争用时取轨道方向，报告列出冲突引用。
 

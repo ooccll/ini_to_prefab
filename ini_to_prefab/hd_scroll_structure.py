@@ -1,17 +1,85 @@
-"""Normalize authored Handle viewports using existing HD components only."""
+"""Keep fixed decorations outside the subtrees projected by the HD ScrollView exporter."""
 from copy import deepcopy
 import math
 
 from .core import _bool
 from .hd_scroll_motion import _local_edge, _same, _transform_ok
+from .hd_scrollbars import _children, _component_ids, _parent
 from .item_events import MOUSE_EVENT_AREA, event_mask
 from .node_identity import source_section
 
 
-def normalize_handle_view(builder, owner, candidates, arrow_uses):
-    # Imported lazily: hd_scrollbars also uses this normalization pass.
-    from .hd_scrollbars import _children, _component_ids, _parent
+def _content_branch(builder, owner_id, content_id):
+    branch = content_id
+    while (parent := _parent(builder, branch)) != owner_id:
+        if parent is None:
+            raise ValueError('Scroll content is outside its declared owner')
+        branch = parent
+    return branch
 
+
+def _create_view(builder, owner, sid, moved, role):
+    """Replace the content's draw slot with an identity transform in the host's coordinates."""
+    objects = builder.objects
+    oid = builder.node_ids[owner]
+    host = objects[oid]
+    size = host['_contentSize']
+    siblings = host['_children']
+    branch = _content_branch(builder, oid, moved[0])
+    # A nested Handle's original branch keeps its fixed background below the list.
+    slot = siblings.index({'__id__': branch}) + int(branch != moved[0])
+    view = builder.add_internal_node(owner, builder.internal_child_name(oid, 'ScrollView'),
+                                     role, oid, size['width'], size['height'], 0, 0)
+    siblings.remove({'__id__': view})
+    siblings.insert(slot, {'__id__': view})
+    objects[view]['_anchorPoint'] = deepcopy(host['_anchorPoint'])
+    # The no-layout fallback can put a viewport Mask on the source WndScroll.
+    # Keep it off fixed children. A container's own DrawStyle mask stays on that container.
+    for component in (sid, *_component_ids(builder, oid, 'cc.Mask')):
+        host['_components'].remove({'__id__': component})
+        objects[view]['_components'].append({'__id__': component})
+        objects[component]['node'] = {'__id__': view}
+    for i in moved:
+        objects[_parent(builder, i)]['_children'].remove({'__id__': i})
+        objects[i]['_parent'] = {'__id__': view}
+        objects[view]['_children'].append({'__id__': i})
+    objects[view]['_components'].append({'__id__': builder._content_widget(view)})
+    return view
+
+
+def separate_fixed_children(builder):
+    """Use resolved references after track promotion and arrow binding, including trackless lists."""
+    objects = builder.objects
+    for owner, oid in builder.node_ids.items():
+        if builder.sections[owner].get('._WndType') != 'WndScroll':
+            continue
+        scrolls = _component_ids(builder, oid, 'cc.ScrollView')
+        if not scrolls:  # A normalized Handle already has a separate viewport.
+            continue
+        sid, = scrolls
+        scroll = objects[sid]
+        cid = scroll['_N$content']['__id__']
+        # Keep the whole branch intact when an unsafe nested Handle could not
+        # be normalized. Its review warning still applies inside that branch.
+        branch = _content_branch(builder, oid, cid)
+        tracks = {objects[ref['__id__']]['node']['__id__']
+                  for axis in ('vertical', 'horizontal') if (ref := scroll.get('_N$' + axis + 'ScrollBar'))}
+        children = _children(builder, oid)
+        fixed = [i for i in children if i != branch and i not in tracks]
+        if not fixed:
+            continue
+        moved = [branch, *(i for i in children if i in tracks)]
+        view = _create_view(builder, owner, sid, moved, 'scroll-view')
+        name = objects[view]['_name']
+        paths = {objects[i]['_name']: name + '/' + objects[i]['_name'] for i in moved}
+        builder.visual_bindings.setdefault(owner, {})['scrollViewport'] = {
+            'view': name, 'fixedChildren': [objects[i]['_name'] for i in fixed], 'targetPaths': paths}
+        builder.report['warnings'].append({
+            'code': 'scroll_viewport_layer', 'node': owner, 'targetPaths': paths,
+            'reason': f'原宿主保留固定子项和 LuaBind 节点引用，滚动方法请调用子视口 {name}，内容和轨道按新路径访问。'})
+
+
+def normalize_handle_view(builder, owner, candidates, arrow_uses):
     cfg = builder.sections[owner]
     name = cfg.get('ScrollHandle')
     if not name or cfg.get('ScrollContainer') or builder.sections.get(name, {}).get('._WndType') != 'Handle':
@@ -108,21 +176,9 @@ def normalize_handle_view(builder, owner, candidates, arrow_uses):
     fixed_arrows = {builder.node_ids[n] for n in arrows if arrow_uses[n] > 1}
     moved = [cid, *(i for i in _children(builder, oid) if i in controls - fixed_arrows)]
     source_paths = {objects[i]['_name']: path(i) for i in moved}
-    # Keep the original WndScroll and its fixed background as ordinary nodes.
-    # HD exports only linked content/track subtrees from a ScrollView component.
-    view = builder.add_internal_node(owner, builder.internal_child_name(oid, 'ScrollView'),
-                                     'handle-scroll-view', oid, width, height, 0, 0)
-    objects[view]['_anchorPoint'] = deepcopy(host['_anchorPoint'])
     sid = scrolls[0]
-    host['_components'].remove({'__id__': sid})
-    objects[view]['_components'].append({'__id__': sid})
-    objects[sid]['node'] = {'__id__': view}
+    view = _create_view(builder, owner, sid, moved, 'handle-scroll-view')
     objects[sid]['cancelInnerEvents'] = False
-    for i in moved:
-        node = objects[i]
-        objects[_parent(builder, i)]['_children'].remove({'__id__': i})
-        node['_parent'] = {'__id__': view}
-        objects[view]['_children'].append({'__id__': i})
     content['_trs']['array'][:2] = position
     if not content['_active']:
         # HD flattens ScrollView.content and discards its own visibility. Export
@@ -159,8 +215,6 @@ def normalize_handle_view(builder, owner, candidates, arrow_uses):
         objects[mask]['node'] = {'__id__': view}
     if _bool(source.get('PixelScroll')) and not _component_ids(builder, view, 'cc.Mask'):
         objects[view]['_components'].append({'__id__': builder._mask(name, view, {})})
-    fill = builder._content_widget(view)
-    objects[view]['_components'].append({'__id__': fill})
     limits.extend(['Handle 视口边距映射为内容留白，滚动中按外视口矩形裁剪；源渐隐遮罩保留为源事实',
                    '动态内容增删后需由界面逻辑更新 content 尺寸，保留所记录的视口留白'])
     return {'ownerId': view, 'content': name, 'sourcePaths': source_paths,
